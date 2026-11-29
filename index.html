@@ -7178,7 +7178,7 @@ function questDoorAssembly(tag,p,faceZ,dir,dm,pm,frameHex){
     const pl=BABYLON.MeshBuilder.CreatePlane(tag+"dp",{width:dm.w,height:dm.h,sideOrientation:BABYLON.Mesh.DOUBLESIDE},scene);
     pl.material=pm; pl.parent=townRoot;
     pl.position.set(dm.c.x+dm.n.x*0.03, dm.c.y, dm.c.z+dm.n.z*0.03);
-    pl.rotation.y=Math.atan2(dm.n.x,dm.n.z); ex(pl); return [pl]; }
+    pl.rotation.y=Math.atan2(dm.n.x,dm.n.z); ex(pl); pl.__doorTap=true; return [pl]; }
   const dW=1.2, dH=2.2;
   const door=new BABYLON.TransformNode(tag+"Door",scene); door.parent=townRoot;
   door.position.set(p.x,0,faceZ+dir*0.06);
@@ -7186,6 +7186,7 @@ function questDoorAssembly(tag,p,faceZ,dir,dm,pm,frameHex){
   fr.material=mat(tag+"dfm",frameHex); fr.position.set(0,(dH+0.12)/2,0); fr.parent=door;
   const pn=BABYLON.MeshBuilder.CreateBox(tag+"dp",{width:dW,height:dH,depth:0.1},scene);
   pn.material=pm; pn.position.set(0,dH/2,dir*0.05); pn.parent=door; ex(pn);
+  fr.__doorTap=pn.__doorTap=true;                      // v699: il clic sulla porta passa anche se qualcosa la copre
   return [fr,pn];
 }
 /* ante del cinema (Cinema_esterno.glb): Box116 e Box118, stipite Box117 */
@@ -9400,6 +9401,7 @@ function buildTown(){
       // finirebbe a cercare posto nella profondità lunga dell'edificio
       // invece che nel lato corto libero.
       UNIT_SCREENS.doorPos=cinemaDoorPos;
+      cMeshes.forEach(m=>{ m.__doorTap=true; });   // v699
       addInteract({id:"cinema",area:"town",radius:3.9,pos:()=>cinemaDoorPos,meshes:cMeshes,
         prompt:()=>cinDoorPrompt(),interact:enterCinema});
     } else if(p.qid && QUESTS[p.qid]){
@@ -29731,7 +29733,38 @@ function clothesHud(){
 }
 function clothesTick(){
   if(CSHOP.inter) CSHOP.inter.enabled=(CSHOP.stage==="fitting" && typeof area!=="undefined" && area===UNIT8.area);
+  try{ clothesFitMark(CSHOP.stage==="fitting"); }catch(e){ console.warn("[camerino] segnale",e); }
   clothesHud();
+}
+/* v699 (Giacomo: «quando ti dice di andare al fitting room, appare qualcosa
+   che lampeggia nel fitting room per indicare che e' li': alcuni non
+   riescono a trovarla»). Mentre CSHOP.stage e' "fitting" (Open Day, la
+   spesa libera dopo la quest, il menu di Nina) dentro la cabina c'e' il
+   disco dorato che pulsa (lo stesso delle tappe di casa, via gatePanels) e
+   sopra il tetto una freccia che scende e sale; la bussola punta li'.
+   Si spengono appena il capo e' addosso (stage "back") o si lascia stare. */
+let CSHOP_FIT_MARK=null;
+function clothesFitMark(on){
+  on=!!on;
+  if(on && !CSHOP_FIT_MARK){ const I=INTERIORS[UNIT8.area]; if(!I) return; const C=I.center;
+    const m=mat("cshopFitMarkM","#3a2a14","#ffce6a"); m.__pulse=BABYLON.Color3.FromHexString("#ffce6a"); m.backFaceCulling=false;
+    const disc=BABYLON.MeshBuilder.CreateCylinder("cshopFitDisc",{ diameter:1.1, height:0.04, tessellation:28 },scene);
+    disc.material=m; disc.parent=I.root; disc.position.set(C.x+3.40,0.045,C.z+4.70); disc.isPickable=false;
+    const arr=BABYLON.MeshBuilder.CreateCylinder("cshopFitArrow",{ diameterTop:0.55, diameterBottom:0, height:0.6, tessellation:4 },scene);
+    arr.material=m; arr.parent=I.root; arr.position.set(C.x+3.40,2.85,C.z+4.70); arr.isPickable=false; arr.__dyn=true;   // si muove: fuori dall'octree statico
+    [disc,arr].forEach(q=>{ try{ if(typeof glowL!=="undefined" && glowL) glowL.addExcludedMesh(q); }catch(e){} q.setEnabled(false); });
+    const obs=scene.onBeforeRenderObservable.add(()=>{ if(!arr.isEnabled()) return;
+      const t=performance.now()*0.004; arr.position.y=2.85+Math.sin(t)*0.16; arr.rotation.y=t*0.6; });
+    CSHOP_FIT_MARK={ disc, arr, m, obs, on:false };
+    try{ rebuildOctree(); }catch(e){} }
+  const F=CSHOP_FIT_MARK; if(!F || F.on===on) return;
+  F.on=on; F.disc.setEnabled(on); F.arr.setEnabled(on);
+  const i=gatePanels.indexOf(F.m);
+  if(on && i<0) gatePanels.push(F.m);
+  if(!on && i>=0) gatePanels.splice(i,1);
+  try{ const I=INTERIORS[UNIT8.area];
+    if(on && I){ NAV.target=new BABYLON.Vector3(I.center.x+3.40,0,I.center.z+4.70); NAV.label="Fitting room"; }
+    else if(!on && NAV.label==="Fitting room"){ NAV.target=null; NAV.label=""; } }catch(e){}
 }
 /* la cabina (UNIT8.props: fittingRoom a x 3.40, z 4.70, aperta verso il negozio) */
 /* v323d (Giacomo: «fai in modo che si possa entrare davvero nel camerino»).
@@ -52696,8 +52729,12 @@ function buildInterior(u){
   ex.material=mat("giexm_"+u.area,"#3c4650","#9fe2ff");
   ex.position.set(C.x+EX,0.05,C.z+S-1.0); ex.parent=I.root;
   guiLabel(anchorMesh(I.root,C.x+EX,1.2,C.z+S-1.0),"EXIT","",true,u.area);
+  /* v699: anche la PORTA d'uscita si clicca (non e' pickable per la camera:
+     la trova il secondo giro del tap, vedi __doorTap) */
+  const exDoor=u.exitDoor?u.exitDoor.getChildMeshes().filter(m=>m.getTotalVertices && m.getTotalVertices()>0):[];
+  exDoor.forEach(m=>{ m.__doorTap=true; });
   addInteract({ id:"exit_"+u.area, area:u.area, radius:2.2,
-    pos:()=>new BABYLON.Vector3(C.x+EX,0,C.z+S-1.0), meshes:[ex],
+    pos:()=>new BABYLON.Vector3(C.x+EX,0,C.z+S-1.0), meshes:[ex].concat(exDoor),
     prompt:'Press <b>P</b> to go out', interact:()=>{ if(shopExitBlocked(u)) return; exitUnit(u); } });
 }
 /* v603 (Giacomo: «nel Clothes Shop non si deve poter uscire senza pagare: se
@@ -55692,6 +55729,10 @@ window.addEventListener("keydown",e=>{ if(__typingNow(e)) return;   // non rubar
   if(k==="p"){ e.preventDefault(); tryInteract(); return; }
   if(k==="q"){ e.preventDefault(); cycleInter(e.shiftKey?-1:1); return; }   // scegli fra oggetti vicini
   if(k==="m"){ e.preventDefault(); toggleMap(); return; }
+  /* v699 (Giacomo: «se la T non e' occupata, premendo T apri direttamente
+     la Teca. Sempre, automaticamente»). Nessun altro tasto usa la T:
+     T apre la Teca (la scheda 💎 del diario); di nuovo T la chiude. */
+  if(k==="t"){ e.preventDefault(); if(!e.repeat){ if(diaryOpen && diaryTab==="gems") closeDiary(); else openDiary("gems"); } return; }
   if(k==="r"){ e.preventDefault(); rideCycle(); return; }   // 🛹🛴 skate / monopattino / a piedi
   if(k===" " && RIDE.on && RIDE.on.ramps && RIDE.trickVis){ e.preventDefault(); if(!e.repeat) rideTrick(); return; }   // 🛹 airwalk sulla quarter pipe
   if(k==="escape" && metroOpen){ closeMetro(); return; }
@@ -58667,8 +58708,22 @@ scene.onPointerObservable.add(pi=>{
   if(typeof _dlgOpen==="function" && _dlgOpen()){              // v301: col popup aperto il tocco sullo schermo non fa camminare (si gira solo la visuale)
     try{ _dlgOkAdvance(); }catch(e){}                          // ...ma un messaggio con il solo OK va avanti (vedi okSolo)
     return; }
-  const pick=scene.pick(scene.pointerX,scene.pointerY); if(!pick.hit||!pick.pickedPoint) return;
+  const pick=scene.pick(scene.pointerX,scene.pointerY);
+  const doorTap=maxD=>{ try{ const p2=scene.pick(scene.pointerX,scene.pointerY,m=>m.__doorTap===true && m.isEnabled() && !!m.__inter && m.__inter.enabled && m.__inter.area===area);
+      if(p2 && p2.hit && p2.distance<=maxD) return p2.pickedMesh.__inter; }catch(e){} return null; };
+  if(!pick.hit||!pick.pickedPoint){ const dI=doorTap(1e9); if(!dI) return;   // v699: niente sotto il dito, ma una porta si'
+    const w=typeof dI.pos==="function"?dI.pos():dI.pos; interSelId=interKeyOf(dI); _promptHtml=""; tapMark.setEnabled(false);
+    if(w && Math.hypot(player.position.x-w.x, player.position.z-w.z) < dI.radius){ moveTarget=null; pendingInteract=null; dI.interact(); return; }
+    if(w){ moveTarget=w.clone(); pendingInteract=dI; } return; }
   let cur=pick.pickedMesh, inter=null; while(cur){ if(cur.__inter){ inter=cur.__inter; break; } cur=cur.parent; }
+  /* v699 (Giacomo: «si possa entrare ed uscire anche cliccando sulla porta
+     del Clothes Shop, come in tutti i building»). Le porte (fuori: il
+     pannello della porta-quest; dentro: la porta d'uscita, che non e'
+     pickable per la camera) hanno __doorTap. Se il clic prende qualcosa di
+     non interattivo DAVANTI alla porta (un telaio, una vetrina, il muro
+     dietro una porta non pickable) e la porta sta entro 1,5 m dietro, il
+     clic vale per la porta. */
+  if(!inter) inter=doorTap(pick.distance+1.5);
   /* v499 (Giacomo: «col mouse non si riesce a selezionare quegli item»): un
      device piccolo su uno scaffale si manca facilmente e il clic finisce sul
      ripiano. Se il punto toccato sta SOPRA il pavimento (un mobile, non la
