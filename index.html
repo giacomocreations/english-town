@@ -34303,6 +34303,65 @@ function lessonDefaultUnit(){
   SYLLABUS.forEach(x=>{ if(LESSONS[x.id] && lessonUnitObj(x.id) && (x.yr<c.yr || (x.yr===c.yr && x.n<=c.n))) best=x.id; });
   return best;
 }
+/* ==== v705 — ERRORI O LEZIONE NUOVA? (Giacomo, 30 nov 2026: «se un alunno
+   entra in Town School e la quest successiva non e' ancora aperta, gli
+   vengono proposti gli errori dello scritto o dell'orale. Ma se la quest e'
+   gia' aperta, gli deve essere fatta la lezione relativa a quella quest, se
+   la verifica non e' stata ancora svolta e quindi non ci sono errori da
+   proporre»).
+   COM'ERA: a ogni ingresso Miss Grace riprendeva gli errori dell'ULTIMO test
+   (e dell'ultimo orale), anche quando quel test era sulla unit di prima e il
+   prof aveva gia' aperto la quest nuova: l'alunno rifaceva gli errori della
+   Unit 3 mentre la lezione era gia' sulla Unit 4.
+   ADESSO: si sa DA QUANDO e' aperta la quest corrente (il cursore di classe).
+   Un test (o un piano orale) di PRIMA di quel momento riguarda una unit
+   vecchia: non si propone, e la lezione va dritta sulla quest aperta. Dopo
+   la verifica sulla quest nuova i suoi errori tornano, come prima.
+   DA DOVE VIENE IL «DA QUANDO», in ordine:
+   1. englishtown/classi/<CLASSE>/aperta = {yr,n,t}, scritto dal pannello del
+      docente quando il Salva cambia davvero unit (un nodo figlio a parte:
+      se le regole non lo volessero, il cursore resta salvato lo stesso);
+   2. la prima volta che QUESTO alunno ha visto cambiare il cursore
+      (et_unit_vista, solo locale). Al primo avvio su un dispositivo non si
+      sa niente (t:0): allora non si scarta nessun errore, come prima.
+   Il docente (tutto aperto) e la lezione chiesta con Help su un'altra unit
+   restano come prima. ==== */
+const UNIT_VISTA_K="et_unit_vista";
+function unitVistaSegna(){
+  try{
+    if(Student.teacher || Student.ospite) return;
+    const c=Gate.cursor(); if(!c || c.yr==null || c.n==null || c.yr>=9) return;
+    const cls=String(Student.cls||"").toUpperCase().replace(/\s+/g,"");
+    const v=Sync.get(UNIT_VISTA_K,null);
+    if(v && v.cls===cls && v.yr===c.yr && v.n===c.n) return;
+    /* cursore cambiato sotto i nostri occhi: l'apertura e' adesso. Nessun
+       ricordo (o classe cambiata): non si sa quando, t=0. */
+    const t=(v && v.cls===cls) ? Date.now() : 0;
+    Sync.set(UNIT_VISTA_K,{ cls, yr:c.yr, n:c.n, t });
+  }catch(e){}
+}
+/* da quando (ms) e' aperta la quest corrente; 0 = non si sa */
+function questApertaDa(){
+  try{
+    if(Student.teacher) return 0;
+    const c=Gate.cursor(); if(!c || c.yr>=9) return 0;
+    const cls=String(Student.cls||"").toUpperCase().replace(/\s+/g,"");
+    const cc=Sync.get("et_cursor_cls",null);
+    if(cc && cc.cls===cls && cc.yr===c.yr && cc.n===c.n && Number(cc.aperta)>0) return Number(cc.aperta);
+    const v=Sync.get(UNIT_VISTA_K,null);
+    if(v && v.cls===cls && v.yr===c.yr && v.n===c.n && Number(v.t)>0) return Number(v.t);
+  }catch(e){}
+  return 0;
+}
+/* gli errori di una verifica del momento ts sono «vecchi» per la lezione id:
+   la lezione e' sulla quest aperta e la verifica e' di prima che si aprisse */
+function lessonErroriVecchi(id,ts){
+  if(!ts || !id) return false;
+  let cur=null; try{ cur=lessonDefaultUnit(); }catch(e){}
+  if(!cur || cur!==id) return false;
+  const da=questApertaDa();
+  return da>0 && Number(ts)<da;
+}
 function lessonUnitId(){
   const w=lessonWanted();
   if(w && lessonUnitObj(w)) return w;
@@ -34456,6 +34515,7 @@ function lessonEntryId(){
 }
 function lessonOnSchoolEnter(){
   LESSON.pending=null; LESSON.fetching=false;
+  unitVistaSegna();                                  // v705: da quando e' aperta la quest corrente
   const id=lessonUnitId();
   if(id && id!=="u0") lessonThemeApply(id); else lessonThemeClear();
   const pid=lessonEntryId();
@@ -35062,7 +35122,7 @@ function _ripTilesReset(){
    Uno step della lezione, subito dopo il saluto: aspetta il caricamento (al
    massimo pochi secondi: di solito e' gia' pronto), poi passa a cb gli step
    del ripasso da infilare prima delle parole. */
-function ripassoSteps(next,cb){
+function ripassoSteps(next,cb,lessonId){
   /* v402: fino a 10 s (l'attivita' puo' essere pesante: foto, audio del
      listening); se tarda, un avviso, cosi' non sembra una lezione ferma */
   const pronto=ripassoCarica(), attesa=new Promise(r=>setTimeout(()=>r(null),10000));
@@ -35072,6 +35132,7 @@ function ripassoSteps(next,cb){
     if(!LESSON.on) return;
     const steps=[];
     if(!d || d.fatto){ cb(steps); return; }
+    if(lessonErroriVecchi(lessonId,d.ts)){ cb(steps); return; }   // v705: test di una unit vecchia, la quest nuova e' aperta
     const tit=d.title?'«'+d.title+'»':"your last test";
     const quando=d.ts?new Date(d.ts).toLocaleDateString("en-GB",{ day:"numeric", month:"long" }):"";
     const testCard=body=>lesCard("les-x","\u{1F4DD} Your last test",
@@ -35256,6 +35317,7 @@ function oraleSteps(lessonId,next,cb){
     if(!LESSON.on) return;
     const steps=[];
     if(!d || d.fatto || d.vuoto){ cb(steps); return; }
+    if(lessonErroriVecchi(lessonId,d.ts)){ cb(steps); return; }   // v705: orale di una unit vecchia
     if(!d.items.length && SPK_TOPICS[lessonId]) d.items=shuffle(_oraDaTema(lessonId)).slice(0,2);
     if(!d.items.length){ cb(steps); return; }
     const st={ code:d.code, tot:d.items.length, done:0, ok:0 };
@@ -35644,7 +35706,7 @@ function lessonStart(id){
      secondo giro non fa niente, va avanti la risposta del primo. */
   let ripVia=false;
   steps.push(()=>{ if(ripVia) return; ripVia=true; const at=k;
-    ripassoSteps(next,extra=>{ if(!LESSON.on || k!==at) return; if(extra.length) steps.splice(k,0,...extra); next(); }); });
+    ripassoSteps(next,extra=>{ if(!LESSON.on || k!==at) return; if(extra.length) steps.splice(k,0,...extra); next(); },id); });
   /* 0b — v498: una volta per orale, due o tre domande di speaking prese dal
      piano orale dell'alunno (vedi oraleSteps). Stesso schema dello scritto. */
   let oraVia=false;
@@ -62218,7 +62280,25 @@ function scriviCursoreClasse(cls, cur){
   if(cur===null) return Cloud.aggiorna(ET_CLASSI+c, { yr:null, n:null });
   const v=cursoreValido(cur);
   if(!v) return no("cursore non valido");
-  return Cloud.aggiorna(ET_CLASSI+c, { yr:v.yr, n:v.n });
+  return Cloud.aggiorna(ET_CLASSI+c, { yr:v.yr, n:v.n }).then(function(w){
+    if(w && w.scritto) stampaAperturaUnit(c, v);
+    return w;
+  });
+}
+/* v705: quando il Salva apre davvero un'altra unit, l'ora dell'apertura in un
+   nodo figlio a parte (/aperta). Un nuovo Salva della stessa unit NON la
+   sposta in avanti. A parte e dopo il cursore: se non passasse, il cursore e'
+   gia' salvato e la scuola ripiega sulla data vista dall'alunno. */
+function stampaAperturaUnit(c, v){
+  try{
+    Cloud.leggi(ET_CLASSI+c+"/aperta", 6000).then(function(r){
+      if(!r || !r.risposto) return;
+      const a=r.val;
+      if(a && Number(a.yr)===v.yr && Number(a.n)===v.n && Number(a.t)>0) return;
+      Cloud.aggiorna(ET_CLASSI+c+"/aperta", { yr:v.yr, n:v.n, t:Date.now() }).then(function(w){
+        if(!w || !w.scritto) console.warn("[aperta]", w && w.motivo); });
+    });
+  }catch(e){ console.warn("[aperta]", e); }
 }
 /* L'elenco completo dei cursori: leggibile SOLO da Giacomo, per eredita' del
    .read sul nodo englishtown. Per un alunno fallirebbe, quindi non ci si
@@ -62594,9 +62674,12 @@ function aggiornaCursoreClasse(ms){
     }
     const v=cursoreValido(r.val);
     if(!v){ cursoreMotivo="cursore non valido ("+JSON.stringify(r.val).slice(0,60)+"): ignorato"; return false; }
-    Sync.set("et_cursor_cls", { cls:c, yr:v.yr, n:v.n, quando:Date.now() });
+    /* v705: da quando e' aperta (il pannello del docente lo scrive in /aperta) */
+    const ap=r.val.aperta, apT=(ap && Number(ap.yr)===v.yr && Number(ap.n)===v.n && Number(ap.t)>0) ? Number(ap.t) : 0;
+    Sync.set("et_cursor_cls", { cls:c, yr:v.yr, n:v.n, quando:Date.now(), aperta:apT });
     cursoreMotivo="ok: Anno "+v.yr+" \u00b7 Unit "+v.n;
     if(Gate.label()!==prima) aggiornaGate(prima);
+    try{ unitVistaSegna(); }catch(e){}
     return true;
   });
 }
