@@ -13804,9 +13804,10 @@ function _dnWalkStart(job){
 }
 function dinerWaiterTo(t,then){
   const w=DINER.waiter; if(!w){ then(); return; }
-  _dnWalk([()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)],0.35,()=>{
+  const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);   // 1 dic: dritto al tavolo (vedi waiterRoute)
+  _dnWalk(R.targets,0.35,()=>{
     const p=w.pos(); w.carrier.rotation.y=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET;
-    w.watch=true; if(DINER.seat) then(); else dinerWaiterHome(); });
+    w.watch=true; if(DINER.seat) then(); else dinerWaiterHome(); },null,R.xo);
 }
 /* v302 — RAY SERVE ANCHE IL COMPAGNO (vedi Presenza._camerierePos). Solo se
    il TUO Ray e' libero: niente tavolo, niente conto in sospeso, nessuna
@@ -13854,10 +13855,12 @@ function _dn2Mirror(m){
 function dinerWaiterHome(then){
   const w=DINER.waiter; if(!w){ if(then) then(); return; }
   const p=w.pos(), T=new BABYLON.Vector3(DINER.x+DINER_WAITER_HOME.x,0,DINER_WAITER_HOME.z);
-  _dnWalk([()=>new BABYLON.Vector3(DINER.x,0,p.z),()=>new BABYLON.Vector3(DINER.x,0,DINER_WAITER_HOME.z),()=>T],0.3,()=>{
+  const R=waiterRoute(w,()=>T,[()=>new BABYLON.Vector3(DINER.x,0,p.z),()=>new BABYLON.Vector3(DINER.x,0,DINER_WAITER_HOME.z),()=>T],
+    ()=>new BABYLON.Vector3(DINER.x,0,DINER_WAITER_HOME.z));   // 1 dic: dritto al bancone
+  _dnWalk(R.targets,0.3,()=>{
     w.carrier.rotation.y=Math.PI; w.baseYaw=Math.PI; w.watch=true;
     if(DINER.tray) dinerDrop();                     // il vassoio (vuoto) torna sul bancone
-    if(then) then(); });
+    if(then) then(); },null,R.xo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -32342,7 +32345,7 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
       return; }
     /* v638 (opts.path): verso l'ULTIMA meta (tu, che ti muovi) si segue il
        percorso A*, rifatto ogni 1,5 s o quando ti sei spostato di 1,5 m */
-    if(opts.path && i===targets.length-1 && d>1.2){
+    if(opts.path && i===(opts.pathAt!=null?opts.pathAt:targets.length-1) && d>1.2){   // 1 dic: pathAt = la tappa da raggiungere col percorso (di solito l'ultima)
       const nowP=performance.now();
       if(nowP-planT>1500 || !planGoal || Math.hypot(planGoal.x-t.x,planGoal.z-t.z)>1.5){
         planT=nowP; planGoal={ x:t.x, z:t.z }; let P=null; try{ P=npcPathFind(p.x,p.z,t.x,t.z); }catch(e){ P=null; } plan=(P&&P.length>1)?P:null; }
@@ -54892,8 +54895,8 @@ function gtSeatInteracts(){
    la clip della CAMMINATA (tarata sugli 1,35 m/s degli NPC) = piedi che
    scivolano. Passo svelto da cameriere, non corsa. */
 const GT_WAIT_SPEED=1.5;
-function _gtWalk(targets,arrive,done){
-  const job={ targets, arrive, done, cancel:false };
+function _gtWalk(targets,arrive,done,xo){
+  const job={ targets, arrive, done, cancel:false, xo };
   if(GT.walking){ GT.pending=job; GT.walking.cancel=true; return; }
   _gtWalkStart(job); }
 function _gtWalkStart(job){
@@ -54902,23 +54905,42 @@ function _gtWalkStart(job){
   const fin=ok=>{ if(GT.walking===job) GT.walking=null;
     if(GT.pending){ const nx=GT.pending; GT.pending=null; _gtWalkStart(nx); return; }
     if(ok && !job.cancel && job.done) job.done(); };
-  npcWalkSeq(w,T,job.arrive,()=>fin(true),GT_DEF.area,()=>fin(false),{ detour:true, speed:GT_WAIT_SPEED }); }
+  npcWalkSeq(w,T,job.arrive,()=>fin(true),GT_DEF.area,()=>fin(false),Object.assign({ detour:true, speed:GT_WAIT_SPEED },job.xo||{})); }
+/* 1 dic (Giacomo: «migliora il percorso dei camerieri verso il cliente al
+   tavolo, ora non va diretto!»). Prima i camerieri (Marco qui, Ray al
+   Diner) facevano sempre lo stesso giro a L: al centro della sala, poi la
+   corsia, poi di lato fino al tavolo, anche quando il tavolo era a due
+   passi. Ora vanno dritti col percorso piu' corto fra i tavoli (A*, lo
+   stesso di chi ti rincorre: npcPathFind / opts.path), rifatto se serve.
+   Se dal punto in cui sono il percorso non c'e' (meta dentro un ingombro,
+   o troppo lontano) si torna al giro di prima, che funziona sempre. */
+function waiterRoute(npc,destFn,oldTargets,viaFn){
+  const can=fn=>{ try{ const p=npc.pos(), d=fn(); const P=npcPathFind(p.x,p.z,d.x,d.z,{ pad:8 }); return !!(P && P.length); }catch(e){ return false; } };
+  if(can(destFn)) return { targets:[destFn], xo:{ path:true } };
+  /* la meta e' dietro il bancone (dentro il suo ingombro): dritti fino al
+     varco (viaFn), poi gli ultimi passi come sempre */
+  if(viaFn && can(viaFn)) return { targets:[viaFn,destFn], xo:{ path:true, pathAt:0 } };
+  return { targets:oldTargets, xo:null }; }
 function _gtSpot(t){ return new BABYLON.Vector3(t.x-Math.sign(t.lx)*0.95, 0, t.z+(t.lz<0?0.95:-0.95)); }   // v625: all'angolo (sul lato c'e' la sedia)
 function _gtPath(dest){ const C=GT.C, V=BABYLON.Vector3, d=dest();
   return [()=>new V(C.x,0,C.z-5.6),()=>new V(C.x,0,C.z+GT_LANE_Z),()=>new V(d.x,0,C.z+GT_LANE_Z),dest]; }
 function gtWaiterTo(t,then,carry){
   const w=GT.waiter; if(!w){ then(); return; }
   if(carry){ try{ gtCarryOn(w,carry); }catch(e){} }                         // v631: dal passe col vassoio
-  _gtWalk(_gtPath(()=>_gtSpot(t)),0.35,()=>{
+  const R=waiterRoute(w,()=>_gtSpot(t),_gtPath(()=>_gtSpot(t)));               // 1 dic: dritto al tavolo
+  _gtWalk(R.targets,0.35,()=>{
     const p=w.pos(); w.carrier.rotation.y=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET;
-    w.watch=true; if(carry) gtCarryOff(w); if(GT.seat) then(); else gtWaiterHome(); }); }
+    w.watch=true; if(carry) gtCarryOff(w); if(GT.seat) then(); else gtWaiterHome(); },R.xo); }
 function gtItems(keys){ const o=GT.o; if(!o) return []; return keys.filter(k=>o.slip[k] && o.slip[k].en!=="—").map(k=>({ key:k, v:o.slip[k] })); }
 function gtWaiterHome(then){
   const w=GT.waiter, C=GT.C; if(!w){ if(then) then(); return; }
   try{ gtCarryOff(w); }catch(e){}                                               // v631: torna al passe senza vassoio
   const V=BABYLON.Vector3, p=w.pos();
-  _gtWalk([()=>new V(p.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z-5.6),()=>new V(C.x+GT_W1_L.x,0,C.z+GT_W1_L.z)],0.3,()=>{
-    w.carrier.rotation.y=0; w.baseYaw=0; w.watch=true; if(then) then(); }); }
+  const R=waiterRoute(w,()=>new V(C.x+GT_W1_L.x,0,C.z+GT_W1_L.z),
+    [()=>new V(p.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z-5.6),()=>new V(C.x+GT_W1_L.x,0,C.z+GT_W1_L.z)],
+    ()=>new V(C.x,0,C.z-5.6));   // 1 dic: dritto al passe
+  _gtWalk(R.targets,0.3,()=>{
+    w.carrier.rotation.y=0; w.baseYaw=0; w.watch=true; if(then) then(); },R.xo); }
 function gtLater(ms,fn){ clearTimeout(GT.timer); GT.timer=setTimeout(()=>{ GT.timer=null; if(GT.seat) fn(); },ms); }
 /* ---- Sofia: va dove sta il cameriere del primo compagno servito (come Lucy al Diner) ---- */
 function gtMirror(){
@@ -54944,7 +54966,7 @@ function gtEnter(){
   if(!gtDoorOpen()){ toast("\u{1F319} The Green Table is closed. The bar opens at 8:30 am, lunch and dinner from 11 am to 10 pm. · Chiuso: il bar apre alle 8:30, la cucina dalle 11 alle 22.",5600); return; }
   const I=buildGreenTable(); const A=GT_DEF.area; GT.hello={};
   try{ gtViewSnap(); }catch(e){ console.warn("[gt] vista",e); }        // v628: PRIMA di lasciare la citta' (dopo e' spenta)
-  enterArea(A);
+  RIDE.keepArea=!!RIDE.on; try{ enterArea(A); } finally { RIDE.keepArea=false; }   // 1 dic: si entra anche in tavola (poi arriva il Ranger)
   player.position.copyFrom(AREAS[A].spawn); player.rotation.y=Math.PI;
   camera.target.copyFrom(player.position); camera.target.y+=1.4; camera.alpha=Math.PI/2;
   try{ if(typeof POV!=="undefined" && POV.on) povSet(false,true); applyView(); }catch(e){}   // v630 (Giacomo: «entrando, la visuale del tasto V, non quella con la trave in primo piano»)
@@ -54988,7 +55010,7 @@ function gtExit(){
   if(GT.debt){ GT.debt.at=performance.now()+3500; GT.debt.chasing=false; GT.debt.asking=false;   // v626: esci senza pagare? Marco ti corre dietro
     setTimeout(()=>{ try{ toast("\u{1F3C3} «Excuse me! Wait!» Marco is running after you… · Il cameriere ti insegue: non hai pagato!",4200); }catch(e){} },900); }
   GT.assigned=null; gtRingOff(); GT.party=null; GT.partyPub="";
-  enterArea("town");
+  RIDE.keepArea=!!RIDE.on; try{ enterArea("town"); } finally { RIDE.keepArea=false; }   // 1 dic: in tavola si esce in tavola
   player.position.set(GT_X,(GT.oy||0),GT_Z+GT_HD+1.5); player.rotation.y=0;
   camera.target.copyFrom(player.position); camera.target.y+=2.0;
   toast("\u{1F3D9}️ Back in town · Thank you for coming!",2600);
@@ -56871,7 +56893,8 @@ function rideBusy(){
   try{ if(metroCinematic) return true; }catch(e){}
   return false;
 }
-function rideCanHere(){ return area==="town" && !rideBusy(); }
+/* 1 dic: al Green Table si puo' ENTRARE in tavola (non salirci dentro): vedi rideIndoorTick */
+function rideCanHere(){ return (area==="town" || (!!RIDE.on && typeof GT_DEF!=="undefined" && area===GT_DEF.area)) && !rideBusy(); }
 function rideOff(silent){
   if(!RIDE.on) return;
   const R=RIDE.on;
@@ -56962,6 +56985,7 @@ function rideRackedMsg(){
    sempre (lo skate e il docente: si scende e basta) */
 function rideDrop(where){
   if(!RIDE.on) return;
+  if(RIDE.keepArea) return;                       // 1 dic: entrando/uscendo dal Green Table la tavola resta sotto i piedi
   if(rideMustPark() && area==="town"){ rideLeaveHere(RIDE.on,where); return; }
   rideOff(true);
 }
@@ -57052,6 +57076,9 @@ const RIDE_RACKS=[
      piedi (prima stava DENTRO la sala, accanto al bar del terminal) */
   { id:"airport", where:"outside the airport", x:22.5, z:-80.2, ry:Math.PI },
   { id:"cafe1", where:"near the café",     x:71.0, z:7.4,   ry:Math.PI },     // davanti al caffe' del parco (non sotto l'edicola)
+  /* 1 dic: fuori dal Green Table, sul marciapiede a destra del vialetto
+     (misurato: libero da x 74 a 78, z -41..-38; le siepi finiscono a -42) */
+  { id:"greentable", where:"outside the Green Table", x:76.5, z:-40.2, ry:Math.PI },
 ];
 const RIDE_RACK_SLOTS=[-0.6,0,0.6];
 function _rackGround(x,z){
@@ -57148,75 +57175,110 @@ function rideRacksTick(){
   try{ rideIndoorTick(); }catch(e){}
 }
 /* =====================================================================
-   🛴 NIENTE MONOPATTINO DENTRO IL DINER (Giacomo, 1 dic: «non puoi entrare
-   nel ristorante col monopattino, devi lasciarlo al parcheggio, come al
-   cafe'. Se lo fai e scorrazzi dentro senza uscire e metterlo a posto,
-   arriva il Ranger dopo un minuto e ti porta al parcheggio»).
-   Il Sunny Side Diner sta in citta' (non e' un interno a parte come il
-   Green Table, dove entrando il monopattino resta fuori da solo), quindi
-   ci si poteva girare dentro. Ora: appena si entra in monopattino Ray lo
-   dice (una volta per ingresso); se si resta dentro in monopattino per
-   un minuto (uscire azzera il conto), arriva il Ranger di corsa, lo dice
-   e ti accompagna alla rastrelliera fuori dal Diner, dove il monopattino
-   resta parcheggiato. Vale solo per l'alunno (rideMustPark: il docente
-   il monopattino lo fa sparire con R).
+   🛴🛹 NIENTE TAVOLE NEI RISTORANTI (Giacomo, 1 dic: «non puoi entrare nel
+   ristorante col monopattino, devi lasciarlo al parcheggio, come al cafe'.
+   Se lo fai e scorrazzi dentro senza uscire e metterlo a posto, arriva il
+   Ranger dopo un minuto e ti porta al parcheggio»; poi: «anche al Green
+   Table puoi entrare con lo skate o lo scooter, ma succede quello che
+   succede al Diner: bisogna parcheggiarlo prima»).
+   · Sunny Side Diner (sta in citta': ci si entra pedalando) e The Green
+     Table (un interno a parte: entrando ed uscendo in tavola la tavola
+     resta sotto i piedi, RIDE.keepArea, e dentro si puo' girare).
+   · Appena dentro in skate o monopattino il cameriere lo dice (una volta
+     per ingresso). Se si resta dentro sulla tavola per un minuto (uscire,
+     o scendere: R per lo skate, azzera il conto) arriva il Ranger di corsa,
+     lo dice e ti porta alla rastrelliera fuori dal locale: il monopattino
+     resta parcheggiato li', lo skate lo porti sotto il braccio (a piedi).
+   · Al Green Table il Ranger, che e' un NPC della citta', entra davvero:
+     per il tempo dell'intervento il suo corpo passa nella sala.
+   · Solo per l'alunno (il docente le tavole le fa sparire con R).
    ===================================================================== */
-const RIDE_IN={ since:0, said:false, ranger:false, LIMIT:60000 };
+const RIDE_IN={ since:0, said:false, ranger:false, where:"", LIMIT:60000 };
+function _rideStudent(){ try{ return !lookProf(); }catch(e){ return true; } }
+/* dove sei, se sei dentro un ristorante: "diner" | "gt" | "" */
+function rideIndoorWhere(){
+  if(area==="town"){ try{ if(typeof DINER!=="undefined" && DINER.built && _dinerInside(player.position)) return "diner"; }catch(e){} return ""; }
+  if(typeof GT_DEF!=="undefined" && area===GT_DEF.area) return "gt";
+  return ""; }
 function rideIndoorTick(){
-  const on=(area==="town" && rideMustPark() && typeof DINER!=="undefined" && DINER.built && _dinerInside(player.position));
-  if(!on){ if(!RIDE_IN.ranger){ RIDE_IN.since=0; RIDE_IN.said=false; } return; }
+  const wh=(RIDE.on && _rideStudent())?rideIndoorWhere():"";
+  if(!wh){ if(!RIDE_IN.ranger){ RIDE_IN.since=0; RIDE_IN.said=false; RIDE_IN.where=""; } return; }
   const now=performance.now();
-  if(!RIDE_IN.since){ RIDE_IN.since=now;
+  if(!RIDE_IN.since || RIDE_IN.where!==wh){ RIDE_IN.since=now; RIDE_IN.where=wh;
     if(!RIDE_IN.said){ RIDE_IN.said=true;
-      const w=DINER.waiter, msg="Sorry, no scooters inside the restaurant! Please leave it at the scooter parking outside.";
-      try{ toast("\u{1F6F4} "+(w&&w.name||"Ray")+": \u201c"+msg+"\u201d \u00b7 Niente monopattino nel ristorante: lascialo al \u{1F17F}\uFE0F parcheggio qui fuori (poi premi P alla rastrelliera)",6500); }catch(e){}
+      const sk=RIDE.on.kind!=="scooter", w=(wh==="gt")?(GT.waiter||GT.host):DINER.waiter;
+      const msg=sk?"Sorry, no skateboards inside the restaurant! Please get off it, or leave it at the scooter parking outside."
+                  :"Sorry, no scooters inside the restaurant! Please leave it at the scooter parking outside.";
+      try{ toast((sk?"\u{1F6F9} ":"\u{1F6F4} ")+(w&&w.name||"The waiter")+": “"+msg+"” · "
+        +(sk?"Niente skate nel ristorante: scendi (R) o lascialo fuori":"Niente monopattino nel ristorante: lascialo al \u{1F17F}️ parcheggio qui fuori (P alla rastrelliera)")
+        +" — se no fra un minuto arriva il Ranger!",7000); }catch(e){}
       try{ if(w && w.say) w.say(msg); else TTS.say(msg,{gender:"m"}); }catch(e){} } }
-  if(!RIDE_IN.ranger && now-RIDE_IN.since>RIDE_IN.LIMIT) rangerScooterIntervene();
+  if(!RIDE_IN.ranger && now-RIDE_IN.since>RIDE_IN.LIMIT) rangerScooterIntervene(wh);
 }
-function rangerScooterIntervene(){
+/* la rastrelliera di quel locale */
+function _rideRackFor(wh){ const id=(wh==="gt")?"greentable":"diner"; return RIDE_RACKS.find(k=>k.id===id)||null; }
+function rangerScooterIntervene(wh){
+  wh=wh||rideIndoorWhere();
+  const K=_rideRackFor(wh), k=RIDE_RACKS.indexOf(K);
+  if(!K || k<0){ return; }
   RIDE_IN.ranger=true;
-  const K=RIDE_RACKS.find(k=>k.id==="diner"), k=RIDE_RACKS.indexOf(K);
+  const inGT=(wh==="gt");
+  let borrowed=false;                               // il Ranger e' entrato nella sala del Green Table
+  const giveBack=()=>{ if(!borrowed || !RANGER) return; borrowed=false;
+    try{ RANGER.carrier.parent=townRoot; RANGER.area="town"; }catch(e){} };
+  const reset=()=>{ RIDE_IN.ranger=false; RIDE_IN.since=0; RIDE_IN.said=false; RIDE_IN.where=""; };
   const park=()=>{
     /* nel frattempo e' sceso o uscito: niente scorta */
-    if(!(RIDE.on && RIDE.on.kind==="scooter") || area!=="town" || !_dinerInside(player.position)){
-      RIDE_IN.ranger=false; RIDE_IN.since=0; try{ if(RANGER_A.mode==="scooter") rangerRelease(); }catch(e){} try{ DialogueBox.close(); }catch(e){} return; }
+    if(!RIDE.on || rideIndoorWhere()!==wh){
+      reset(); giveBack(); try{ if(RANGER_A.mode==="scooter") rangerRelease(); }catch(e){} try{ DialogueBox.close(); }catch(e){} return; }
     try{ DialogueBox.close(); }catch(e){}
     _fade(true);
     setTimeout(()=>{
+      giveBack();
+      if(inGT){ RIDE.keepArea=true; try{ gtExit(); }catch(e){ console.warn("[ranger] uscita",e); } RIDE.keepArea=false; }
       /* davanti alla rastrelliera, dalla parte del marciapiede (1,5 m davanti, fuori dal suo solido) */
       const c=Math.cos(K.ry), sn=Math.sin(K.ry);
       player.position.set(K.x-1.5*sn, player.position.y, K.z-1.5*c); player.rotation.y=K.ry;
       try{ moveTarget=null; pendingInteract=null; tapMark.setEnabled(false); }catch(e){}
       camera.target.copyFrom(player.position); camera.target.y+=1.4;
-      try{ rideRackAct(k); }catch(e){ console.warn("[ranger] parcheggio",e); }
-      if(RANGER){ try{ RANGER.carrier.position.set(K.x-1.6*sn+1.2*c, RANGER.carrier.position.y, K.z-1.6*c-1.2*sn); }catch(e){} }
-      RIDE_IN.ranger=false; RIDE_IN.since=0; RIDE_IN.said=false;
+      const sk=!!(RIDE.on && RIDE.on.kind!=="scooter");
+      try{ if(sk) rideOff(true); else rideRackAct(k); }catch(e){ console.warn("[ranger] parcheggio",e); }
+      if(RANGER){ try{ RANGER.carrier.position.set(K.x-1.6*sn+1.2*c, _rackGround(K.x,K.z), K.z-1.6*c-1.2*sn); RANGER.holder.setEnabled(true); }catch(e){} }
+      reset();
       try{ rangerRelease(); }catch(e){}
       try{ updateProximity(); }catch(e){}
       setTimeout(()=>{ _fade(false);
-        try{ toast("\u{1F9E5} The Ranger parked your scooter outside the Diner. Now you can go in on foot! \u00b7 Il Ranger ti ha portato al parcheggio: ora entra a piedi",5600); }catch(e){} },120);
+        try{ toast(sk?"\u{1F9E5} The Ranger took you outside: skateboard under your arm, now you can go in on foot! · Ora entra a piedi"
+                     :"\u{1F9E5} The Ranger parked your scooter outside. Now you can go in on foot! · Il Ranger ti ha portato al parcheggio: ora entra a piedi",5600); }catch(e){} },120);
     },370); };
   const talk=()=>{
     try{ npcTouch(RANGER); }catch(e){}
+    const sk=!!(RIDE.on && RIDE.on.kind!=="scooter");
     try{ DialogueBox.open({ npc:RANGER, icon:"\u{1F9E5}", sub:"Town Ranger",
-      text:"Hey! No scooters in the restaurant! Come with me: we're going to park it at the scooter parking.",
-      italian:"Nel ristorante non si gira in monopattino! Il Ranger ti accompagna al parcheggio qui fuori: lo lasci lì e poi rientri a piedi.",
+      text:sk?"Hey! No skateboards in the restaurant! Come with me: you can go in on foot."
+             :"Hey! No scooters in the restaurant! Come with me: we're going to park it at the scooter parking.",
+      italian:sk?"Nel ristorante non si gira in skate! Il Ranger ti accompagna fuori: poi rientri a piedi."
+                :"Nel ristorante non si gira in monopattino! Il Ranger ti accompagna al parcheggio qui fuori: lo lasci lì e poi rientri a piedi.",
       buttons:[] }); }catch(e){}
     const t0=performance.now();
     (function go(){ const dt=performance.now()-t0;
       if(dt<2200 || (dt<8000 && typeof TTS!=="undefined" && TTS._busy)){ setTimeout(go,150); return; }
       park(); })(); };
-  if(!K || k<0){ RIDE_IN.ranger=false; return; }
   let can=!!RANGER && !RANGER_A.active; try{ if(odOn()) can=false; }catch(e){}
   if(!can){ park(); return; }                       // Ranger occupato (o Open Day): il parcheggio si fa lo stesso
   RANGER_A.active=true; RANGER_A.mode="scooter";
-  const d=Math.hypot(player.position.x-RANGER.carrier.position.x, player.position.z-RANGER.carrier.position.z);
-  if(d>28){ const sp=rangerApproachSpot(); if(sp){ RANGER.carrier.position.copyFrom(sp); RANGER_A.post=null; } }
+  if(inGT){
+    /* entra dalla porta della sala */
+    try{ const C=GT.C, S=GT_DEF.size; RANGER.carrier.parent=GT.I.root; RANGER.area=GT_DEF.area; borrowed=true;
+      RANGER.carrier.position.set(C.x,0,C.z+S-0.9); }catch(e){ giveBack(); }
+  } else {
+    const d=Math.hypot(player.position.x-RANGER.carrier.position.x, player.position.z-RANGER.carrier.position.z);
+    if(d>28){ const sp=rangerApproachSpot(); if(sp){ RANGER.carrier.position.copyFrom(sp); RANGER_A.post=null; } } }
   RANGER.holder.setEnabled(true); RANGER_A.vis=true;
-  try{ toast("\u{1F9E5} Sei ancora in monopattino dentro il Diner: arriva il Ranger!",3600); }catch(e){}
+  try{ toast("\u{1F9E5} Sei ancora sulla tavola dentro il ristorante: arriva il Ranger!",3600); }catch(e){}
   let done=false; const once=()=>{ if(done) return; done=true;
-    if(!_dinerInside(player.position) || !(RIDE.on && RIDE.on.kind==="scooter")) park(); else talk(); };   // uscito nel frattempo: park() annulla
-  npcWalkSeq(RANGER,[()=>player.position],2.3,once,"town",once,{ speed:3.1, anim:"Run" });
+    if(rideIndoorWhere()!==wh || !RIDE.on) park(); else talk(); };   // uscito nel frattempo: park() annulla
+  npcWalkSeq(RANGER,[()=>player.position],2.0,once,inGT?GT_DEF.area:"town",once,{ speed:3.1, anim:"Run", path:true });
   setTimeout(once,20000);                            // rete di sicurezza: se la corsa si incastra fra i tavoli
 }
 /* R / bottone: a piedi -> skate -> monopattino -> a piedi (solo gli sbloccati) */
