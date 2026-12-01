@@ -57067,8 +57067,8 @@ function rideParkTick(){
    risali. Finche' sta parcheggiato, R non lo fa comparire altrove: e' li'.
    L'alunno in monopattino parcheggia anche con R, vicino alla rastrelliera
    (rideCycle); lontano R non lo fa scendere.
-   (Il parcheggio vive finche' la pagina e' aperta: riaprendo il gioco il
-   monopattino e' di nuovo con te.) */
+   (1 dic: il parcheggio ora resta anche chiudendo il gioco: vedi
+   rideRackedPersistTick.) */
 const RIDE_RACKS=[
   { id:"diner", where:"outside the Diner", x:-9.6, z:28.5, ry:-Math.PI/2 },
   /* fuori dall'ingresso del terminal (porta a vetri: x 10,5..17,5 a z -82),
@@ -57167,8 +57167,57 @@ function rideRackAct(k){
 }
 /* ogni fotogramma (dal tick di RIDE): le E delle rastrelliere si accendono
    solo quando servono (in monopattino, o dove c'e' il tuo) */
+/* =====================================================================
+   🅿️ IL MONOPATTINO PARCHEGGIATO RESTA DOV'E' (Giacomo, 1 dic: «quando gli
+   alunni lasciano lo scooter nella rastrelliera e poi escono dalla sessione
+   e ritornano, lo devono ritrovare dove l'hanno lasciato»). Prima il
+   parcheggio viveva solo finche' la pagina era aperta. Ora RIDE.racked
+   (rastrelliera k, o il punto x,z dove l'hai lasciato) si salva in
+   et_ride_racked, fra le chiavi SYNC_ULTIMO: vince l'ultima scelta, quindi
+   lo ritrovi anche su un altro dispositivo. Al rientro, appena le
+   rastrelliere ci sono, il monopattino torna al suo posto (per 30 s si
+   riguarda, se il cloud arriva dopo). Si salva SOLO quando cambia davvero
+   (parcheggi, lo riprendi): aprire il gioco non cancella niente.
+   ===================================================================== */
+const RIDE_RK_KEY="et_ride_racked";
+const RIDE_RK={ sig:null, t0:0, last:0, done:false };
+function _rideRkSig(P){ return P?(P.R.id+"|"+P.k+(P.k<0?"|"+Math.round(P.x*10)+","+Math.round(P.z*10):"")):""; }
+function rideRackedRestore(){
+  let S=null; try{ S=Sync.get(RIDE_RK_KEY,null); }catch(e){ S=null; }
+  if(!S || !S.id) return false;
+  const R=rideDef(S.id); if(!R || R.kind!=="scooter") return false;
+  if(RIDE.on && RIDE.on!==R) return false;         // stai usando un'altra tavola: si lascia stare
+  if(RIDE.on===R) rideOff(true);
+  if(!RIDE.mesh[R.id]) RIDE.mesh[R.id]=rideBuildMesh(R.id,"ride_"+R.id);
+  const m=RIDE.mesh[R.id];
+  if(S.k>=0){ if(!RIDE.racks[S.k]) return false;
+    m.setEnabled(true); _rackSlotPlace(m,S.k,R); RIDE.racked={ R, k:S.k }; }
+  else { const x=+S.x, z=+S.z; if(!isFinite(x) || !isFinite(z)) return false;
+    m.parent=townRoot; m.position.set(x,_rackGround(x,z)+R.lift,z); m.rotation.set(0,+S.ry||0,0); m.setEnabled(true);
+    RIDE.racked={ R, k:-1, x, z, where:S.where||"where you left it" }; }
+  RIDE_RK.sig=_rideRkSig(RIDE.racked);
+  try{ rideHud(); }catch(e){}
+  return true; }
+function rideRackedPersistTick(){
+  if(!started) return;
+  const now=performance.now();
+  if(RIDE_RK.sig===null){ RIDE_RK.sig=_rideRkSig(RIDE.racked); RIDE_RK.t0=now; }
+  /* al rientro: se il parcheggio salvato non c'e' ancora, lo si rimette (e per 30 s si riprova) */
+  if(!RIDE_RK.done){
+    if(RIDE.racked){ RIDE_RK.done=true; }
+    else if(now-RIDE_RK.last>3000){ RIDE_RK.last=now;
+      let ok=false; try{ ok=rideRackedRestore(); }catch(e){ console.warn("[parcheggio] ripristino",e); }
+      if(ok || now-RIDE_RK.t0>30000) RIDE_RK.done=true; } }
+  const sig=_rideRkSig(RIDE.racked);
+  if(sig===RIDE_RK.sig) return;
+  RIDE_RK.sig=sig;
+  const P=RIDE.racked;
+  try{ Sync.set(RIDE_RK_KEY, P?{ id:P.R.id, k:P.k, x:P.k<0?P.x:null, z:P.k<0?P.z:null, ry:(P.k<0 && RIDE.mesh[P.R.id])?RIDE.mesh[P.R.id].rotation.y:0, where:P.where||"", t:Date.now() }
+                              :{ id:"", t:Date.now() }); }catch(e){}
+}
 function rideRacksTick(){
   if(!RIDE.racks){ rideRacksBuild(); if(!RIDE.racks) return; }
+  try{ rideRackedPersistTick(); }catch(e){}
   const sc=!!(RIDE.on && RIDE.on.kind==="scooter");
   RIDE.racks.forEach((S,i)=>{ S.inter.enabled=(area==="town") && (sc || !!(RIDE.racked && RIDE.racked.k===i)); });
   if(RIDE.spotInter) RIDE.spotInter.enabled=(area==="town") && !sc && !!(RIDE.racked && RIDE.racked.k<0);
@@ -57191,29 +57240,56 @@ function rideRacksTick(){
      resta parcheggiato li', lo skate lo porti sotto il braccio (a piedi).
    · Al Green Table il Ranger, che e' un NPC della citta', entra davvero:
      per il tempo dell'intervento il suo corpo passa nella sala.
-   · Solo per l'alunno (il docente le tavole le fa sparire con R).
+   · Vale per tutti, anche col badge DOCENTE (vedi rideIndoorTick).
    ===================================================================== */
 const RIDE_IN={ since:0, said:false, ranger:false, where:"", LIMIT:60000 };
-function _rideStudent(){ try{ return !lookProf(); }catch(e){ return true; } }
 /* dove sei, se sei dentro un ristorante: "diner" | "gt" | "" */
 function rideIndoorWhere(){
   if(area==="town"){ try{ if(typeof DINER!=="undefined" && DINER.built && _dinerInside(player.position)) return "diner"; }catch(e){} return ""; }
   if(typeof GT_DEF!=="undefined" && area===GT_DEF.area) return "gt";
   return ""; }
+/* 1 dic, bis (Giacomo: «sono entrato con lo scooter nel Green Table ma non e'
+   venuto il Ranger; e il cameriere non mi e' venuto incontro a dirmi: esci
+   e parcheggia lo scooter»). Due cose:
+   · la regola valeva solo per l'alunno: col badge DOCENTE non scattava
+     niente. Ora vale per tutti (il docente in piu' puo' scendere con R);
+   · avvisa il CAMERIERE di persona: arriva DI CORSA (percorso diretto fra
+     i tavoli), ti dice di uscire a parcheggiare e torna al suo posto. Se e'
+     occupato a servire, lo dice da dove sta. Il minuto parte da quando
+     entri; uscire o scendere lo azzera. */
 function rideIndoorTick(){
-  const wh=(RIDE.on && _rideStudent())?rideIndoorWhere():"";
+  const wh=RIDE.on?rideIndoorWhere():"";
   if(!wh){ if(!RIDE_IN.ranger){ RIDE_IN.since=0; RIDE_IN.said=false; RIDE_IN.where=""; } return; }
   const now=performance.now();
   if(!RIDE_IN.since || RIDE_IN.where!==wh){ RIDE_IN.since=now; RIDE_IN.where=wh;
-    if(!RIDE_IN.said){ RIDE_IN.said=true;
-      const sk=RIDE.on.kind!=="scooter", w=(wh==="gt")?(GT.waiter||GT.host):DINER.waiter;
-      const msg=sk?"Sorry, no skateboards inside the restaurant! Please get off it, or leave it at the scooter parking outside."
-                  :"Sorry, no scooters inside the restaurant! Please leave it at the scooter parking outside.";
-      try{ toast((sk?"\u{1F6F9} ":"\u{1F6F4} ")+(w&&w.name||"The waiter")+": “"+msg+"” · "
-        +(sk?"Niente skate nel ristorante: scendi (R) o lascialo fuori":"Niente monopattino nel ristorante: lascialo al \u{1F17F}️ parcheggio qui fuori (P alla rastrelliera)")
-        +" — se no fra un minuto arriva il Ranger!",7000); }catch(e){}
-      try{ if(w && w.say) w.say(msg); else TTS.say(msg,{gender:"m"}); }catch(e){} } }
+    if(!RIDE_IN.said){ RIDE_IN.said=true; try{ rideIndoorWarn(wh); }catch(e){ console.warn("[tavola dentro]",e); } } }
   if(!RIDE_IN.ranger && now-RIDE_IN.since>RIDE_IN.LIMIT) rangerScooterIntervene(wh);
+}
+function _rideIndoorMsg(){
+  const sk=!!(RIDE.on && RIDE.on.kind!=="scooter");
+  return sk ? { en:"Excuse me! No skateboards inside the restaurant, please. Get off it, or go outside and leave it at the scooter parking.",
+                it:"Niente skate nel ristorante: scendi (tasto R) oppure esci e lascialo alla rastrelliera qui fuori. Se resti dentro in skate, fra un minuto arriva il Ranger.", ic:"\u{1F6F9}" }
+            : { en:"Excuse me! No scooters inside the restaurant, please. Go outside and park it at the scooter parking, then come back in.",
+                it:"Niente monopattino nel ristorante: esci e parcheggialo alla rastrelliera \u{1F17F}️ qui fuori (premi P lì), poi rientra a piedi. Se resti dentro in monopattino, fra un minuto arriva il Ranger.", ic:"\u{1F6F4}" }; }
+function rideIndoorWarn(wh){
+  const gt=(wh==="gt"), w=gt?GT.waiter:DINER.waiter;
+  const say=()=>{ if(!RIDE.on || rideIndoorWhere()!==wh) return;
+    const M=_rideIndoorMsg();
+    try{ if(w && w.carrier){ const p=w.pos(); w.carrier.rotation.y=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET; } }catch(e){}
+    try{ DialogueBox.open({ npc:w||null, icon:M.ic, sub:(w&&w.name||"Waiter")+" — "+(gt?"The Green Table":DINER.name),
+      text:M.en, italian:M.it,
+      buttons:[{ label:"Sorry! I'll park it outside.", cls:"primary", act:()=>{} }] }); }
+    catch(e){ try{ toast(M.ic+" "+M.en+" · "+M.it,7000); }catch(e2){} } };
+  const back=()=>{ try{ if(gt) gtWaiterHome(); else dinerWaiterHome(); }catch(e){} };
+  /* occupato (sta servendo o portando qualcosa): lo dice da dove sta */
+  const busy=!w || !w.carrier || (gt ? !!(GT.walking || GT.seat || GT.idleCome || w.__tray) : !!(DINER.walking || DINER.seat || DINER.tray || DINER.debt));
+  if(busy){ say(); return; }
+  const near=gtNear(w,1.2);
+  const arrived=()=>{ say(); setTimeout(()=>{ try{ if(!(gt?GT.walking:DINER.walking)) back(); }catch(e){} },4500); };
+  /* (Giacomo: «i camerieri devono arrivare correndo per avvisarti») */
+  const run={ path:true, anim:"Run", speed:3.4 };
+  if(gt) _gtWalk([near],0.3,arrived,run);
+  else _dnWalk([near],0.3,arrived,null,run);
 }
 /* la rastrelliera di quel locale */
 function _rideRackFor(wh){ const id=(wh==="gt")?"greentable":"diner"; return RIDE_RACKS.find(k=>k.id===id)||null; }
@@ -62812,7 +62888,7 @@ const SYNC_MAX=["et_progress","et_frags","et_photos","et_sv_found","et_city_plac
    il "massimo" fra due corpi, che non vuol dire niente. Senza questa riga la
    scelta restava sul portatile: un ragazzo si sceglieva il personaggio in
    aula e a casa ritrovava quello predefinito. */
-const SYNC_ULTIMO=["et_look",
+const SYNC_ULTIMO=["et_look","et_ride_racked",   // 🅿️ 1 dic: il monopattino parcheggiato (vince l'ultima scelta)
                    "et_sv_log","et_odeon_card","et_jobs_plan","et_jobs_card",
                    "et_home_rules","et_health_card","et_gig_poster","et_eco_menu",
                    "et_climate_letter","et_tech_city","et_tech_card","et_salon_card",
