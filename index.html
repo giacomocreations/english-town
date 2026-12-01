@@ -5026,24 +5026,47 @@ function _carryTrayFit(carrier,holder,tray,R,halfH,hands){
     for(let k=0;k<pos.length;k+=3){ V.TransformCoordinatesFromFloatsToRef(pos[k],pos[k+1],pos[k+2],W,v);
       if(v.y<tp.y-0.6 && v.y<hw[0].y-0.2) continue;
       V.TransformCoordinatesToRef(v,inv,q);
-      if(q.z>wz-0.03 && hw.some(h=>V.DistanceSquared(h,v)<0.0121)){ if(q.y>top) top=q.y; }
+      if(q.z>wz-0.03 && hw.some(h=>V.DistanceSquared(h,v)<0.0121)){
+        /* 1 dic bis: le mani stanno sul bordo: conta solo quello che e' davvero sotto il disco (la manica no) */
+        if((q.x-tp.x)*(q.x-tp.x)+(q.z-tp.z)*(q.z-tp.z)<=R*R && q.y>top) top=q.y; }
       else if(Math.abs(q.x)<0.13 && q.z<wz-0.06 && q.y>tp.y-0.12 && q.y<tp.y+0.06){ if(q.z>front) front=q.z; } } });
   if(top<-1e8) return null;
   const dy=(top+halfH+CARRY_TRAY_LIFT)-tp.y;
   const dz=(front>-1e8)?Math.max(0,(front+R+0.015)-tp.z):0;
   return { dy, dz }; }
-function carryPoseFor(root,fwd,inward){
+/* 1 dic, bis (Giacomo: «le mani vanno sui bordi, non sotto»). R = raggio
+   del vassoio: con R le braccia non seguono piu' due direzioni fisse ma la
+   cinematica inversa a due ossa (come _skCabbageArms): il centro di ogni
+   palmo va esattamente SOTTO IL BORDO, a destra e a sinistra del vassoio
+   (mezzo palmo sotto, mezzo fuori), dita in avanti, gomiti in fuori e in
+   giu'; il vassoio sta R+20 cm davanti alle spalle, cosi' non tocca il
+   busto. Senza R, la posa di prima. */
+function carryPoseFor(root,fwd,inward,R0){
   const V=BABYLON.Vector3, f=new V(fwd.x,0,fwd.z).normalize(), dn=new V(0,-1,0), up=new V(0,1,0);
   const pins=_restPinsFor(root,_CARRY_RE); if(!pins.length) return null;
   const saved=pins.map(k=>({tn:k.tn, q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, p:k.tn.position.clone()}));
   _applyPins(pins); _sitRefresh(root);
   const Hs={}, Os={};
+  let ik=null;
+  if(R0){ const sh=pins.filter(k=>/(^|_)UpperArm\.[LR]$/.test(k.tn.name)).map(k=>k.tn.getAbsolutePosition().clone());
+    if(sh.length===2){ const mid=sh[0].add(sh[1]).scale(0.5), cache={};
+      ik=(o,sd,ctx)=>{ if(cache[sd]) return cache[sd];
+        const P=new V(mid.x,ctx.pU.y-ctx.l1*0.92,mid.z).add(f.scale(R0+0.20)).add(o.scale(R0));   // il centro del palmo, sotto il bordo
+        const W=P.subtract(f.scale(0.05));                                                        // il polso, 5 cm dietro
+        const L=ctx.l1+ctx.l2, d=W.subtract(ctx.pU), D=Math.min(d.length(),L-0.002), dir=d.normalizeToNew();
+        const A=(ctx.l1*ctx.l1-ctx.l2*ctx.l2+D*D)/(2*D), h=Math.sqrt(Math.max(0,ctx.l1*ctx.l1-A*A));
+        let pole=o.scale(0.6).add(dn.scale(0.8)).subtract(f.scale(0.3)); pole=pole.subtract(dir.scale(V.Dot(pole,dir)));
+        if(pole.length()<1e-4) pole=o.clone(); pole.normalize();
+        const e=ctx.pU.add(dir.scale(A)).add(pole.scale(h));
+        return (cache[sd]={ e, w:ctx.pU.add(dir.scale(D)) }); }; } }
+  const fingers=o=>ik?f.clone():f.scale(0.94).subtract(o.scale(0.34));
   const out=_armPose(root,pins.map(k=>k.tn),f,
-    o=>dn.scale(0.97).add(f.scale(0.22)).add(o.scale(0.04)),
-    o=>f.scale(0.9).subtract(dn.scale(0.06)).add(o.scale(inward!=null?inward:0.4)),   // avambracci avanti e verso il centro: le mani SOTTO il vassoio
+    (o,sd,ctx)=>ik?ik(o,sd,ctx).e.subtract(ctx.pU):dn.scale(0.97).add(f.scale(0.22)).add(o.scale(0.04)),
+    (o,sd,ctx)=>{ if(ik){ const r=ik(o,sd,ctx); return r.w.subtract(r.e); }
+      return f.scale(0.9).subtract(dn.scale(0.06)).add(o.scale(inward!=null?inward:0.4)); },   // avambracci avanti e verso il centro: le mani SOTTO il vassoio
     /* v629: «inward» negativo = le mani vanno verso il centro (con il vero
        «in fuori», vedi _armPose; il Green Table lo usa, il diner no) */
-    (o,sd,ctx)=>{ Hs[sd]=ctx.H; Os[sd]=o; return { d:f.scale(0.94).subtract(o.scale(0.34)), n:up }; });   // 1 dic: palmo in su, dita avanti e un filo dentro
+    (o,sd,ctx)=>{ Hs[sd]=ctx.H; Os[sd]=o; return { d:fingers(o), n:up }; });   // 1 dic: palmo in su (dita avanti; senza R un filo dentro)
   /* le mani «a manopola» (Marco: Palm, MiddleHand e due ossa del pollice,
      niente dita) non hanno la base di _handBasis: si girano a mano. Il
      pollice stava dritto in su e bucava il vassoio: ora le nocche vanno
@@ -5054,7 +5077,7 @@ function carryPoseFor(root,fwd,inward){
     mitten[sd]=true;
     const ds=H.getDescendants(false), g=r=>ds.find(d=>r.test(d.name));
     const mh=g(/(^|_)MiddleHand\.[LR]$/), t1=g(/(^|_)Thumb1\.[LR]$/), t2=g(/(^|_)Thumb2\.[LR]$/);
-    const want=f.scale(0.94).subtract(o.scale(0.34)).normalize();
+    const want=fingers(o).normalize();
     let pW=H.getAbsolutePosition().clone();
     try{ const L=H.parent; let dcur=null;
       if(mh){ mh.computeWorldMatrix(true); const v=mh.getAbsolutePosition().subtract(pW); if(v.length()>0.02) dcur=v; }
@@ -14428,14 +14451,14 @@ function dinerCarry(keys){
   /* 1 dic: -0.1 = avambracci un filo verso il centro. Col vecchio 0.4 (prima
      della v629 voleva dire «dentro», ora «in fuori») le mani di Ray finivano
      a 62 cm l'una dall'altra, fuori dal bordo del vassoio: sembrava sospeso */
-  const cp=carryPoseFor(w.holder,f,-0.1); if(!cp) return;
+  const cp=carryPoseFor(w.holder,f,-0.1,0.25); if(!cp) return;          // 1 dic bis: le mani sul bordo del vassoio (raggio 0,25)
   const M=_dinerMats(), tray=_dnTrayMesh(w.carrier);
   const inv=w.carrier.getWorldMatrix().clone().invert();
   const hl=cp.hand?BABYLON.Vector3.TransformCoordinates(cp.hand,inv):new BABYLON.Vector3(0,1.0,0.35);
   /* 1 dic: il fondo del vassoio (disco 1,8 cm) sulla mano piu' alta, sopra i palmi */
   let ty=hl.y+0.02;
   try{ if(cp.top!=null && cp.hand) ty=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(cp.hand.x,cp.top,cp.hand.z),inv).y+0.009+CARRY_TRAY_LIFT; }catch(e){}
-  tray.position.set(hl.x, ty, Math.max(0.26,hl.z+0.03));
+  tray.position.set(hl.x, ty, hl.z);                                    // 1 dic bis: in mezzo alle mani, che stanno sul bordo
   let load=null;
   if(keys==="bill"){
     load=new BABYLON.TransformNode("dnBill",scene); load.parent=tray;
@@ -14467,7 +14490,7 @@ function dinerCarry(keys){
         _hb.forEach(h=>{ _eatChain(h); mid.addInPlace(h.getAbsolutePosition()); }); mid.scaleInPlace(0.5);
         BABYLON.Vector3.TransformCoordinatesToRef(mid,inv,tmp);
         if(!off) off=tray.position.subtract(tmp);                               // la distanza mani-vassoio della posa resta quella
-        if(++fr===6){ const F=_carryTrayFit(w.carrier,w.holder,tray,0.25,0.009,_hb); if(F && Math.abs(F.dy)<0.12){ off.y+=F.dy; tray.position.y+=F.dy; off.z+=Math.min(0.15,F.dz); tray.position.z+=Math.min(0.15,F.dz); } }   // 1 dic: sulla mano vera, fuori dal busto
+        if(++fr===6){ const F=_carryTrayFit(w.carrier,w.holder,tray,0.25,0.009,_hb); if(F && Math.abs(F.dy)<0.12){ off.y+=F.dy; tray.position.y+=F.dy; } }   // 1 dic: sulla mano vera (bis: niente spostamento avanti, le mani restano sul bordo; il busto lo evita la posa) dal busto
         BABYLON.Vector3.LerpToRef(tray.position,tmp.add(off),0.6,tray.position); }catch(e){} }); }
 }
 /* al tavolo: giu' i piatti (o la cartellina), il vassoio resta in mano */
@@ -55758,7 +55781,7 @@ function gtCarryOn(n,v){
   gtCarryOff(n);
   const items=Array.isArray(v)?v:(v==="bill"?"bill":[{ key:"drink", v }]);
   const ry=n.carrier.rotation.y-(typeof NPC_FACE_OFFSET!=="undefined"?NPC_FACE_OFFSET:0), f=new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry));
-  let cp=null; try{ n.carrier.computeWorldMatrix(true); _sitRefresh(n.carrier); cp=carryPoseFor(n.holder,f,-0.04); }catch(e){ cp=null; }   // v630: avambracci paralleli, le mani ai bordi del vassoio (verso il centro si incrociavano)
+  let cp=null; try{ n.carrier.computeWorldMatrix(true); _sitRefresh(n.carrier); cp=carryPoseFor(n.holder,f,-0.04,(Array.isArray(v) && v.length>1)?0.23:0.15); }catch(e){ cp=null; }   // v630: avambracci paralleli, le mani ai bordi del vassoio (verso il centro si incrociavano)
   const M=_gtMats(), tray=new BABYLON.TransformNode("gtBarTray",scene); tray.parent=n.carrier;
   let hl=new BABYLON.Vector3(0,1.0,0.32);
   try{ if(cp && cp.hand){ const inv=n.carrier.getWorldMatrix().clone().invert(); hl=BABYLON.Vector3.TransformCoordinates(cp.hand,inv); } }catch(e){}
@@ -55766,7 +55789,7 @@ function gtCarryOn(n,v){
   let ty=hl.y+0.055;
   try{ if(cp && cp.top!=null && cp.hand){ const inv=n.carrier.getWorldMatrix().clone().invert();
       ty=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(cp.hand.x,cp.top,cp.hand.z),inv).y+0.006+CARRY_TRAY_LIFT; } }catch(e){}
-  tray.position.set(hl.x,ty,Math.max(0.24,hl.z+0.03));
+  tray.position.set(hl.x,ty,hl.z);                                      // 1 dic bis: in mezzo alle mani, che stanno sul bordo
   /* v634 (Giacomo: «quando il cameriere porta il piatto, il piatto va su e
      giu', non e' stabile»): il vassoio stava fermo nel sistema del
      cameriere, ma camminando spalle e braccia vanno su e giu' col passo: le
@@ -55782,7 +55805,7 @@ function gtCarryOn(n,v){
         _hb.forEach(h=>{ _eatChain(h); mid.addInPlace(h.getAbsolutePosition()); }); mid.scaleInPlace(0.5);
         BABYLON.Vector3.TransformCoordinatesToRef(mid,inv,tmp);
         if(!off) off=tray.position.subtract(tmp);                               // la distanza mani-vassoio della posa resta quella
-        if(++fr===6){ const F=_carryTrayFit(n.carrier,n.holder,tray,R,0.006,_hb); if(F && Math.abs(F.dy)<0.12){ off.y+=F.dy; tray.position.y+=F.dy; off.z+=Math.min(0.15,F.dz); tray.position.z+=Math.min(0.15,F.dz); } }   // 1 dic: sulla mano vera, fuori dal busto
+        if(++fr===6){ const F=_carryTrayFit(n.carrier,n.holder,tray,R,0.006,_hb); if(F && Math.abs(F.dy)<0.12){ off.y+=F.dy; tray.position.y+=F.dy; } }   // 1 dic: sulla mano vera (bis: niente spostamento avanti, le mani restano sul bordo; il busto lo evita la posa) dal busto
         BABYLON.Vector3.LerpToRef(tray.position,tmp.add(off),0.6,tray.position); }catch(e){} }); }
   const many=(Array.isArray(items) && items.length>1);
   const d=BABYLON.MeshBuilder.CreateCylinder("gtTrayD",{ diameter:many?0.46:0.3, height:0.012, tessellation:28 },scene); d.material=M.silver||M.brass; d.parent=tray; d.isPickable=false;
