@@ -24398,7 +24398,9 @@ function buildHomeLife(){
   /* 💧 il lavello della cucina */
   add("home_sink",7.35,-0.2,1.3,()=>homeFree()?'\u{1F4A7} Press <b>P</b> to <b>have a glass of water</b>':'',homeWater);
   /* 🧊 il frigo */
-  add("home_fridge",6.75,6.0,1.4,()=>homeFree()?'\u{1F9CA} Press <b>P</b> to <b>open the fridge</b>':'',homeFridge);
+  add("home_fridge",6.75,6.0,1.4,()=>!homeFree()?'':(sbagHas("fridge")?'\u{1F6CD}️ Press <b>P</b> to <b>put your shopping in the fridge</b>':'\u{1F9CA} Press <b>P</b> to <b>open the fridge</b>'),homeFridge);
+  /* 🗄️ 2 dic: la credenza della cucina e' la dispensa (pasta, riso, scatolette, biscotti...) */
+  add("home_cupboard",3.0,-0.55,1.3,()=>!homeFree()?'':(sbagHas("cupboard")?'\u{1F6CD}️ Press <b>P</b> to <b>put your shopping in the cupboard</b>':'\u{1F5C4}️ Press <b>P</b> to <b>look in the cupboard</b>'),homeCupboard);
   /* 🍳 i fornelli */
   add("home_hob",7.35,3.8,1.4,()=>homeFree()?'\u{1F373} Press <b>P</b> to <b>cook</b> something':'',homeCookMenu);
   /* 💻 la scrivania */
@@ -24612,23 +24614,234 @@ function pantryFromShop(items){
 const HOME_SNACKS=[ { en:"an apple", k:"apple", p:"apples", ic:"\u{1F34E}", it:"una mela" }, { en:"a banana", k:"banana", p:"bananas", ic:"\u{1F34C}", it:"una banana" },
                     { en:"a glass of milk", k:"milk", p:"milk", ic:"\u{1F95B}", it:"un bicchiere di latte" },
                     { en:"a glass of orange juice", k:"orange juice", p:"orange juice", ic:"\u{1F9C3}", it:"un bicchiere di spremuta" } ];
-/* il frigo: i livelli del cibo (una barra per prodotto) e gli spuntini che ci sono */
-function homeFridgeHtml(){
-  const P=Pantry.get(), ks=PANTRY_SHOW.concat(Object.keys(P).filter(k=>PANTRY_SHOW.indexOf(k)<0 && +P[k]>0));
+/* dove sta ogni cibo: in FRIGO i freschi, nella CREDENZA (dispensa) il resto */
+const PANTRY_COLD={ eggs:1, milk:1, cheese:1, chicken:1, beef:1, salmon:1, tomatoes:1, lettuce:1, mushrooms:1, grapes:1, apples:1,
+  "orange juice":1, "fruit juice":1, milkshake:1, sandwich:1, pizza:1 };
+function pantryWhere(k){ return PANTRY_COLD[k]?"fridge":"cupboard"; }
+/* i livelli del cibo (una barra per prodotto). where: "fridge" | "cupboard" | null (tutto) */
+function homeFridgeHtml(where){
+  const P=Pantry.get(), ok=k=>!where || pantryWhere(k)===where;
+  const ks=PANTRY_SHOW.filter(ok).concat(Object.keys(P).filter(k=>PANTRY_SHOW.indexOf(k)<0 && +P[k]>0 && ok(k)));
+  if(!ks.length) return '<div style="margin-top:6px;color:#7a6a55">\u{1F578}️ Empty.</div>';
   const row=k=>{ const n=Math.max(0,+(P[k]||0)), w=Math.round(100*Math.min(1,n/PANTRY_MAX)), col=n===0?"#d9d4ca":(n<=1?"#e8a33a":"#4caf6e");
     return '<div style="display:flex;align-items:center;gap:8px;margin:3px 0">'
       +'<div style="width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+_escHtml(pantryName(k))+'</div>'
       +'<div style="flex:1;height:12px;border-radius:6px;background:#eee8dc;overflow:hidden"><div style="height:100%;width:'+w+'%;background:'+col+'"></div></div>'
       +'<div style="width:54px;text-align:right;font-weight:700;color:'+(n?"#2b3a40":"#a05a2c")+'">'+(n?n+" left":"empty")+'</div></div>'; };
-  return '<div style="background:#f4fbff;border:1px solid #cfe3ee;border-radius:12px;padding:8px 12px;margin-top:6px">'+ks.map(row).join("")+'</div>'; }
+  return '<div style="background:'+(where==="cupboard"?"#fbf6ee;border:1px solid #e6d6bd":"#f4fbff;border:1px solid #cfe3ee")+';border-radius:12px;padding:8px 12px;margin-top:6px">'+ks.map(row).join("")+'</div>'; }
+
+/* =====================================================================
+   🛍️ 2 dic — LA BUSTA DELLA SPESA (Giacomo: «dopo che compra al market gli
+   danno una busta (come il sacchetto del takeaway), la porta a casa, e in
+   frigo vengono messi gli alimenti comprati; se entri in casa con la busta
+   ti viene ricordato di mettere la roba in frigo o nella dispensa»).
+   Alla cassa del Market Anna ti da' la busta (SBAG.items = i prodotti):
+   la porti nella mano DESTRA (la sinistra e' dello skate e del takeaway),
+   resta anche chiudendo il gioco. A casa: i freschi in frigo, il resto
+   nella credenza (P davanti a ciascuno); vuota, la busta sparisce.
+   ===================================================================== */
+const SBAG_KEY="et_shopbag";
+const SBAG={ items:[], loaded:false, m:null, fing:null, fingOf:null, fingOn:false, bonesOf:null, I2:null, P2:null, lastArea:null };
+function sbagLoad(){ SBAG.loaded=true; try{ const o=Sync.get(SBAG_KEY,null); if(o && Array.isArray(o.items)) SBAG.items=o.items.filter(x=>typeof x==="string" && x); }catch(e){} }
+function sbagSave(){ try{ Sync.set(SBAG_KEY,{ items:SBAG.items, t:Date.now() }); }catch(e){} }
+function sbagHas(where){ if(!SBAG.loaded) sbagLoad(); return SBAG.items.some(k=>!where || pantryWhere(k)===where); }
+function sbagGive(items){
+  if(!SBAG.loaded) sbagLoad();
+  (items||[]).forEach(e=>{ const k=String((e&&e.en)||"").toLowerCase(); if(k) SBAG.items.push(k); });
+  sbagSave();
+  setTimeout(()=>{ try{ toast("\u{1F6CD}️ Here's your shopping bag! Take it home and put the food away. · Porta la busta a casa e metti via la spesa",5600); }catch(e){} },1800); }
+/* togliere dalla busta (e mettere in dispensa) i prodotti di un posto: ritorna i nomi */
+function sbagPutAway(where){
+  const out=[], keep=[];
+  SBAG.items.forEach(k=>{ if(pantryWhere(k)===where){ Pantry.add(k,PANTRY_PACK); out.push(k); } else keep.push(k); });
+  SBAG.items=keep; sbagSave(); return out; }
+function sbagBuild(){
+  const V=BABYLON.Vector3, n=new BABYLON.TransformNode("shopBag",scene);
+  const mk=(name,hex,em)=>{ const m=new BABYLON.StandardMaterial(name,scene); m.diffuseColor=BABYLON.Color3.FromHexString(hex);
+    if(em) m.emissiveColor=BABYLON.Color3.FromHexString(em); m.specularColor=new BABYLON.Color3(0.08,0.08,0.08); return m; };
+  const white=mk("sbagW","#f4f4ef","#3a3a36"), green=mk("sbagG","#3f9a45"), cord=mk("sbagH","#e8e8e2","#2a2a28");
+  /* una busta di plastica bianca con la riga verde del Market, e un po' di spesa che spunta */
+  const HY=-0.09, BH=0.27, BZ=0.03;
+  const body=BABYLON.MeshBuilder.CreateBox("sbagB",{ width:0.26, height:BH, depth:0.13 },scene); body.material=white; body.parent=n; body.position.set(0,HY-BH/2,BZ);
+  const band=BABYLON.MeshBuilder.CreateBox("sbagS",{ width:0.262, height:0.035, depth:0.132 },scene); band.material=green; band.parent=n; band.position.set(0,HY-BH*0.55,BZ);
+  const ms=[body,band];
+  [["#f2c81e",-0.06,0.05],["#d63a2f",0.03,0.03],["#8cc63f",0.08,0.06]].forEach((c,i)=>{ const b=BABYLON.MeshBuilder.CreateBox("sbagI"+i,{ width:0.07, height:0.09, depth:0.06 },scene);
+    b.material=mk("sbagI"+c[0],c[0]); b.parent=n; b.position.set(c[1],HY-0.03+c[2]*0.3,BZ+(i-1)*0.02); b.rotation.z=(i-1)*0.15; ms.push(b); });
+  [BZ+0.06, BZ-0.06].forEach((zf,i)=>{ const zt=0.004*(i?-1:1), P=(x,y,z)=>new V(x,y,z);
+    const path=[P(-0.07,HY,zf),P(-0.066,HY*0.62,zt+(zf-zt)*0.62),P(-0.05,HY*0.30,zt+(zf-zt)*0.30),P(-0.034,-0.006,zt),
+      P(-0.022,0,zt),P(0,0,zt),P(0.022,0,zt),P(0.034,-0.006,zt),P(0.05,HY*0.30,zt+(zf-zt)*0.30),P(0.066,HY*0.62,zt+(zf-zt)*0.62),P(0.07,HY,zf)];
+    const h=BABYLON.MeshBuilder.CreateTube("sbagH"+i,{ path, radius:0.006, tessellation:8, cap:BABYLON.Mesh.CAP_ALL },scene); h.material=cord; h.parent=n; ms.push(h); });
+  ms.forEach(m=>{ m.isPickable=false; m.__dyn=true; m.alwaysSelectAsActiveMesh=true; try{ if(typeof shadowGen!=="undefined" && shadowGen) shadowGen.addShadowCaster(m); }catch(e){} });
+  SBAG.m=n; return n; }
+function sbagFingers(on,hand){
+  if(SBAG.fingOf!==avatarRoot){ SBAG.fingOf=avatarRoot; SBAG.fing=null; SBAG.fingOn=false; }
+  if(!on){ if(SBAG.fingOn && SBAG.fing) SBAG.fing.forEach(F=>{ try{ F.tn.rotationQuaternion.copyFrom(F.base); }catch(e){} }); SBAG.fingOn=false; return; }
+  if(!avatarRoot || !hand) return;
+  if(!SBAG.fing) SBAG.fing=_eatFingList(avatarRoot,"R",{ "2":1.15, "3":1.0 },{ "2":0.45, "3":0.35 });
+  _eatCurl(SBAG.fing,hand,1); SBAG.fingOn=true; }
+function sbagTick(){
+  if(typeof player==="undefined" || !player || typeof avatarRoot==="undefined") return;
+  if(!SBAG.loaded){ try{ sbagLoad(); }catch(e){ SBAG.loaded=true; } }
+  /* 🏠 entrando in casa con la busta: dove va la roba */
+  if(area!==SBAG.lastArea){ const was=SBAG.lastArea; SBAG.lastArea=area;
+    if(area==="home" && was && SBAG.items.length) setTimeout(()=>{ try{ if(area==="home" && SBAG.items.length) sbagRemind(); }catch(e){} },1300); }
+  const busy=(typeof RIDE!=="undefined" && RIDE.on) || (typeof SIT!=="undefined" && SIT.on) || (typeof HW!=="undefined" && HW.on)
+    || (typeof HSIT!=="undefined" && HSIT.on) || (typeof BSIT!=="undefined" && BSIT.b) || (typeof SHOP!=="undefined" && SHOP.cart);
+  const show=!!(SBAG.items.length && avatarRoot && avatarRoot.isEnabled() && !busy);
+  if(!show){ if(SBAG.m) SBAG.m.setEnabled(false); sbagFingers(false); return; }
+  const n=SBAG.m||sbagBuild(); n.setEnabled(true);
+  const ry=player.rotation.y, rx=Math.cos(ry), rz=-Math.sin(ry);
+  let hand=null, B=null; try{ hand=_eatHandOf(avatarRoot); }catch(e){}   // la copia del polso che porta le dita
+  if(hand){ sbagFingers(true,hand); try{ B=_handBasis(hand); }catch(e){ B=null; } }
+  let g, yaw=ry+Math.PI/2;                                   // la destra: z locale = in fuori (a destra)
+  if(B){ g=B.c.add(B.n.scale(0.021*_palmSign(hand))).add(B.d.scale(0.030));
+    try{ if(SBAG.bonesOf!==avatarRoot){ SBAG.bonesOf=avatarRoot; const ds=hand.getDescendants(false);
+        SBAG.I2=ds.find(d=>/(^|_)Index2\.R$/.test(d.name))||null; SBAG.P2=ds.find(d=>/(^|_)Pinky2\.R$/.test(d.name))||null; }
+      if(SBAG.I2 && SBAG.P2){ const a=SBAG.I2.getAbsolutePosition().subtract(SBAG.P2.getAbsolutePosition()); a.y=0;
+        if(a.length()>1e-4){ if(a.x*Math.sin(ry)+a.z*Math.cos(ry)<0) a.scaleInPlace(-1); yaw=Math.atan2(a.x,a.z)+Math.PI/2; } } }catch(e){}
+  } else { let h=null; try{ h=_newsHandPos(_newsHands().R); }catch(e){}
+    g=h || new BABYLON.Vector3(player.position.x+rx*0.25, player.position.y+0.8, player.position.z+rz*0.25); }
+  n.position.copyFrom(g); n.rotation.set(0,yaw,0); }
+scene.onBeforeRenderObservable.add(()=>{ try{ sbagTick(); }catch(e){} });
+function sbagRemind(){
+  const F=SBAG.items.filter(k=>pantryWhere(k)==="fridge"), D=SBAG.items.filter(k=>pantryWhere(k)==="cupboard");
+  const uniq=a=>a.filter((x,i)=>a.indexOf(x)===i);
+  const it=k=>(PANTRY_INFO[k]?PANTRY_INFO[k].it:k);
+  DialogueBox.open({ icon:"\u{1F6CD}️", name:"Home", sub:"Your shopping",
+    text:"Put your shopping away!"+(F.length?" The "+uniq(F).join(", ")+" "+(uniq(F).length>1||/s$/.test(F[0])?"go":"goes")+" in the fridge.":"")+(D.length?" The "+uniq(D).join(", ")+" "+(uniq(D).length>1||/s$/.test(D[0])?"go":"goes")+" in the cupboard.":""),
+    italian:"Metti via la spesa: "+(F.length?"in frigo "+uniq(F).map(it).join(", "):"")+(F.length&&D.length?"; ":"")+(D.length?"nella credenza della cucina (la dispensa) "+uniq(D).map(it).join(", "):"")+". Avvicinati e premi P.",
+    buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
+
+/* =====================================================================
+   🧊 2 dic — IL FRIGO SI APRE (Giacomo: «fai anche l'apertura del frigo con
+   gli alimenti comprati dentro»). Il frigo e' un modello unico (niente
+   sportelli separati): aprendolo lo si sostituisce con uno fatto a pezzi,
+   stesso materiale e stesse misure (x 7,13..7,87 · z 6,23..6,97 · alto 1,9,
+   davanti verso -x, maniglie a -z): lo sportello di sotto gira sul cardine,
+   dentro c'e' la luce, i ripiani e il cibo che c'e' davvero (una confezione
+   per ogni 4 porzioni). Chiusa la finestra, si richiude.
+   ===================================================================== */
+const HFR={ root:null, door:null, items:null, a:0, want:0, obs:null, glb:null, deco:null, t0:0, shelfY:null };
+const HFR_BOX={ x0:7.13, x1:7.87, z0:6.23, z1:6.97, h:1.9, split:1.14 };
+const HFR_LOOK={ eggs:["carton","#f4efe4","#e9d8b8"], milk:["tall","#ffffff","#2f6fd6"], cheese:["wedge","#f2c81e"], tomatoes:["balls","#d63a2f"],
+  apples:["balls","#c9302c"], grapes:["smallballs","#6a3d7a"], lettuce:["ball","#8cc63f"], mushrooms:["smallballs","#d8c3a0"],
+  "orange juice":["tall","#f08a24","#ffffff"], "fruit juice":["tall","#e8742a","#3f9a45"], milkshake:["bottle","#f2a5b5"],
+  chicken:["tray","#f0d0b0"], beef:["tray","#b8433a"], salmon:["tray","#f08a6a"], sandwich:["wedge","#d8b47a"], pizza:["flat","#e8b04b"] };
+function _hfrMat(name,hex,em){ const m=new BABYLON.StandardMaterial(name,scene); m.diffuseColor=BABYLON.Color3.FromHexString(hex);
+  if(em) m.emissiveColor=BABYLON.Color3.FromHexString(em); m.specularColor=new BABYLON.Color3(0.15,0.15,0.15); return m; }
+function _hfrGlb(){
+  if(HFR.glb) return HFR.glb;
+  const kids=homeRoot.getChildren(); HFR.glb=kids.find(n=>/^f_fridge/.test(n.name))||null;
+  HFR.deco=kids.filter(n=>/^(hMag\d|hNote|hFridgeArt)/.test(n.name));
+  return HFR.glb; }
+function _hfrBuild(){
+  if(HFR.root) return HFR.root;
+  const C=HOME_C, B=HFR_BOX, g=_hfrGlb();
+  let shell=null; try{ const pm=g && g.getChildMeshes(false).find(m=>/primitive0/.test(m.name)); shell=pm && pm.material; }catch(e){}
+  if(!shell) shell=_hfrMat("hfrShell","#d8e2ee");
+  const inner=_hfrMat("hfrIn","#f4f7f9","#c9d2d8"), glass=_hfrMat("hfrGl","#e8f2f6","#7a8a90"), grey=_hfrMat("hfrGr","#9aa3aa");
+  glass.alpha=0.55;
+  const R=new BABYLON.TransformNode("hfrOpen",scene); R.parent=homeRoot;
+  const box=(nm,w,h,d,x,y,z,m,par)=>{ const b=BABYLON.MeshBuilder.CreateBox(nm,{ width:w, height:h, depth:d },scene); b.material=m; b.parent=par||R;
+    b.position.set(x,y,z); b.isPickable=false; return b; };
+  const W=B.x1-B.x0, D=B.z1-B.z0, cx=C.x+(B.x0+B.x1)/2, cz=C.z+(B.z0+B.z1)/2, X0=C.x+B.x0, Z0=C.z+B.z0, Z1=C.z+B.z1;
+  /* la scocca: dietro, fianchi, cielo, zoccolo; dentro bianco e illuminato */
+  box("hfrBack",0.04,B.h,D,C.x+B.x1-0.02,B.h/2,cz,shell);
+  box("hfrSideA",W,B.h,0.03,cx,B.h/2,Z0+0.015,shell); box("hfrSideB",W,B.h,0.03,cx,B.h/2,Z1-0.015,shell);
+  box("hfrTop",W,0.04,D,cx,B.h-0.02,cz,shell); box("hfrBot",W,0.07,D,cx,0.035,cz,shell);
+  box("hfrLinB",0.01,B.split-0.08,D-0.07,C.x+B.x1-0.045,(B.split+0.07)/2,cz,inner);
+  box("hfrLinA",W-0.06,B.split-0.08,0.01,cx+0.02,(B.split+0.07)/2,Z0+0.035,inner); box("hfrLinC",W-0.06,B.split-0.08,0.01,cx+0.02,(B.split+0.07)/2,Z1-0.035,inner);
+  box("hfrDiv",W,0.05,D,cx,B.split,cz,shell);
+  /* il freezer, chiuso, con la sua maniglia */
+  box("hfrFz",0.045,B.h-B.split-0.06,D,X0+0.022,(B.h+B.split)/2,cz,shell);
+  box("hfrFzH",0.03,0.22,0.025,X0-0.02,B.split+0.2,Z0+0.06,grey);
+  /* due ripiani di vetro, e in fondo il cassetto delle verdure */
+  HFR.shelfY=[0.245,0.395,0.715];
+  [0.38,0.70].forEach((y,i)=>box("hfrSh"+i,W-0.09,0.015,D-0.07,cx+0.02,y,cz,glass));
+  box("hfrCr",W-0.12,0.16,D-0.08,cx+0.03,0.155,cz,glass);
+  /* la luce dentro (solo sul frigo aperto) */
+  try{ const L=new BABYLON.PointLight("hfrLight",new BABYLON.Vector3(cx+0.1,B.split-0.15,cz),scene); L.intensity=0.35; L.range=1.2;
+    L.diffuse=new BABYLON.Color3(1,0.98,0.92); L.parent=R; HFR.light=L; L.setEnabled(false); }catch(e){}
+  /* lo sportello di sotto: gira sul cardine (davanti, lato +z) */
+  const P=new BABYLON.TransformNode("hfrDoorP",scene); P.parent=R; P.position.set(X0,0,Z1);
+  const dh=B.split-0.08, dy=0.07+dh/2;
+  box("hfrDoor",0.045,dh,D,0.022,dy,-D/2,shell,P);
+  box("hfrDoorIn",0.01,dh-0.06,D-0.06,0.05,dy,-D/2,inner,P);
+  [0.32,0.62,0.9].forEach((y,i)=>box("hfrBin"+i,0.07,0.05,D-0.1,0.085,y,-D/2,glass,P));     // i balconcini dello sportello
+  box("hfrDoorH",0.03,0.3,0.025,-0.02,B.split-0.3,-D+0.06,grey,P);                          // la maniglia
+  HFR.door=P; HFR.root=R; R.setEnabled(false);
+  R.getChildMeshes(false).forEach(m=>{ m.isPickable=false; });
+  return R; }
+/* il cibo dentro: una confezione per ogni 4 porzioni (almeno una se ce n'e') */
+function _hfrFill(){
+  if(HFR.items){ try{ HFR.items.dispose(false,true); }catch(e){} HFR.items=null; }
+  const C=HOME_C, T=new BABYLON.TransformNode("hfrFood",scene); T.parent=HFR.root; HFR.items=T;
+  const P=Pantry.get(), ks=Object.keys(P).filter(k=>+P[k]>0 && pantryWhere(k)==="fridge");
+  const slots=[]; HFR.shelfY.forEach(y=>[6.36,6.55,6.74,6.90].forEach(z=>slots.push({ y:y+0.008, z })));
+  let si=0; const xc=C.x+7.55;
+  const put=(k)=>{ const L=HFR_LOOK[k]||["box","#c8b89a"], S=slots[si++]; if(!S) return; const x=xc, y=S.y, z=C.z+S.z-0.02;
+    const m1=_hfrMat("hfrF_"+k,L[1],null), m2=L[2]?_hfrMat("hfrF2_"+k,L[2],null):m1;
+    const add=(mesh,px,py,pz,m)=>{ mesh.material=m; mesh.parent=T; mesh.position.set(px,py,pz); mesh.isPickable=false; return mesh; };
+    switch(L[0]){
+      case "carton": add(BABYLON.MeshBuilder.CreateBox("hfrE",{ width:0.11, height:0.06, depth:0.15 },scene),x,y+0.03,z,m2);
+        for(let i=0;i<3;i++) add(BABYLON.MeshBuilder.CreateSphere("hfrEg",{ diameter:0.04, segments:6 },scene),x+0.025*(i%2?1:-1),y+0.07,z-0.045+i*0.045,m1); break;
+      case "tall": add(BABYLON.MeshBuilder.CreateBox("hfrT",{ width:0.07, height:0.2, depth:0.07 },scene),x,y+0.1,z,m1);
+        add(BABYLON.MeshBuilder.CreateBox("hfrTc",{ width:0.072, height:0.04, depth:0.072 },scene),x,y+0.17,z,m2); break;
+      case "bottle": add(BABYLON.MeshBuilder.CreateCylinder("hfrB",{ diameter:0.06, height:0.18, tessellation:12 },scene),x,y+0.09,z,m1); break;
+      case "wedge": add(BABYLON.MeshBuilder.CreateCylinder("hfrW",{ diameter:0.14, height:0.06, tessellation:3 },scene),x,y+0.03,z,m1); break;
+      case "balls": [[-0.03,0],[0.03,0.01],[0,-0.04]].forEach((o)=>add(BABYLON.MeshBuilder.CreateSphere("hfrBa",{ diameter:0.06, segments:8 },scene),x+o[0],y+0.03,z+o[1],m1)); break;
+      case "smallballs": for(let i=0;i<6;i++) add(BABYLON.MeshBuilder.CreateSphere("hfrSb",{ diameter:0.03, segments:6 },scene),x+((i%3)-1)*0.03,y+0.015+(i>2?0.025:0),z+(i>2?0.01:-0.01),m1); break;
+      case "ball": add(BABYLON.MeshBuilder.CreateSphere("hfrBl",{ diameter:0.12, segments:8 },scene),x,y+0.06,z,m1); break;
+      case "tray": add(BABYLON.MeshBuilder.CreateBox("hfrTr",{ width:0.13, height:0.03, depth:0.15 },scene),x,y+0.015,z,_hfrMat("hfrTrW","#f4f4ef",null));
+        add(BABYLON.MeshBuilder.CreateBox("hfrTm",{ width:0.11, height:0.02, depth:0.13 },scene),x,y+0.035,z,m1); break;
+      case "flat": add(BABYLON.MeshBuilder.CreateBox("hfrPz",{ width:0.2, height:0.03, depth:0.2 },scene),x,y+0.015,z,m1); break;
+      default: add(BABYLON.MeshBuilder.CreateBox("hfrX",{ width:0.09, height:0.09, depth:0.09 },scene),x,y+0.045,z,m1); } };
+  ks.forEach(k=>{ const packs=Math.max(1,Math.ceil(+P[k]/PANTRY_PACK)); for(let i=0;i<packs;i++) put(k); });
+  T.getChildMeshes(false).forEach(m=>{ m.isPickable=false; }); }
+function hfrOpen(){
+  _hfrBuild(); _hfrFill();
+  const g=_hfrGlb(); if(g) g.setEnabled(false); (HFR.deco||[]).forEach(n=>n.setEnabled(false));
+  HFR.root.setEnabled(true); HFR.want=1; HFR.t0=performance.now(); HFR.seen=false;
+  try{ if(HFR.light) HFR.light.setEnabled(true); }catch(e){}
+  if(!HFR.obs) HFR.obs=scene.onBeforeRenderObservable.add(()=>{
+    const dt=Math.min(0.1,engine.getDeltaTime()/1000);
+    /* chiusa la finestra (o usciti di casa) si richiude */
+    const qm=document.getElementById("quest-modal"), shown=qm && qm.classList.contains("show");
+    if(shown && performance.now()-HFR.t0>200) HFR.seen=true;              // la finestra del frigo e' comparsa
+    if(HFR.want>0 && ((HFR.seen && !shown) || area!=="home" || performance.now()-HFR.t0>90000)) HFR.want=0;
+    HFR.a+=Math.sign(HFR.want-HFR.a)*Math.min(Math.abs(HFR.want-HFR.a),dt*2.2);
+    const e=HFR.a*HFR.a*(3-2*HFR.a); if(HFR.door) HFR.door.rotation.y=1.85*e;
+    if(HFR.want===0 && HFR.a<=0.001){ HFR.root.setEnabled(false); try{ if(HFR.light) HFR.light.setEnabled(false); }catch(e2){}
+      const g2=_hfrGlb(); if(g2) g2.setEnabled(true); (HFR.deco||[]).forEach(n=>n.setEnabled(true));
+      scene.onBeforeRenderObservable.remove(HFR.obs); HFR.obs=null; } }); }
 function homeFridge(){
-  const av=HOME_SNACKS.filter(s=>Pantry.n(s.p)>0), empty=!PANTRY_SHOW.concat(Object.keys(Pantry.get())).some(k=>Pantry.n(k)>0);
-  DialogueBox.open({ icon:"\u{1F9CA}", name:"Home", sub:"The fridge", wide:true,
-    text:empty?"The fridge is empty! Let's go shopping at the Market.":(av.length?"What would you like?":"There's food for cooking, but no snacks."),
-    italian:empty?"Il frigo è vuoto: fai la spesa al Market (prendi un carrello all'ingresso). Quello che compri finisce qui.":"Ecco cosa c'è nel frigo. Quello che compri al Market finisce qui; cucinando si consuma.",
-    html:homeFridgeHtml(),
+  const C=HOME_C;
+  /* davanti al frigo, dal lato della maniglia (lo sportello si apre dall'altra parte), girati verso
+     il frigo, cosi' non si copre l'interno (in prima persona si guarda dentro) */
+  moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
+  player.position.set(C.x+6.5,0,C.z+5.85); player.rotation.y=Math.atan2(7.45-6.5,6.6-5.85); player.computeWorldMatrix(true);
+  try{ if(POV.on){ camera.alpha=-player.rotation.y-Math.PI/2; camera.inertialAlphaOffset=0; } }catch(e){}
+  let put=[]; if(sbagHas("fridge")) put=sbagPutAway("fridge");
+  hfrOpen();
+  const uniq=put.filter((x,i)=>put.indexOf(x)===i);
+  if(put.length){ try{ SFX.correct(); }catch(e){}
+    toast("\u{1F9CA} You put the "+uniq.join(", ")+" in the fridge. · Hai messo la spesa in frigo"+(sbagHas("cupboard")?" (il resto va nella credenza)":""),4600); }
+  const av=HOME_SNACKS.filter(s=>Pantry.n(s.p)>0), empty=!Object.keys(Pantry.get()).some(k=>Pantry.n(k)>0 && pantryWhere(k)==="fridge");
+  setTimeout(()=>DialogueBox.open({ icon:"\u{1F9CA}", name:"Home", sub:"The fridge", wide:true,
+    text:put.length?"Well done! The food is in the fridge.":(empty?"The fridge is empty! Let's go shopping at the Market.":(av.length?"What would you like?":"There's food for cooking, but no snacks.")),
+    italian:empty?"Il frigo è vuoto: fai la spesa al Market (prendi un carrello all'ingresso). Quello che compri lo porti a casa nella busta e lo metti qui.":"Ecco cosa c'è nel frigo (i freschi; pasta, riso e scatolette sono nella credenza). Cucinando si consuma.",
+    html:homeFridgeHtml("fridge"),
     choices:av.map(s=>({ label:s.ic+" I'd like "+s.en+", please.", act:()=>{ Pantry.take(s.p,1); try{ Needs.eat(s.k,1); }catch(e){} try{ SFX.correct(); }catch(e){}
-      setTimeout(()=>toast(s.ic+" Yummy! · Hai mangiato "+s.it,2600),200); } })).concat([{ label:"Nothing, thanks.", act:()=>{} }]) }); }
+      setTimeout(()=>toast(s.ic+" Yummy! · Hai mangiato "+s.it,2600),200); } })).concat([{ label:put.length?"OK!":"Nothing, thanks.", act:()=>{} }]) }),1500); }   // prima si vede il frigo aperto, poi la finestra
+/* 🗄️ la credenza: la dispensa (la roba che non va in frigo) */
+function homeCupboard(){
+  let put=[]; if(sbagHas("cupboard")) put=sbagPutAway("cupboard");
+  const uniq=put.filter((x,i)=>put.indexOf(x)===i);
+  if(put.length){ try{ SFX.correct(); }catch(e){} }
+  DialogueBox.open({ icon:"\u{1F5C4}️", name:"Home", sub:"The cupboard", wide:true,
+    text:put.length?"You put the "+uniq.join(", ")+" in the cupboard.":"Here's the food in the cupboard.",
+    italian:(put.length?"Hai messo la spesa nella credenza (la dispensa)."+(sbagHas("fridge")?" I freschi vanno in frigo.":""):"Nella credenza c'è la roba che non va in frigo: pasta, riso, olio, scatolette, biscotti…"),
+    html:homeFridgeHtml("cupboard"), buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); }
 /* ---------------------------------------------------------------- 🛏️ */
 /* 1 dic (Giacomo: «quando va a letto si deve sdraiare a letto; non scrivere
    good morning: fuori non e' mattina»). Ci si sdraia davvero: il corpo
@@ -24778,6 +24991,11 @@ function homeCookMenu(){
       return { label:r.ic+" "+r.en+(miss.length?"  \u{1F6D2}":""), act:()=>setTimeout(()=>miss.length?homeCookMissing(r,miss):homeCookStart(r),200) }; }).concat([{ label:"Not now.", act:()=>{} }]) }); }
 /* 2 dic: mancano gli ingredienti: cosa comprare e dove */
 function homeCookMissing(r,miss){
+  /* la spesa c'e', ma e' ancora nella busta */
+  if(miss.some(x=>SBAG.items.indexOf(x.k)>=0)){
+    DialogueBox.open({ icon:"\u{1F6CD}️", name:"Home", sub:"Kitchen", text:"Your shopping is still in the bag! Put it away first.",
+      italian:"La spesa è ancora nella busta: mettila via (i freschi in frigo, il resto nella credenza), poi cucini.", buttons:[{ label:"OK", cls:"primary", act:()=>{} }] });
+    return; }
   const en=miss.map(x=>x.k).join(" and "), it=miss.map(x=>{ const I=PANTRY_INFO[x.k]; return (I?I.it:x.k)+" ("+x.have+"/"+x.need+")"; }).join(", ");
   DialogueBox.open({ icon:"\u{1F6D2}", name:"Home", sub:"Kitchen", wide:true, text:"You haven't got enough "+en+" for the "+r.en.toLowerCase()+". Go shopping at the Market!",
     italian:"Per "+r.en.toLowerCase()+" mancano: "+it+". Falli al Market (prendi un carrello all'ingresso e paga da Anna): la spesa finisce nel frigo.",
@@ -30716,7 +30934,7 @@ function shopCheckout(){
       +"<div style='text-align:center;font-size:12px'>Thank you for shopping with us!</div></div>";
     try{ MARKET.till && MARKET.till.getChildren().filter(n=>/^cart_/.test(n.name)).forEach(n=>n.dispose()); }catch(e){}
     try{ Stars.awardShopping(errors===0); refreshStarHud(true); }catch(e){}
-    try{ pantryFromShop(SHOP.items); }catch(e){ console.warn("[dispensa]",e); }   // 🧊 2 dic: la spesa va nel frigo di casa
+    try{ sbagGive(SHOP.items); }catch(e){ console.warn("[busta]",e); }   // 🛍️ 2 dic: Anna ti da' la busta: la spesa la porti a casa
     SHOP.paying=false; shopReturnCart(); marketRestock(); marketDisplay(["THE MARKET","Welcome!"]);
     QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html, buttons:[{label:"Close",cls:"primary"}] });
     shopTick(true); }
