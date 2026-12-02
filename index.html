@@ -4711,6 +4711,11 @@ const HOME_TCX=3.8, HOME_TCZ=4.2;                            // centro del tavol
    che sta sopra (tovaglia, fruttiera, piatto, guestbook, stoviglie) scende
    con lui. */
 const HOME_TTOP=0.78, HOME_TDROP=1.08-HOME_TTOP;
+/* 2 dic (Giacomo: «quando mangia il braccio passa attraverso il tavolo»): la
+   sedia era a 25 cm dal bordo (al diner 35): le mani a riposo sulle cosce
+   finivano SOTTO il piano e salendo al piatto lo attraversavano. Le sedie
+   davanti e dietro ora sono a 1,02 dal centro (prima 0,80): le dita non passano piu' nel bordo. */
+const HOME_CHAIR_Z=1.02;
 const cinemaRoot=new BABYLON.TransformNode("cinemaRoot",scene); cinemaRoot.setEnabled(false);
 const CINEMA_C=new BABYLON.Vector3(0,0,260);
 let CIN_FLIP=1;   // se ingresso/schermo risultano invertiti: metti -1
@@ -5023,6 +5028,35 @@ function _curlFingers(H,n,ang,th){   // th: quanto si chiude il pollice rispetto
         /* verso il palmo: se il giro porta lontano da n, si gira dall'altra parte */
         const toB=new V(); dir.rotateByQuaternionToRef(BABYLON.Quaternion.RotationAxis(ax,-a),toB);
         _sitWorldRot(b,pb,dir,V.Dot(to,n)>V.Dot(toB,n)?to:toB); } }); }catch(e){} }
+/* 2 dic (Giacomo: «il pollice non cinge il bicchiere»; poi «le falangi attraversano
+   il bicchiere»). Misurato: con _curlFingers le articolazioni delle dita restavano a
+   6-8 cm dall'asse del bicchiere (raggio 3-3,75 cm: sospese) e la base del pollice
+   DENTRO il vetro. Qui la presa vera attorno a un cilindro: ogni falange (dalla
+   nocca in poi) si posa sulla superficie, girando attorno all'asse nel verso in cui
+   puntano le dita; il pollice dall'altra parte. c = un punto dell'asse, ax = l'asse,
+   rOf(h) = il raggio all'altezza h (da c lungo ax), pad = mezzo spessore del dito. */
+function _wrapFingers(H,c,ax,rOf,pad){
+  try{ const V=BABYLON.Vector3, sd=/\.L$/.test(H.name)?"L":"R", ds=H.getDescendants(false), hb=_handBasis(H); if(!hb) return;
+    const B=n=>ds.find(d=>new RegExp("(^|_)"+n+"\\."+sd+"$").test(d.name));
+    ax=ax.normalizeToNew();
+    const rad=v=>{ const d=v.subtract(c); return d.subtract(ax.scale(V.Dot(d,ax))); };
+    const e1=rad(hb.c).normalize(), e2=V.Cross(ax,e1).normalize();
+    const ang=v=>{ const d=rad(v); return Math.atan2(V.Dot(d,e2),V.Dot(d,e1)); };
+    /* il verso delle dita attorno all'asse: dove porta la direzione della mano */
+    const fs=Math.sign(V.Dot(hb.d,e2))||1;
+    const onCyl=(p,len,sg)=>{ const h=V.Dot(p.subtract(c),ax), R=rOf(h)+pad, a0=ang(p); let best=null;
+      for(let k=1;k<=90;k++){ const a=a0+sg*k*0.035, q=c.add(e1.scale(Math.cos(a)*R)).add(e2.scale(Math.sin(a)*R)).add(ax.scale(h));
+        best=q; if(V.Distance(q,p)>=len) break; }
+      return best; };
+    /* l'ultima falange senza osso figlio (il pollice qui ha 3 ossa): la sua direzione e' l'asse Y dell'osso (glTF) */
+    const chain=(names,sg)=>{ for(let i=0;i<names.length-1;i++){ const b=B(names[i]); let ch=B(names[i+1]); if(!b||!b.parent) return;
+        const pb=_eatChain(b); let cur;
+        if(ch){ cur=_eatChain(ch).subtract(pb); } else { cur=V.TransformNormal(BABYLON.Axis.Y,b.getWorldMatrix()).normalize().scale(0.026); }
+        const L=cur.length(); if(L<1e-4) continue;
+        const t=onCyl(pb,L,sg); if(!t) continue; _sitWorldRot(b,pb,cur,t.subtract(pb)); } };
+    ["Index","Middle","Ring","Pinky"].forEach(f=>chain([f+"2",f+"3",f+"4"],fs));
+    chain(["Thumb2","Thumb3","Thumb4"],-fs);                                   // il pollice dall'altra parte
+  }catch(e){} }
 const _ARM_RE=/^(Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR])$/;
 /* un NPC con le braccia avanti (il vassoio). Ritorna { pins, hand } */
 /* 1 dic (Giacomo: «i camerieri portano i piatti male: la donna ha le mani
@@ -5675,6 +5709,15 @@ function _eatSound(what){ try{ if(typeof SFX==="undefined") return; if(what==="s
 function eatRun(steps,fwd,onDone){
   eatStop(); if(!steps.length){ if(onDone) onDone(); return; }
   EAT.busy=true; EAT.q={ steps, k:0, cur:null };
+  /* 2 dic (Giacomo: «quando mangia il braccio passa attraverso il tavolo
+     dopo che prende il piatto: il movimento sia un po' piu' in alto»). Dalla
+     mano sulla coscia (sotto il bordo del tavolo) al piatto, la mano andava
+     dritta in diagonale e passava nel piano. Ora fa la strada vera: prima su,
+     davanti al petto (EAT.mid: a meta' fra riposo e bocca), poi giu' sul
+     piatto, dall'alto; tornando, al contrario. */
+  EAT.mid=null;
+  try{ if(EAT.rest && EAT.sip && EAT.rest.length===EAT.sip.length)
+    EAT.mid=EAT.rest.map((k,i)=>({ tn:k.tn, s:k.s.clone(), p:BABYLON.Vector3.Lerp(k.p,EAT.sip[i].p,0.75), q:BABYLON.Quaternion.Slerp(k.q,EAT.sip[i].q,0.75) })); }catch(e){ EAT.mid=null; }
   /* v637: dove sta la testa prima di cominciare (la visuale O la segue da qui, vedi _povHeadFollow) */
   EAT.headRef=null; try{ const h=_povHeadNode(); if(h){ _eatChain(h); EAT.headRef=h.getAbsolutePosition().subtract(player.position); } }catch(e){}
   steps.forEach(s=>{ if(s.g && !s.g.__home) s.g.__home=s.g.position.clone();
@@ -5691,8 +5734,9 @@ function eatRun(steps,fwd,onDone){
       c.R=null; try{ c.R=eatReachPose(c.g,c.what); }catch(e){ c.R=null; }
       phase=c.R?"reach":"up"; t0=performance.now(); return; }
     const c=Q.cur, g=c.g, tilt=(c.what==="sip")?0.6:0, R=c.R;
-    if(phase==="reach"){ let u=(now-t0)/560; if(u>1) u=1; const e=sm(u);
-      eatBlend(EAT.rest,R,e,Math.max(0,(e-0.6)/0.4));
+    if(phase==="reach"){ let u=(now-t0)/(EAT.mid?820:560); if(u>1) u=1; const e=sm(u);
+      if(EAT.mid){ if(u<0.45) eatBlend(EAT.rest,EAT.mid,sm(u/0.45),0); else { const e2=sm((u-0.45)/0.55); eatBlend(EAT.mid,R,e2,Math.max(0,(e2-0.6)/0.4)); } }   // su, poi giu' sul piatto
+      else eatBlend(EAT.rest,R,e,Math.max(0,(e-0.6)/0.4));
       if(u>=1){ eatBlend(EAT.rest,R,1,1);
         const gl=eatGripLocal(g,c.what); c.D=g.__home.subtract(gl);
         phase="up"; t0=now; } return; }
@@ -5724,8 +5768,9 @@ function eatRun(steps,fwd,onDone){
       if(c.D) g.position.copyFrom(grip().add(c.D.scale(e))); else V.LerpToRef(grip(),g.__home,e,g.position);
       if(u>=1){ g.position.copyFrom(g.__home); if(tilt) eatTilt(g,f,0);
         if(R){ phase="release"; t0=now; } else { eatArm(0); Q.cur=null; phase="wait"; t0=now; } } return; }
-    if(phase==="release"){ let u=(now-t0)/520; if(u>1) u=1; const e=sm(u);
-      eatBlend(EAT.rest,R,1-e,Math.max(0,1-e/0.4));
+    if(phase==="release"){ let u=(now-t0)/(EAT.mid?760:520); if(u>1) u=1; const e=sm(u);
+      if(EAT.mid){ if(u<0.55){ const e2=sm(u/0.55); eatBlend(R,EAT.mid,e2,Math.max(0,1-e2/0.4)); } else eatBlend(EAT.mid,EAT.rest,sm((u-0.55)/0.45),0); }   // su dal piatto, poi giu' sulla coscia
+      else eatBlend(EAT.rest,R,1-e,Math.max(0,1-e/0.4));
       if(u>=1){ eatArm(0); Q.cur=null; phase="wait"; t0=now; } return; }
   }); }
 function playAvatarAnim(name){
@@ -24000,8 +24045,8 @@ function buildHome(){
   // 4 sedie GLB attorno al tavolo (rivolte verso il tavolo, accostate)
   furn("f_chair", TCX-1.00, TCZ,     -Math.PI/2, 0.95,true, null,null,null);
   furn("f_chair", TCX+1.00, TCZ,      Math.PI/2, 0.95,true, null,null,null);
-  furn("f_chair", TCX,      TCZ-0.80,  Math.PI,  0.95,true, null,null,null);
-  furn("f_chair", TCX,      TCZ+0.80,  0,        0.95,true, null,null,null);
+  furn("f_chair", TCX,      TCZ-HOME_CHAIR_Z,  Math.PI,  0.95,true, null,null,null);
+  furn("f_chair", TCX,      TCZ+HOME_CHAIR_Z,  0,        0.95,true, null,null,null);
 
   /* ===== BEDROOM (ovest-dietro) ===== */
   furn("f_bed",     -6.6,-5.0, Math.PI/2, 3.0, false, "bed","letto","Bedroom");
@@ -24336,6 +24381,19 @@ function _homeSeatEdge(x,z,f,seatY){
   if(top(x,z)===null) return null;
   for(let d=0.02; d<=1.0; d+=0.02) if(top(x+f.x*d,z+f.z*d)===null) return d-0.01;
   return null; }
+/* 🪑 2 dic: seduti in casa ci si riposa (l'energia sale piano: un quarto del letto) */
+function homeRestStart(){
+  clearInterval(HOME_LIFE.restT);
+  HOME_LIFE.restT=setInterval(()=>{ if(!HSIT.on || HSIT.kind==="bed"){ clearInterval(HOME_LIFE.restT); try{ Needs.save(true); }catch(e){} return; }
+    try{ if(Needs.e<100){ Needs.e=Math.min(100,Needs.e+0.9); if(Needs.pend && Needs.pend.e<0) Needs.pend.e=Math.min(0,Needs.pend.e+0.9); Needs.hud(Needs.paused()); } }catch(e){} },500); }
+/* al tavolo senza piatto: il giornale (se l'hai) o alzarsi */
+function homeTableAsk(){
+  const ch=[];
+  if(NEWS.has) ch.push({ label:"\u{1F4F0} Read the newspaper", act:()=>{ try{ readGazette(null); }catch(e){ console.warn("[casa] giornale",e); } } });
+  ch.push({ label:"\u{1F6B6} Stand up", act:()=>homeStand() });
+  DialogueBox.open({ icon:"\u{1FA91}", name:"Home", sub:"At the table", text:NEWS.has?"Do you want to read the newspaper?":"You're having a rest at the table.",
+    italian:(NEWS.has?"Hai il giornale: vuoi leggerlo? ":"")+"Stare seduti riposa un po' (⚡ sale piano; a letto molto di più).", autoSpeak:false,
+    choices:ch, buttons:[{ label:"Close", cls:"ghost", act:()=>{} }] }); }
 /* sedersi in casa (divano, poltrona, sedia del tavolo, sedia della scrivania) */
 function homeSit(kind,x,z,fx,fz,opt){
   opt=opt||{};
@@ -24363,6 +24421,7 @@ function homeSit(kind,x,z,fx,fz,opt){
       const need=edge+0.07-kmin;
       if(kmin<1e8 && need>0){ const k=Math.min(0.3,need); player.position.x+=f.x*k; player.position.z+=f.z*k; } } }catch(e){}
   Object.assign(HSIT,{ on:true, kind, S:new BABYLON.Vector3(x,0,z), f, gy, seatY });
+  homeRestStart();
   try{ if(typeof POV!=="undefined" && POV.on){ camera.alpha=-player.rotation.y-Math.PI/2; camera.beta=Math.PI/2+0.08; } }catch(e){}
   return true; }
 function homeStand(silent){
@@ -24374,7 +24433,7 @@ function homeStand(silent){
   /* 1 dic (Giacomo: «quando finisce si alza in mezzo al tavolo!!»): dal
      tavolo e dalla scrivania ci si alza DIETRO la sedia (davanti c'e' il
      tavolo); dal divano e dalla poltrona, davanti. */
-  const sg=(HSIT.kind==="eat"||HSIT.kind==="pc")?-1:1;
+  const sg=(HSIT.kind==="eat"||HSIT.kind==="pc"||HSIT.kind==="table")?-1:1;
   let px=S.x+f.x*0.9*sg, pz=S.z+f.z*0.9*sg;
   for(let d=0.6; d<=1.8; d+=0.1){ const x=S.x+f.x*d*sg, z=S.z+f.z*d*sg; if(!blocked(x,z)){ px=x; pz=z; break; } }
   player.position.set(px,0,pz); player.rotation.y=Math.atan2(f.x*sg,f.z*sg);
@@ -24417,8 +24476,14 @@ function buildHomeLife(){
   addInteract({ id:"home_me", area:A, radius:9, solo:true, prio:-5,
     pos:()=>player.position.add(new V(0,1,0)),
     prompt:()=>!HSIT.on?'':(HSIT.kind==="tv"?(HOME_LIFE.tv?'\u{1F4FA} Press <b>P</b>: the TV':'\u{1F4FA} Press <b>P</b> to <b>switch on the TV</b> or stand up')
-      :HSIT.kind==="pc"?'\u{1F4BB} Press <b>P</b>: the computer':HSIT.kind==="eat"?'\u{1F37D}️ Press <b>P</b>: eat / stand up':HSIT.kind==="bed"?'\u{1F6CF}️ Press <b>P</b> to <b>get up</b>':'Press <b>P</b> to <b>stand up</b>'),
-    interact:()=>{ if(HSIT.kind==="tv") homeTvAsk(); else if(HSIT.kind==="pc") homePcMenu(); else if(HSIT.kind==="eat") homeEatAsk(); else homeStand(); } });
+      :HSIT.kind==="pc"?'\u{1F4BB} Press <b>P</b>: the computer':HSIT.kind==="eat"?'\u{1F37D}️ Press <b>P</b>: eat / stand up':HSIT.kind==="bed"?'\u{1F6CF}️ Press <b>P</b> to <b>get up</b>'
+      :HSIT.kind==="table"?(NEWS.has?'\u{1F4F0} Press <b>P</b>: <b>read the newspaper</b> or stand up':'Press <b>P</b> to <b>stand up</b>'):'Press <b>P</b> to <b>stand up</b>'),
+    interact:()=>{ if(HSIT.kind==="tv") homeTvAsk(); else if(HSIT.kind==="pc") homePcMenu(); else if(HSIT.kind==="eat") homeEatAsk(); else if(HSIT.kind==="table") homeTableAsk(); else homeStand(); } });
+  /* 🪑 2 dic (Giacomo: «fai in modo che ci si possa sedere al tavolo anche se non si
+     cucina; se e' rimasto il giornale dalla quest si puo' leggere; sedersi riposa,
+     non quanto dormire»). Col piatto in tavola ci si siede a mangiare. */
+  add("home_table",HOME_TCX,HOME_TCZ+HOME_CHAIR_Z+0.55,1.1,()=>!homeFree()?'':(HOME_LIFE.dish?'\u{1F37D}️ Press <b>P</b> to <b>sit down and eat</b>':'\u{1FA91} Press <b>P</b> to <b>sit at the table</b>'),
+    ()=>{ if(HOME_LIFE.dish){ homeEatSit(); return; } const C=HOME_C; homeSit("table",C.x+HOME_TCX,C.z+HOME_TCZ+HOME_CHAIR_Z,0,-1); });
   try{ _hwGlassMake(); }catch(e){ console.warn("[casa] bicchiere",e); }   // 2 dic: il bicchiere vuoto nel lavello c'e' sempre
 }
 /* ---------------------------------------------------------------- 💧 🧊 */
@@ -24431,12 +24496,22 @@ function buildHomeLife(){
    inversa e fuse fotogramma per fotogramma. Muoversi interrompe. */
 const HW={ on:false, obs:null, pins:null, glass:null, level:null, stream:null };
 /* il lavello (sync con buildHome: bancone bx 8,01, vasca da x 7,82, fondo a 0,755; rubinetto a x 7,96, z -0,4, bocca a 1,16) */
-const HW_SINK={ rest:{ x:7.88, y:0.758, z:-0.28 }, tap:{ x:7.96, y:1.19, z:-0.40 }, under:1.005, stand:{ x:7.52, z:-0.06 } };
+/* 2 dic (Giacomo: «prende l'acqua col braccio piegato in modo assurdo, e passa
+   attraverso il lavello»): dal fondo della vasca (18 cm sotto il piano) in piedi
+   non si arriva senza un braccio storto che entra nel bancone. Il bicchiere vuoto
+   ora sta sullo scolapiatti, sul piano accanto alla vasca (lato rubinetto). */
+const HW_SINK={ rest:{ x:7.86, y:0.941, z:-0.64 }, tap:{ x:7.96, y:1.19, z:-0.40 }, under:1.005, stand:{ x:7.45, z:-0.42 },
+  counter:{ x:7.68, top:0.93, sx0:7.80, sx1:8.16, sz0:-0.47, sz1:0.07 } };
 /* il bicchiere vuoto nel lavello: c'e' sempre (2 dic) */
 function _hwGlassMake(){
   if(HW.glass && !HW.glass.isDisposed()) return HW.glass;
   const C=HOME_C, R=HW_SINK.rest;
-  const g=new BABYLON.TransformNode("hwGlass",scene); g.parent=homeRoot; g.position.set(C.x+R.x,R.y,C.z+R.z);   // 3 mm sopra il fondo della vasca (non a filo: sfarfallava)
+  const g=new BABYLON.TransformNode("hwGlass",scene); g.parent=homeRoot; g.position.set(C.x+R.x,R.y,C.z+R.z);   // sullo scolapiatti, un filo sopra (non a filo: sfarfallava)
+  /* lo scolapiatti: un vassoio grigio con le scanalature */
+  { const dm=mat("hwDrainM","#b9c0c6"), dr=BABYLON.MeshBuilder.CreateBox("hwDrain",{ width:0.2, height:0.008, depth:0.24 },scene);
+    dr.material=dm; dr.parent=homeRoot; dr.position.set(C.x+R.x,0.934,C.z+R.z); dr.isPickable=false;
+    for(let i=0;i<5;i++){ const rb=BABYLON.MeshBuilder.CreateBox("hwDrainR",{ width:0.18, height:0.004, depth:0.008 },scene); rb.material=dm; rb.parent=homeRoot;
+      rb.position.set(C.x+R.x,0.939,C.z+R.z-0.09+i*0.045); rb.isPickable=false; } }
   const gm=new BABYLON.StandardMaterial("hwGlassM",scene); gm.diffuseColor=new BABYLON.Color3(0.85,0.93,0.97); gm.emissiveColor=new BABYLON.Color3(0.35,0.4,0.45); gm.alpha=0.5;
   gm.backFaceCulling=false; gm.separateCullingPass=true;                       // prima le facce dietro, poi quelle davanti: niente sfarfallio girando
   const gc=BABYLON.MeshBuilder.CreateCylinder("hwGl",{ diameterTop:0.075, diameterBottom:0.06, height:HW_GLASS.H, tessellation:20 },scene); gc.material=gm; gc.parent=g; gc.position.y=HW_GLASS.H/2;
@@ -24480,7 +24555,12 @@ function _hwArm(gs,gf){
   const gripMouth=()=>{ const u=up.scale(Math.cos(ta)).subtract(f.scale(Math.sin(ta))), fp=f.scale(Math.cos(ta)).add(up.scale(Math.sin(ta)));
     return mouth.subtract(u.scale(GH-hg)).add(fp.scale(Gr)); };
   const keep=all.filter(k=>/\.R$/.test(k.tn.name) || /(^|_)(Abdomen|Torso|Chest)$/.test(k.tn.name));
-  const armT=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>k.tn);
+  /* ⚠️ a _armPose TUTTE le ossa (busto e due braccia), anche se si tiene solo la
+     destra: senza il petto ne' l'altra spalla «in fuori» ripiega su una
+     direzione di riserva che su questi corpi e' al contrario (v629), e la mano
+     finiva dal lato INTERNO del bicchiere col palmo in fuori (Giacomo: «il
+     palmo e' messo verso l'esterno, un gesto completamente innaturale») */
+  const armT=all.map(k=>k.tn);
   const pose=(target,lean,hdf)=>{ let miss=0;
     const saved=all.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, p:k.tn.position.clone() }));
     _applyPins(all); _sitRefresh(avatarRoot);
@@ -24502,13 +24582,15 @@ function _hwArm(gs,gf){
     R.miss=miss; return R; };                       // quanto manca alla mano per arrivarci (m)
   /* ci si piega quanto serve perche' la mano ci arrivi (ogni corpo ha le sue braccia), un po' di piu' a ogni prova */
   const fit=(target,lean,hdf)=>{ let R=null; for(let a=lean;a<=1.15;a+=0.08){ R=pose(target,a,hdf); if(R.miss<0.006) break; } return R; };
-  const S=fit((ctx,o)=>wristOf(gs,o,_eatReachHand),HW_GLASS.leanS,_eatReachHand);      // giu' nel lavello: dita avanti e in giu'
+  const S=fit((ctx,o)=>wristOf(gs,o),HW_GLASS.leanS);                                   // sullo scolapiatti: dita avanti, palmo verso il bicchiere
+  /* a meta' strada: la mano alzata davanti, sopra il piano (cosi' andando e tornando non passa nel bancone) */
+  const M=pose((ctx,o)=>wristOf(ctx.pU.add(f.scale(0.24)).subtract(o.scale(0.02)).add(dn.scale(0.2)),o),0.05);
   const F=fit((ctx,o)=>wristOf(gf,o),HW_GLASS.leanF);                                   // sotto il rubinetto, dritto
   const A=pose((ctx,o)=>wristOf(ctx.pU.add(f.scale(0.28)).subtract(o.scale(0.13)).add(dn.scale(0.30)),o),0);   // davanti al petto, dritto
   const B=pose((ctx,o)=>wristOf(gripMouth(),o),0);                                          // alla bocca, inclinato
   const rest=keep.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() }));
-  return { S, F, A, B, rest, miss:{ S:S.miss, F:F.miss, A:A.miss, B:B.miss } }; }
-const HW_GLASS={ H:0.12, r:0.035, k:0.32, tilt:0.6, leanS:0.6, leanF:0.3 };   // il bicchiere (alto 12 cm), presa al 32% dell'altezza, inclinato alla bocca come la tazza del café; quanto ci si piega
+  return { S, F, A, B, M, rest, miss:{ S:S.miss, F:F.miss, A:A.miss, B:B.miss, M:M.miss } }; }
+const HW_GLASS={ H:0.12, r:0.035, k:0.32, tilt:0.6, leanS:0.08, leanF:0.15 };   // il bicchiere (alto 12 cm), presa al 32% dell'altezza, inclinato alla bocca come la tazza del café; quanto ci si piega
 function _hwSet(P0,P1,e){ for(let i=0;i<P0.length;i++){ const a=P0[i], b=P1[i]; a.tn.position.copyFrom(a.p);
   if(!a.tn.rotationQuaternion) a.tn.rotationQuaternion=new BABYLON.Quaternion(); BABYLON.Quaternion.SlerpToRef(a.q,b.q,e,a.tn.rotationQuaternion); } }
 function homeWaterStop(){
@@ -24532,18 +24614,20 @@ function homeWater(){
   const tapP=new V(C.x+HW_SINK.tap.x,0,C.z+HW_SINK.tap.z), gf=new V(tapP.x,HW_SINK.under+hg,tapP.z);    // sotto il rubinetto: l'orlo 4 cm sotto la bocca
   let pins=null; try{ pins=HW.pins=_hwArm(gs,gf); }catch(e){ console.warn("[acqua] braccio",e); pins=null; }
   const H=(typeof _eatHandOf==="function")?_eatHandOf(avatarRoot):null;
-  const T={ reach:750, lift:700, fill:1800, up:700, hold:950, down:550, pause:380, put:850, release:650 };
+  const T={ raise:420, reach:520, lift:700, fill:1800, up:700, hold:950, down:550, pause:380, put:850, back:450, release:520 };
   const sm2=u=>u*u*(3-2*u);
-  let sips=0, phase="reach", tp=performance.now();
+  let sips=0, phase="raise", tp=performance.now();
   const handPos=()=>{ if(!H) return null; const w=_eatChain(H), hb=_handBasis(H);
     /* come al café (_eatGripAt): il punto di presa a raggio + 1 cm dal centro del palmo */
-    return hb ? hb.c.add(hb.n.scale((HW_GLASS.r+0.010)*_palmSign(H))) : w.add(new V(0,0.03,0)); };
+    return hb ? hb.c.add(hb.n.scale((HW_GLASS.r+0.019)*_palmSign(H))) : w.add(new V(0,0.03,0)); };   // 2 dic: +1,9 cm (la base del pollice fuori dal vetro)
   const curl=k=>{ try{ const hb=_handBasis(H); if(hb) _curlFingers(H,hb.n.scale(_palmSign(H)),1.15*k,0.9); }catch(e){} };   // le dita, e il pollice, attorno al bicchiere
-  const toHand=tilt=>{ curl(1);
+  const toHand=tilt=>{
     const hp=handPos(); if(!hp) return;
     /* inclinato verso la bocca (il bordo verso la faccia), attorno al punto di presa */
     g.rotation.set((tilt||0),player.rotation.y,0); g.computeWorldMatrix(true);
     const up=BABYLON.Vector3.TransformNormal(new V(0,1,0),g.getWorldMatrix()).normalize();
+    /* dita e pollice posati sul vetro (raggio 3 cm in basso, 3,75 in alto; il punto di presa e' a hg dal fondo) */
+    _wrapFingers(H,hp,up,h=>0.030+0.0075*Math.max(0,Math.min(1,(h+hg)/HW_GLASS.H)),0.009);
     g.position.set(hp.x-up.x*hg,hp.y-up.y*hg,hp.z-up.z*hg); };   // la presa al 32% dell'altezza
   /* il getto: dalla bocca del rubinetto alla superficie dell'acqua nel bicchiere */
   const stream=(k,now)=>{ const yTop=HW_SINK.tap.y, yB=g.getAbsolutePosition().y+0.006+0.1*Math.max(0.02,k); const h=Math.max(0.01,yTop-yB);
@@ -24551,8 +24635,9 @@ function homeWater(){
   HW.obs=scene.onBeforeRenderObservable.add(()=>{
     const now=performance.now(), u=k=>Math.min(1,(now-tp)/k);
     if(area!=="home" || Math.hypot(player.position.x-P0.x,player.position.z-P0.z)>0.3){ homeWaterStop(); return; }
-    if(!pins){ if(phase==="reach"){ _hwLevel(1); try{ Needs.eat("water",1); }catch(e){} phase="end"; tp=now; } if(u(1000)>=1) homeWaterEnd(); return; }
-    if(phase==="reach"){ const e=sm2(u(T.reach)); _hwSet(pins.rest,pins.S,e); if(e>0.55) curl((e-0.55)/0.45);
+    if(!pins){ if(phase==="raise"){ _hwLevel(1); try{ Needs.eat("water",1); }catch(e){} phase="end"; tp=now; } if(u(1000)>=1) homeWaterEnd(); return; }
+    if(phase==="raise"){ const e=sm2(u(T.raise)); _hwSet(pins.rest,pins.M,e); if(u(T.raise)>=1){ phase="reach"; tp=now; } return; }   // la mano si alza davanti
+    if(phase==="reach"){ const e=sm2(u(T.reach)); _hwSet(pins.M,pins.S,e); if(e>0.55) curl((e-0.55)/0.45);                             // e scende sul bicchiere
       if(u(T.reach)>=1){ phase="lift"; tp=now; } return; }
     if(phase==="lift"){ const e=sm2(u(T.lift)); _hwSet(pins.S,pins.F,e); toHand(0);
       if(u(T.lift)>=1){ phase="fill"; tp=now; st.setEnabled(true); try{ SFX.sip(); }catch(e2){} } return; }
@@ -24564,8 +24649,10 @@ function homeWater(){
     if(phase==="down"){ const e=sm2(u(T.down)); _hwSet(pins.B,pins.A,e); toHand(-HW_GLASS.tilt*(1-e)); if(u(T.down)>=1){ phase="pause"; tp=now; } return; }
     if(phase==="pause"){ _hwSet(pins.A,pins.A,1); toHand(0); if(u(T.pause)>=1){ phase="up"; tp=now; } return; }
     if(phase==="put"){ const e=sm2(u(T.put)); _hwSet(pins.B,pins.S,e); toHand(-HW_GLASS.tilt*(1-e)); if(e>0.5) _hwLevel(0);
-      if(u(T.put)>=1){ _hwGlassHome(); phase="release"; tp=now; } return; }
-    if(phase==="release"){ const e=sm2(u(T.release)); _hwSet(pins.S,pins.rest,e); if(e<0.45) curl(1-e/0.45);
+      if(u(T.put)>=1){ _hwGlassHome(); phase="back"; tp=now; } return; }
+    if(phase==="back"){ const e=sm2(u(T.back)); _hwSet(pins.S,pins.M,e); if(e<0.45) curl(1-e/0.45);                                      // la mano si stacca, in su
+      if(u(T.back)>=1){ phase="release"; tp=now; } return; }
+    if(phase==="release"){ const e=sm2(u(T.release)); _hwSet(pins.M,pins.rest,e);
       if(u(T.release)>=1) homeWaterEnd(); return; } });
 }
 function homeWaterEnd(){
@@ -24611,9 +24698,18 @@ function pantryFromShop(items){
   const ks=Object.keys(got); if(!ks.length) return;
   ks.forEach(k=>Pantry.add(k,got[k]*PANTRY_PACK));
   setTimeout(()=>{ try{ toast("\u{1F9CA} Your shopping is in the fridge at home! · La spesa è nel frigo di casa: ora puoi cucinare",5200); }catch(e){} },1800); }
+/* gli spuntini pronti (si mangiano cosi', dal frigo o dalla credenza) */
 const HOME_SNACKS=[ { en:"an apple", k:"apple", p:"apples", ic:"\u{1F34E}", it:"una mela" }, { en:"a banana", k:"banana", p:"bananas", ic:"\u{1F34C}", it:"una banana" },
                     { en:"a glass of milk", k:"milk", p:"milk", ic:"\u{1F95B}", it:"un bicchiere di latte" },
-                    { en:"a glass of orange juice", k:"orange juice", p:"orange juice", ic:"\u{1F9C3}", it:"un bicchiere di spremuta" } ];
+                    { en:"a glass of orange juice", k:"orange juice", p:"orange juice", ic:"\u{1F9C3}", it:"un bicchiere di spremuta" },
+                    { en:"a glass of fruit juice", k:"fruit juice", p:"fruit juice", ic:"\u{1F9C3}", it:"un bicchiere di succo di frutta" },
+                    { en:"a milkshake", k:"milkshake", p:"milkshake", ic:"\u{1F964}", it:"un frappè" },
+                    { en:"some grapes", k:"grapes", p:"grapes", ic:"\u{1F347}", it:"un po' d'uva" },
+                    { en:"a sandwich", k:"sandwich", p:"sandwich", ic:"\u{1F96A}", it:"un panino" },
+                    { en:"an orange", k:"orange", p:"oranges", ic:"\u{1F34A}", it:"un'arancia" },
+                    { en:"some crisps", k:"crisps", p:"crisps", ic:"\u{1F954}", it:"delle patatine" },
+                    { en:"some biscuits", k:"biscuits", p:"biscuits", ic:"\u{1F36A}", it:"dei biscotti" },
+                    { en:"a glass of water", k:"water", p:"water", ic:"\u{1F4A7}", it:"un bicchiere d'acqua" } ];
 /* dove sta ogni cibo: in FRIGO i freschi, nella CREDENZA (dispensa) il resto */
 const PANTRY_COLD={ eggs:1, milk:1, cheese:1, chicken:1, beef:1, salmon:1, tomatoes:1, lettuce:1, mushrooms:1, grapes:1, apples:1,
   "orange juice":1, "fruit juice":1, milkshake:1, sandwich:1, pizza:1 };
@@ -24661,7 +24757,10 @@ function sbagBuild(){
     if(em) m.emissiveColor=BABYLON.Color3.FromHexString(em); m.specularColor=new BABYLON.Color3(0.08,0.08,0.08); return m; };
   const white=mk("sbagW","#f4f4ef","#3a3a36"), green=mk("sbagG","#3f9a45"), cord=mk("sbagH","#e8e8e2","#2a2a28");
   /* una busta di plastica bianca con la riga verde del Market, e un po' di spesa che spunta */
-  const HY=-0.09, BH=0.27, BZ=0.03;
+  /* 2 dic (Giacomo: «la busta e' troppo attaccata alla gamba: correndo la
+     attraversa»): la busta pende 10 cm in fuori dalla presa (prima 3), i
+     manici si aprono verso la busta, e tutto e' inclinato un poco in fuori */
+  const HY=-0.09, BH=0.27, BZ=0.10;
   const body=BABYLON.MeshBuilder.CreateBox("sbagB",{ width:0.26, height:BH, depth:0.13 },scene); body.material=white; body.parent=n; body.position.set(0,HY-BH/2,BZ);
   const band=BABYLON.MeshBuilder.CreateBox("sbagS",{ width:0.262, height:0.035, depth:0.132 },scene); band.material=green; band.parent=n; band.position.set(0,HY-BH*0.55,BZ);
   const ms=[body,band];
@@ -24701,7 +24800,7 @@ function sbagTick(){
         if(a.length()>1e-4){ if(a.x*Math.sin(ry)+a.z*Math.cos(ry)<0) a.scaleInPlace(-1); yaw=Math.atan2(a.x,a.z)+Math.PI/2; } } }catch(e){}
   } else { let h=null; try{ h=_newsHandPos(_newsHands().R); }catch(e){}
     g=h || new BABYLON.Vector3(player.position.x+rx*0.25, player.position.y+0.8, player.position.z+rz*0.25); }
-  n.position.copyFrom(g); n.rotation.set(0,yaw,0); }
+  n.position.copyFrom(g); n.rotation.set(-0.12,yaw,0); }   // x locale = avanti: un filo girata in fuori (la busta si allontana dalla coscia)
 scene.onBeforeRenderObservable.add(()=>{ try{ sbagTick(); }catch(e){} });
 function sbagRemind(){
   const F=SBAG.items.filter(k=>pantryWhere(k)==="fridge"), D=SBAG.items.filter(k=>pantryWhere(k)==="cupboard");
@@ -24826,7 +24925,7 @@ function homeFridge(){
   const uniq=put.filter((x,i)=>put.indexOf(x)===i);
   if(put.length){ try{ SFX.correct(); }catch(e){}
     toast("\u{1F9CA} You put the "+uniq.join(", ")+" in the fridge. · Hai messo la spesa in frigo"+(sbagHas("cupboard")?" (il resto va nella credenza)":""),4600); }
-  const av=HOME_SNACKS.filter(s=>Pantry.n(s.p)>0), empty=!Object.keys(Pantry.get()).some(k=>Pantry.n(k)>0 && pantryWhere(k)==="fridge");
+  const av=HOME_SNACKS.filter(s=>Pantry.n(s.p)>0 && pantryWhere(s.p)==="fridge"), empty=!Object.keys(Pantry.get()).some(k=>Pantry.n(k)>0 && pantryWhere(k)==="fridge");
   setTimeout(()=>DialogueBox.open({ icon:"\u{1F9CA}", name:"Home", sub:"The fridge", wide:true,
     text:put.length?"Well done! The food is in the fridge.":(empty?"The fridge is empty! Let's go shopping at the Market.":(av.length?"What would you like?":"There's food for cooking, but no snacks.")),
     italian:empty?"Il frigo è vuoto: fai la spesa al Market (prendi un carrello all'ingresso). Quello che compri lo porti a casa nella busta e lo metti qui.":"Ecco cosa c'è nel frigo (i freschi; pasta, riso e scatolette sono nella credenza). Cucinando si consuma.",
@@ -24841,7 +24940,10 @@ function homeCupboard(){
   DialogueBox.open({ icon:"\u{1F5C4}️", name:"Home", sub:"The cupboard", wide:true,
     text:put.length?"You put the "+uniq.join(", ")+" in the cupboard.":"Here's the food in the cupboard.",
     italian:(put.length?"Hai messo la spesa nella credenza (la dispensa)."+(sbagHas("fridge")?" I freschi vanno in frigo.":""):"Nella credenza c'è la roba che non va in frigo: pasta, riso, olio, scatolette, biscotti…"),
-    html:homeFridgeHtml("cupboard"), buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); }
+    html:homeFridgeHtml("cupboard"),
+    choices:HOME_SNACKS.filter(s=>Pantry.n(s.p)>0 && pantryWhere(s.p)==="cupboard").map(s=>({ label:s.ic+" I'd like "+s.en+", please.", act:()=>{ Pantry.take(s.p,1); try{ Needs.eat(s.k,1); }catch(e){} try{ SFX.correct(); }catch(e){}
+      setTimeout(()=>toast(s.ic+" Yummy! · Hai mangiato "+s.it,2600),200); } })),
+    buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); }
 /* ---------------------------------------------------------------- 🛏️ */
 /* 1 dic (Giacomo: «quando va a letto si deve sdraiare a letto; non scrivere
    good morning: fuori non e' mattina»). Ci si sdraia davvero: il corpo
@@ -24966,29 +25068,86 @@ function homeBedUp(){
   try{ Needs.save(true); }catch(e){} }
 /* ---------------------------------------------------------------- 🍳 LE RICETTE */
 const HOME_RECIPES=[
-  { id:"pancakes", en:"Pancakes", ic:"\u{1F95E}", food:"pancakes", need:{ eggs:2, milk:1 }, steps:[
+  { id:"pancakes", en:"Pancakes", ic:"\u{1F95E}", food:"pancakes", need:{ eggs:2, milk:1 }, pot:"pan", col:["#f2e2b0","#f0d690","#e9c46a","#d89b45"], steps:[
     { en:"Break two eggs into a bowl.", it:"Rompi due uova in una ciotola.", k:["break","egg","bowl"] },
     { en:"Add the flour and the milk.", it:"Aggiungi la farina e il latte.", k:["add","flour","milk"] },
     { en:"Mix everything with a spoon.", it:"Mescola tutto con un cucchiaio.", k:["mix"] },
     { en:"Cook the pancakes in a pan.", it:"Cuoci i pancake in padella.", k:["cook","pan"] } ] },
-  { id:"pasta", en:"Pasta with tomato sauce", ic:"\u{1F35D}", food:"pasta", need:{ pasta:1, tomatoes:2 }, steps:[
+  { id:"pasta", en:"Pasta with tomato sauce", ic:"\u{1F35D}", food:"pasta", need:{ pasta:1, tomatoes:2 }, pot:"pot", col:["#a9d6e5","#e9d9a0","#c8452c","#d0563a"], steps:[
     { en:"Boil some water in a pot.", it:"Fai bollire dell'acqua in una pentola.", k:["boil","water"] },
     { en:"Put the pasta in the water.", it:"Metti la pasta nell'acqua.", k:["put","pasta","water"] },
     { en:"Heat the tomato sauce.", it:"Scalda il sugo di pomodoro.", k:["heat","sauce"] },
     { en:"Drain the pasta and add the sauce.", it:"Scola la pasta e aggiungi il sugo.", k:["drain","sauce"] } ] },
-  { id:"sandwich", en:"Cheese and ham sandwich", ic:"\u{1F96A}", food:"sandwich", need:{ cheese:1 }, steps:[
+  { id:"sandwich", en:"Cheese and ham sandwich", ic:"\u{1F96A}", food:"sandwich", need:{ cheese:1 }, pot:"board", hands:true, col:["#e9c98e","#f3e6b0","#f2c230","#d8b47a"], steps:[
     { en:"Cut two slices of bread.", it:"Taglia due fette di pane.", k:["cut","bread"] },
     { en:"Spread some butter on the bread.", it:"Spalma un po' di burro sul pane.", k:["butter","bread"] },
     { en:"Add the cheese and the ham.", it:"Aggiungi il formaggio e il prosciutto.", k:["cheese","ham"] },
-    { en:"Close the sandwich and cut it in half.", it:"Chiudi il panino e taglialo a metà.", k:["close","sandwich"] } ] } ];
+    { en:"Close the sandwich and cut it in half.", it:"Chiudi il panino e taglialo a metà.", k:["close","sandwich"] } ] },
+  /* 2 dic (Giacomo: «crea altre ricette con tutte le cose che possono comprare
+     al Market; se comprano la pizza la possono mangiare»). Ogni ricetta usa
+     solo prodotti del Market (need); dish = com'e' nel piatto (forma, colore,
+     x y z, scala); pot = pentola, padella, tagliere o forno. */
+  { id:"pizza", en:"Hot pizza", ic:"\u{1F355}", food:"pizza", need:{ pizza:1 }, pot:"oven", hands:true, col:["#3a3d42","#e8b04b","#e8a040","#d97a2a"],
+    dish:[["cyl","#e8b04b",0,0.012,0,0.26,0.02,0.26],["cyl","#c8452c",0,0.024,0,0.22,0.006,0.22],["sph","#f6f0d8",0.05,0.03,0.03,0.05,0.01,0.05],["sph","#f6f0d8",-0.05,0.03,-0.02,0.05,0.01,0.05],["sph","#7a2a20",0.0,0.03,-0.06,0.03,0.01,0.03]], steps:[
+    { en:"Turn on the oven.", it:"Accendi il forno.", k:["turn","oven"] },
+    { en:"Put the pizza in the oven.", it:"Metti la pizza nel forno.", k:["put","pizza","oven"] },
+    { en:"Wait for ten minutes.", it:"Aspetta dieci minuti.", k:["wait","minutes"] },
+    { en:"Take the pizza out and cut it.", it:"Tira fuori la pizza e tagliala.", k:["take","pizza","cut"] } ] },
+  { id:"chickenrice", en:"Chicken and rice", ic:"\u{1F357}", food:"chicken and rice", need:{ chicken:1, rice:1 }, pot:"pan", col:["#f6f1e2","#c9b43a","#e0b07a","#b8743a"],
+    dish:[["sph","#f6f3e8",-0.03,0.025,0.02,0.16,0.05,0.14],["box","#c98a4a",0.05,0.04,-0.02,0.09,0.035,0.06],["box","#b8743a",0.03,0.045,0.04,0.07,0.03,0.05]], steps:[
+    { en:"Boil the rice in a pot.", it:"Fai bollire il riso in una pentola.", k:["boil","rice"] },
+    { en:"Put some oil in the pan.", it:"Metti un po' d'olio nella padella.", k:["oil","pan"] },
+    { en:"Cook the chicken in the pan.", it:"Cuoci il pollo nella padella.", k:["cook","chicken"] },
+    { en:"Put the chicken on the rice.", it:"Metti il pollo sul riso.", k:["chicken","rice"] } ] },
+  { id:"salad", en:"Mixed salad", ic:"\u{1F957}", food:"salad", need:{ lettuce:1, tomatoes:1 }, pot:"board", col:["#8cc63f","#d63a2f","#a8d860","#c9b43a"],
+    dish:[["sph","#8cc63f",-0.03,0.03,0,0.14,0.05,0.12],["sph","#6fae2f",0.04,0.03,0.03,0.1,0.045,0.09],["sph","#d63a2f",0.02,0.05,-0.04,0.045,0.04,0.045],["sph","#d63a2f",-0.05,0.05,0.04,0.045,0.04,0.045]], steps:[
+    { en:"Wash the lettuce and the tomatoes.", it:"Lava la lattuga e i pomodori.", k:["wash","lettuce","tomatoes"] },
+    { en:"Cut the tomatoes into pieces.", it:"Taglia i pomodori a pezzi.", k:["cut","tomatoes"] },
+    { en:"Put everything in a bowl.", it:"Metti tutto in una ciotola.", k:["put","bowl"] },
+    { en:"Add some oil and some salt.", it:"Aggiungi un po' d'olio e un po' di sale.", k:["oil","salt"] } ] },
+  { id:"salmon", en:"Salmon with peas", ic:"\u{1F41F}", food:"salmon", need:{ salmon:1, peas:1 }, pot:"pan", col:["#f08a6a","#e8744a","#8cc63f","#d8643a"],
+    dish:[["box","#f08a6a",0.03,0.025,0,0.13,0.035,0.07],["sph","#6fae2f",-0.07,0.02,0.03,0.08,0.025,0.07],["sph","#6fae2f",-0.06,0.02,-0.04,0.07,0.025,0.06]], steps:[
+    { en:"Heat some oil in the pan.", it:"Scalda un po' d'olio nella padella.", k:["heat","oil"] },
+    { en:"Cook the salmon for ten minutes.", it:"Cuoci il salmone per dieci minuti.", k:["cook","salmon"] },
+    { en:"Heat the peas in a pot.", it:"Scalda i piselli in una pentola.", k:["heat","peas"] },
+    { en:"Put the salmon and the peas on a plate.", it:"Metti il salmone e i piselli su un piatto.", k:["salmon","peas","plate"] } ] },
+  { id:"fruitsalad", en:"Fruit salad", ic:"\u{1F347}", food:"fruit salad", need:{ apples:1, bananas:1, grapes:1 }, pot:"board", col:["#f2e27a","#c9302c","#6a3d7a","#f08a24"],
+    dish:[["sph","#f2e27a",-0.04,0.03,0.02,0.07,0.04,0.07],["sph","#c9302c",0.04,0.03,0.03,0.06,0.045,0.06],["sph","#6a3d7a",0.0,0.04,-0.04,0.04,0.04,0.04],["sph","#6a3d7a",0.05,0.035,-0.03,0.04,0.04,0.04],["sph","#f2e27a",-0.05,0.035,-0.04,0.06,0.035,0.06]], steps:[
+    { en:"Peel the bananas.", it:"Sbuccia le banane.", k:["peel","bananas"] },
+    { en:"Cut the apples and the bananas.", it:"Taglia le mele e le banane.", k:["cut","apples","bananas"] },
+    { en:"Add the grapes.", it:"Aggiungi l'uva.", k:["add","grapes"] },
+    { en:"Mix the fruit in a bowl.", it:"Mescola la frutta in una ciotola.", k:["mix","fruit"] } ] },
+  { id:"tunapasta", en:"Pasta with tuna", ic:"\u{1F35D}", food:"tuna pasta", need:{ pasta:1, tuna:1 }, pot:"pot", fork:"pasta", col:["#a9d6e5","#e9d9a0","#d8a0a0","#e8c070"],
+    dish:[["sph","#e9cf86",0,0.03,0,0.2,0.07,0.2],["sph","#d8a0a0",0.02,0.06,0.01,0.05,0.02,0.04],["sph","#d8a0a0",-0.04,0.06,-0.02,0.04,0.02,0.04]], steps:[
+    { en:"Boil some water in a pot.", it:"Fai bollire dell'acqua in una pentola.", k:["boil","water"] },
+    { en:"Put the pasta in the water.", it:"Metti la pasta nell'acqua.", k:["put","pasta","water"] },
+    { en:"Open the tin of tuna.", it:"Apri la scatoletta di tonno.", k:["open","tuna"] },
+    { en:"Mix the pasta and the tuna.", it:"Mescola la pasta e il tonno.", k:["mix","pasta","tuna"] } ] },
+  { id:"omelette", en:"Mushroom omelette", ic:"\u{1F373}", food:"omelette", need:{ eggs:2, mushrooms:1 }, pot:"pan", col:["#d8c3a0","#c9a67a","#f2d860","#e8c440"],
+    dish:[["cyl","#f2d860",0,0.012,0,0.2,0.02,0.15],["sph","#c9a67a",0.03,0.026,0.02,0.04,0.015,0.04],["sph","#c9a67a",-0.04,0.026,-0.02,0.04,0.015,0.04]], steps:[
+    { en:"Cut the mushrooms.", it:"Taglia i funghi.", k:["cut","mushrooms"] },
+    { en:"Cook the mushrooms in a pan.", it:"Cuoci i funghi in padella.", k:["cook","mushrooms"] },
+    { en:"Break the eggs into a bowl and mix them.", it:"Rompi le uova in una ciotola e sbattile.", k:["break","eggs","mix"] },
+    { en:"Add the eggs and cook the omelette.", it:"Aggiungi le uova e cuoci la frittata.", k:["eggs","cook","omelette"] } ] },
+  { id:"steak", en:"Steak with onions", ic:"\u{1F969}", food:"steak", need:{ beef:1, onions:1 }, pot:"pan", col:["#f0e6c8","#d8b47a","#b8433a","#8a3a2a"],
+    dish:[["box","#8a3a2a",0.02,0.022,0,0.14,0.025,0.1],["sph","#e0c890",-0.06,0.035,0.03,0.06,0.02,0.05],["sph","#e0c890",-0.05,0.035,-0.03,0.05,0.02,0.05]], steps:[
+    { en:"Cut the onions.", it:"Taglia le cipolle.", k:["cut","onions"] },
+    { en:"Cook the onions in a pan.", it:"Cuoci le cipolle in padella.", k:["cook","onions"] },
+    { en:"Cook the steak for five minutes.", it:"Cuoci la bistecca per cinque minuti.", k:["cook","steak"] },
+    { en:"Put the onions on the steak.", it:"Metti le cipolle sulla bistecca.", k:["onions","steak"] } ] } ];
 function homeCookMenu(){
   if(HOME_LIFE.dish){ DialogueBox.open({ icon:"\u{1F37D}️", name:"Home", sub:"Kitchen", text:"Your meal is on the table! Sit down and eat it first.",
     italian:"Il piatto è già in tavola: siediti e mangialo.", buttons:[{ label:"\u{1F37D}️ Sit down and eat", cls:"primary", act:homeEatSit },{ label:"OK", cls:"ghost", act:()=>{} }] }); return; }
   DialogueBox.open({ icon:"\u{1F373}", name:"Home", sub:"Kitchen", text:"What are you going to cook today?",
     italian:"Cosa cucini oggi? Quattro passi, in inglese"+(_homeYr()<=1?" (con le tessere).":" (scrivili o dilli col 🎤).")+" ⭐ 10 a ricetta, una volta al giorno.",
-    html:'<div style="font-size:.9em;margin-top:4px">\u{1F9CA} Servono: '+HOME_RECIPES.map(r=>r.ic+" "+Object.keys(r.need||{}).map(k=>(r.need[k]>1?r.need[k]+" ":"")+k).join(" + ")).join(" · ")+'</div>',
-    choices:HOME_RECIPES.map(r=>{ const miss=Pantry.missing(r.need);
-      return { label:r.ic+" "+r.en+(miss.length?"  \u{1F6D2}":""), act:()=>setTimeout(()=>miss.length?homeCookMissing(r,miss):homeCookStart(r),200) }; }).concat([{ label:"Not now.", act:()=>{} }]) }); }
+    /* 2 dic: con tante ricette, una riga ciascuna: cosa serve (✓ c'e' / 🛒 da comprare) e il pulsante */
+    html:'<div style="max-height:46vh;overflow:auto;margin-top:6px">'+HOME_RECIPES.map((r,i)=>{ const miss=Pantry.missing(r.need);
+        const need=Object.keys(r.need||{}).map(k=>{ const ok=Pantry.n(k)>=r.need[k]; return '<span style="white-space:nowrap;color:'+(ok?"#166534":"#a05a2c")+'">'+(ok?"✓ ":"\u{1F6D2} ")+(r.need[k]>1?r.need[k]+" ":"")+_escHtml(k)+'</span>'; }).join(" · ");
+        return '<button type="button" class="qm-btn'+(miss.length?' ghost':'')+'" data-hkr="'+i+'" style="display:flex;width:100%;text-align:left;align-items:center;gap:10px;margin:4px 0;padding:8px 12px">'
+          +'<span style="font-size:1.4em">'+r.ic+'</span><span style="flex:1"><b>'+_escHtml(r.en)+'</b><br><span style="font-size:.85em;font-weight:500">'+need+'</span></span></button>'; }).join("")+'</div>',
+    buttons:[{ label:"Not now.", cls:"ghost", act:()=>{} }] });
+  document.querySelectorAll("[data-hkr]").forEach(b=>b.onclick=()=>{ const r=HOME_RECIPES[+b.getAttribute("data-hkr")], miss=Pantry.missing(r.need);
+    try{ DialogueBox.close(); }catch(e){} setTimeout(()=>miss.length?homeCookMissing(r,miss):homeCookStart(r),200); }); }
 /* 2 dic: mancano gli ingredienti: cosa comprare e dove */
 function homeCookMissing(r,miss){
   /* la spesa c'e', ma e' ancora nella busta */
@@ -25024,7 +25183,11 @@ function homeCookStep(){
     const words=st.en.replace(/[.!]$/,"").split(" ");
     DialogueBox.open({ icon:"\u{1F373}", name:"Home", sub:"Kitchen", wide:true, text:"Put the words in the right order.", italian:"Metti le parole in ordine: è il passo della ricetta. Tocca le tessere, trascinale per spostarle.",
       html:card+fb,
-      tiles:{ tokens:words, checkLabel:"✔ Check", noHint:true,
+      /* 2 dic (Giacomo: «fai in modo che possano avere degli indizi con le
+         tessere, come nelle quest»): il 💡 Hint di WordTiles (dopo 3 errori
+         mette a posto una tessera alla volta); niente piu' «due errori e si
+         va avanti da soli» */
+      tiles:{ tokens:words, checkLabel:"✔ Check",
         onCheck:(w,v)=>{ const ok=_ripLow(v)===_ripLow(words.join(" "));
           if(!ok) homeCookCheck(false,v,true);
           return { ok, msg:ok?"✓ "+st.en:"\u{1F7E1} Not quite! Try again. · Quasi: riprova" }; },
@@ -25045,9 +25208,17 @@ function homeCookCheck(ok,v,tiles){   // tiles: dalle tessere (WordTiles ha gia'
   const st=K.r.steps[K.i], fb=document.getElementById("hkFb");
   if(ok){ K.ok+=(K.tries===0?1:0); K.tries=0; if(!tiles) try{ SFX.correct(); }catch(e){}
     if(fb && !tiles){ fb.style.color="#166534"; fb.textContent="✓ "+st.en; }
-    try{ TTS.say(st.en,{ gender:"f" }); }catch(e){}
-    homePotStep(K.i); K.i++; setTimeout(()=>{ if(HOME_LIFE.cook===K) homeCookStep(); },1400); return; }
+    /* 2 dic (Giacomo: «quando legge la ricetta compilata viene interrotta
+       perche' parte subito l'altra frase»): il passo dopo arriva quando la
+       frase e' stata letta tutta (say() finisce a fine lettura), mai prima
+       di 1,4 s e mai dopo 12 s se la voce si inceppa */
+    homePotStep(K.i); K.i++;
+    const t0=performance.now(); let went=false;
+    const next=()=>{ if(went) return; went=true; const w=Math.max(0,1400-(performance.now()-t0)); setTimeout(()=>{ if(HOME_LIFE.cook===K) homeCookStep(); },w+500); };
+    try{ const pr=TTS.say(st.en,{ gender:"f" }); if(pr && pr.then) pr.then(next,next); else next(); }catch(e){ next(); }
+    setTimeout(next,12000); return; }
   K.tries++; if(!tiles) try{ SFX.wrong(); }catch(e){}
+  if(tiles) return;                                        // con le tessere ci pensa il 💡 Hint: non si salta il passo
   if(K.tries<2){ if(fb && !tiles){ fb.style.color="#a05a2c"; fb.textContent="\u{1F7E1} Not quite! Try again. · Quasi: riprova"; } return; }
   if(fb){ fb.style.color="#991b1b"; fb.innerHTML="\u{1F4A1} "+_escHtml(st.en); }
   K.tries=0; homePotStep(K.i); K.i++; setTimeout(()=>{ if(HOME_LIFE.cook===K) homeCookStep(); },2600); }
@@ -25065,19 +25236,21 @@ function homePot(r){
   homePotClear();
   const C=HOME_C, x=C.x+8.01, z=C.z+3.8, y=0.94, n=new BABYLON.TransformNode("hkPot",scene); n.parent=homeRoot; n.position.set(x,y,z);
   const steel=mat("hkSteel","#9aa0a6"), dark=mat("hkDark","#2a2d31");
-  if(r.id==="pasta"){ const p=BABYLON.MeshBuilder.CreateCylinder("hkP",{ diameter:0.3, height:0.2, tessellation:20 },scene); p.material=steel; p.parent=n; p.position.y=0.1; }
-  else if(r.id==="pancakes"){ const p=BABYLON.MeshBuilder.CreateCylinder("hkP",{ diameter:0.3, height:0.04, tessellation:20 },scene); p.material=dark; p.parent=n; p.position.y=0.02;
+  const pot=r.pot||"board";
+  if(pot==="pot"){ const p=BABYLON.MeshBuilder.CreateCylinder("hkP",{ diameter:0.3, height:0.2, tessellation:20 },scene); p.material=steel; p.parent=n; p.position.y=0.1; }
+  else if(pot==="oven"){ const p=BABYLON.MeshBuilder.CreateBox("hkP",{ width:0.36, height:0.04, depth:0.36 },scene); p.material=dark; p.parent=n; p.position.y=0.02; }   // la teglia del forno, sul piano
+  else if(pot==="pan"){ const p=BABYLON.MeshBuilder.CreateCylinder("hkP",{ diameter:0.3, height:0.04, tessellation:20 },scene); p.material=dark; p.parent=n; p.position.y=0.02;
     const h=BABYLON.MeshBuilder.CreateBox("hkH",{ width:0.04, height:0.02, depth:0.25 },scene); h.material=dark; h.parent=n; h.position.set(-0.05,0.03,-0.26); }
   else { const b=BABYLON.MeshBuilder.CreateBox("hkB",{ width:0.32, height:0.02, depth:0.4 },scene); b.material=mat("hkWood","#b98a55"); b.parent=n; b.position.set(-0.05,0.01,-0.9); n.position.z=z; }
   n.getChildMeshes(false).forEach(m=>{ m.isPickable=false; });
   HOME_LIFE.pot=n; }
 function homePotStep(i){
   const n=HOME_LIFE.pot, K=HOME_LIFE.cook; if(!n || !K) return;
-  const r=K.r, col={ pancakes:["#f2e2b0","#f0d690","#e9c46a","#d89b45"], pasta:["#a9d6e5","#e9d9a0","#c8452c","#d0563a"], sandwich:["#e9c98e","#f3e6b0","#f2c230","#d8b47a"] }[r.id][i];
-  const m=BABYLON.MeshBuilder.CreateCylinder("hkF"+i,{ diameter:r.id==="sandwich"?0.2:0.24, height:0.02, tessellation:16 },scene);
+  const r=K.r, pot=r.pot||"board", col=(r.col||["#e9d9a0","#e9c46a","#d89b45","#c8452c"])[i]||"#d8b47a", bd=(pot==="board");
+  const m=BABYLON.MeshBuilder.CreateCylinder("hkF"+i,{ diameter:bd?0.2:0.24, height:0.02, tessellation:16 },scene);
   m.material=mat("hkF_"+r.id+i,col); m.parent=n; m.isPickable=false;
-  m.position.set(r.id==="sandwich"?-0.05:0, (r.id==="pasta"?0.16:0.05)+i*0.012, r.id==="sandwich"?-0.9:0);
-  if(r.id==="sandwich"){ m.scaling.set(1,1,1.3); } }
+  m.position.set(bd?-0.05:0, (pot==="pot"?0.16:0.05)+i*0.012, bd?-0.9:0);
+  if(bd){ m.scaling.set(1,1,1.3); } }
 function homePotClear(){ if(HOME_LIFE.pot){ try{ HOME_LIFE.pot.dispose(false,false); }catch(e){} HOME_LIFE.pot=null; } }
 /* il piatto in tavola, davanti alla sedia a +z */
 function homeDishPut(r){
@@ -25091,6 +25264,11 @@ function homeDishPut(r){
     const s=BABYLON.MeshBuilder.CreateCylinder("hkSy",{ diameter:0.12, height:0.006, tessellation:16 },scene); s.material=mat("hkSyM","#8a4a12"); s.parent=G; s.position.y=0.07; }
   else if(r.id==="pasta"){ const c=BABYLON.MeshBuilder.CreateSphere("hkPa",{ diameter:0.2, segments:10 },scene); c.material=mat("hkPaM","#e9cf86"); c.parent=G; c.scaling.y=0.35; c.position.y=0.03;
     const s=BABYLON.MeshBuilder.CreateSphere("hkSa",{ diameter:0.1, segments:8 },scene); s.material=mat("hkSaM","#c8452c"); s.parent=G; s.scaling.y=0.35; s.position.y=0.06; }
+  else if(r.dish){ r.dish.forEach((d,i)=>{ const o={ diameter:1, height:1, width:1, depth:1, segments:10, tessellation:20 };
+      const m=d[0]==="cyl"?BABYLON.MeshBuilder.CreateCylinder("hkD"+i,{ diameter:1, height:1, tessellation:20 },scene)
+             :d[0]==="sph"?BABYLON.MeshBuilder.CreateSphere("hkD"+i,{ diameter:1, segments:10 },scene)
+             :BABYLON.MeshBuilder.CreateBox("hkD"+i,{ size:1 },scene);
+      m.material=mat("hkD_"+d[1],d[1]); m.parent=G; m.position.set(d[2],d[3],d[4]); m.scaling.set(d[5],d[6],d[7]); }); }
   else { [-0.05,0.05].forEach((x,i)=>{ const q=new BABYLON.TransformNode("hkSw",scene); q.parent=G; q.position.set(x,0,0); q.rotation.y=i?2.6:0.4;
       [["#d8b47a",0.012],["#e8a0a0",0.028],["#f2c230",0.036],["#d8b47a",0.05]].forEach(l=>{ const b=BABYLON.MeshBuilder.CreateCylinder("hkSl",{ diameter:0.12, height:0.014, tessellation:3 },scene); b.material=mat("hkSl"+l[0],l[0]); b.parent=q; b.position.y=l[1]; }); }); }
   /* il bicchiere d'acqua accanto al piatto (alla destra di chi siede) */
@@ -25105,7 +25283,7 @@ function homeDishClear(){ if(HOME_LIFE.dish){ try{ HOME_LIFE.dish.n.dispose(fals
 function homeEatSit(){
   if(!HOME_LIFE.dish) return;
   const C=HOME_C;
-  if(!HSIT.on && !homeSit("eat",C.x+HOME_TCX,C.z+HOME_TCZ+0.8,0,-1,{ eat:true })) return;
+  if(!HSIT.on && !homeSit("eat",C.x+HOME_TCX,C.z+HOME_TCZ+HOME_CHAIR_Z,0,-1,{ eat:true })) return;
   homeEatAsk(); }
 function homeEatAsk(){
   const D=HOME_LIFE.dish; if(!D){ homeStand(); return; }
@@ -25124,9 +25302,9 @@ function homeEatGo(){
      prenderne un altro. Il panino si mangia con le mani (come al diner:
      sale il panino e se ne va un morso alla volta). In mezzo due sorsi. */
   if(D.busy) return; D.busy=true;
-  const food={ g:D.G, v:{ en:D.r.food, ic:(D.r.id==="pasta"?"pasta":"") }, n:3, done:0 };
+  const food={ g:D.G, v:{ en:D.r.food, ic:((D.r.id==="pasta"||D.r.fork==="pasta")?"pasta":"") }, n:3, done:0 };
   try{ foodCut(food,0,player.position.clone()); }catch(e){}
-  if(D.r.id!=="sandwich") try{ _gtFork(D.n,food,"main"); }catch(e){ console.warn("[casa] forchetta",e); }
+  if(!D.r.hands) try{ _gtFork(D.n,food,"main"); }catch(e){ console.warn("[casa] forchetta",e); }   // panino e pizza: con le mani
   const drink={ n:2, done:0 };
   const order=["main","drink","main","drink","main"];
   const steps=order.map(k=>k==="drink"
@@ -60961,7 +61139,12 @@ const NEEDS_FOOD={
   "ice cream sundae":{e:0,f:20,h:-1}, "chocolate brownie":{e:0,f:20,h:-1},
   /* 🏠 1 dic: a casa (frigo e ricette) */
   "apple":{e:5,f:15,h:1}, "banana":{e:10,f:20,h:1}, "yoghurt":{e:5,f:15,h:1}, "milk":{e:10,f:10,d:1,h:1,w:45},
-  "pancakes":{e:0,f:55}, "pasta":{e:0,f:65,h:1}, "sandwich":{e:0,f:50}
+  "pancakes":{e:0,f:55}, "pasta":{e:0,f:65,h:1}, "sandwich":{e:0,f:50},
+  /* 2 dic: le ricette nuove e gli spuntini pronti del Market */
+  "pizza":{e:0,f:60,h:-1}, "chicken and rice":{e:0,f:65,h:1}, "salad":{e:5,f:25,h:1}, "salmon":{e:0,f:60,h:1}, "fruit salad":{e:10,f:30,h:1},
+  "tuna pasta":{e:0,f:65,h:1}, "omelette":{e:0,f:50,h:1}, "steak":{e:0,f:65},
+  "grapes":{e:5,f:15,h:1}, "orange":{e:5,f:15,h:1}, "crisps":{e:5,f:15,h:-1}, "biscuits":{e:5,f:15,h:-1},
+  "fruit juice":{e:15,f:5,d:1,h:1,w:55}, "milkshake":{e:15,f:15,d:1,h:-1,w:40}
 };
 /* v591 (Giacomo: «per dire ho fame, sono stanco usa a rotazione anche frasi
    diverse: I'm starving, I'm dead tired, I'm knackered...»). Ogni situazione
