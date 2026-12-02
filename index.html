@@ -4981,6 +4981,41 @@ function _handBasis(H){
     if(perp.length()>0.004 && V.Dot(perp,n)<0) n.scaleInPlace(-1); }
   return { d, n, c:m1.add(m2).scale(0.5), w:w.clone() };
 }
+/* 1 dic (Giacomo: «lo skate e' sul dorso», «il bicchiere e' sul polso»):
+   _handBasis decide da che parte guarda il palmo dalla curva delle dita;
+   con le dita quasi dritte (il corpo del giocatore in Idle) il verso esce
+   rovesciato e la mano «stringeva» col dorso. Qui lo si decide dalla mano
+   stessa (indice e mignolo). Ritorna +1 se _handBasis ha il verso giusto,
+   -1 se va girato. */
+function _palmSign(H){
+  /* il verso vero dall'anatomia, che non dipende da quanto sono piegate le
+     dita: n = d × (indice − mignolo) e' il palmo per la mano destra, il
+     dorso per la sinistra (per la sinistra lo si gira) */
+  try{ const hb=_handBasis(H); if(!hb) return 1;
+    const sd=/\.L$/.test(H.name)?"L":"R", ds=H.getDescendants(false);
+    const I2=ds.find(d=>new RegExp("(^|_)Index2\\."+sd+"$").test(d.name)), P2=ds.find(d=>new RegExp("(^|_)Pinky2\\."+sd+"$").test(d.name));
+    if(!I2||!P2) return 1;
+    I2.computeWorldMatrix(true); P2.computeWorldMatrix(true);
+    let nt=BABYLON.Vector3.Cross(hb.d,I2.getAbsolutePosition().subtract(P2.getAbsolutePosition()));
+    if(nt.length()<1e-6) return 1; if(sd==="L") nt.scaleInPlace(-1);
+    return BABYLON.Vector3.Dot(nt,hb.n)>=0?1:-1; }catch(e){ return 1; } }
+/* 1 dic: le dita che stringono (bicchiere, skate). Ogni falange gira verso
+   il palmo (n, gia' col verso giusto) di ang radianti, nel mondo, dopo
+   l'animazione: ogni fotogramma l'animazione le rimette dritte, quindi non
+   si accumula. Il pollice si chiude meno. */
+function _curlFingers(H,n,ang){
+  try{ const V=BABYLON.Vector3, sd=/\.L$/.test(H.name)?"L":"R", ds=H.getDescendants(false);
+    ["Index","Middle","Ring","Pinky","Thumb"].forEach(fn=>{
+      /* da k=2: su questi corpi «1» e' il metacarpo (dentro il palmo, da cui _handBasis misura la mano) */
+      for(let k=(fn==="Thumb"?1:2);k<=3;k++){ const b=ds.find(d=>new RegExp("(^|_)"+fn+k+"\\."+sd+"$").test(d.name)), c=ds.find(d=>new RegExp("(^|_)"+fn+(k+1)+"\\."+sd+"$").test(d.name));
+        if(!b||!c||!b.parent) continue;
+        const pb=_eatChain(b), dir=_eatChain(c).subtract(pb); if(dir.length()<1e-4) continue; dir.normalize();
+        let ax=V.Cross(dir,n); if(ax.length()<1e-4) continue; ax.normalize();
+        const a=(fn==="Thumb"?0.45:1)*ang;
+        const q=BABYLON.Quaternion.RotationAxis(ax,a), to=new V(); dir.rotateByQuaternionToRef(q,to);
+        /* verso il palmo: se il giro porta lontano da n, si gira dall'altra parte */
+        const toB=new V(); dir.rotateByQuaternionToRef(BABYLON.Quaternion.RotationAxis(ax,-a),toB);
+        _sitWorldRot(b,pb,dir,V.Dot(to,n)>V.Dot(toB,n)?to:toB); } }); }catch(e){} }
 const _ARM_RE=/^(Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR])$/;
 /* un NPC con le braccia avanti (il vassoio). Ritorna { pins, hand } */
 /* 1 dic (Giacomo: «i camerieri portano i piatti male: la donna ha le mani
@@ -23760,7 +23795,15 @@ function buildHome(){
   const base=BABYLON.MeshBuilder.CreateGround("hbase",{width:H*2,height:H*2},scene);
   base.material=mat("hbasem","#caa06a"); base.position.set(C.x,0,C.z); base.parent=homeRoot;
   // muri perimetrali: PIANI single-sided rivolti verso l'INTERNO (mai occludono)
-  const WH=2.7, WHd=1.05, T=0.3;
+  /* 1 dic (Giacomo: «fai anche il soffitto»): come la scuola. Con i muri a
+     2,7 la camera (~2,6 m) stava a filo del soffitto e lo guardava da sopra:
+     muri a 3,6 e un soffitto vero (piano verso il basso, backFaceCulling:
+     zoomando molto indietro si torna a vedere dall'alto, come prima). I
+     divisori interni restano bassi: la casa si vede da una stanza all'altra. */
+  const WH=3.6, WHd=1.05, T=0.3;
+  { const ce=BABYLON.MeshBuilder.CreatePlane("hCeil",{ width:H*2, height:H*2 },scene);
+    const cm=mat("hCeilM","#f6f1e8","#aaa59c"); cm.backFaceCulling=true; cm.specularColor=new BABYLON.Color3(0,0,0);
+    ce.material=cm; ce.rotation.x=-Math.PI/2; ce.position.set(C.x,WH,C.z); ce.parent=homeRoot; ce.isPickable=false; }
   const wallM=mat("hwm","#efe6d3","#4a463e"); wallM.backFaceCulling=true; let _capM=null;
   function wallIn(w,x,z,ry){ const p=BABYLON.MeshBuilder.CreatePlane("hw",{width:w,height:WH},scene);
     p.material=wallM; p.position.set(C.x+x,WH/2,C.z+z); p.rotation.y=ry; p.parent=homeRoot; p.isPickable=false; }
@@ -23866,7 +23909,11 @@ function buildHome(){
     addSolid(C.x+cx-DP/2, C.x+cx+DP/2, C.z+cz-W/2, C.z+cz+W/2, "home");
   })();
   furn("f_lampF", -1.6, 6.8,  0,         1.5, true,  "lamp","lampada","Living room");
-  furn("f_lampC", -3.5, 3.6,  0,         0.7, false, null,null,null, {lift:2.15,solid:false});
+  { const lc=furn("f_lampC", -3.5, 3.6,  0,         0.7, false, null,null,null, {lift:2.15,solid:false});
+    /* 1 dic: col soffitto a 3,6 la lampada pende da un filo */
+    try{ lc.computeWorldMatrix(true); const bb=lc.getHierarchyBoundingVectors(true), top=bb.max.y;
+      if(top<WH-0.02){ const cd=BABYLON.MeshBuilder.CreateCylinder("hLampCord",{ diameter:0.015, height:WH-top, tessellation:6 },scene);
+        cd.material=mat("hLampCordM","#2a2a2a"); cd.position.set((bb.min.x+bb.max.x)/2,(top+WH)/2,(bb.min.z+bb.max.z)/2); cd.parent=homeRoot; cd.isPickable=false; } }catch(e){} }
   paintingW(6.4, 1.70, 0.72, 0.52, 4);   // quadro living: parete ovest verso l'ingresso
 
   /* ===== KITCHEN (est-davanti) — cucina a muro + tavolo con 4 sedie ===== */
@@ -23881,8 +23928,18 @@ function buildHome(){
     function bx3(nm,w,h,d,x,y,z,m,occl){ const b=BABYLON.MeshBuilder.CreateBox(nm,{width:w,height:h,depth:d},scene);
       b.material=m; b.position.set(C.x+x,y,C.z+z); b.parent=homeRoot; if(occl!==false) b.__occluder=true; return b; }
     // corpo base · piano · paraschizzi
-    bx3("kBase", D, bodyH, L, bx, bodyH/2, cz, woodC);
-    bx3("kTop",  D+0.04, 0.06, L+0.04, bx, topY, cz, stone);
+    /* 1 dic (Giacomo: «aggiungi profondita' al lavello, va bucato»): il
+       piano e il mobile sotto hanno un BUCO dove sta il lavello (prima era
+       un rettangolo scuro appoggiato sopra). Il piano e' fatto di quattro
+       pezzi attorno all'apertura, il mobile li' sotto e' piu' basso, e la
+       vasca ha fondo e pareti d'acciaio, 18 cm sotto il piano. */
+    const sinkZ0=z0+1.3, SO={ x0:bx-0.02-0.17, x1:bx-0.02+0.17, z0:sinkZ0-0.25, z1:sinkZ0+0.25 }, SD=0.18;
+    const X0=bx-(D+0.04)/2, X1=bx+(D+0.04)/2, Z0=z0-0.02, Z1=z1+0.02;
+    const piece=(nm,xa,xb,za,zb,y,h,m)=>bx3(nm,xb-xa,h,zb-za,(xa+xb)/2,y,(za+zb)/2,m);
+    piece("kBase",bx-D/2,bx+D/2,z0,SO.z0,bodyH/2,bodyH,woodC); piece("kBase",bx-D/2,bx+D/2,SO.z1,z1,bodyH/2,bodyH,woodC);
+    const lowH=topY+0.03-SD-0.02; piece("kBaseS",bx-D/2,bx+D/2,SO.z0,SO.z1,lowH/2,lowH,woodC);       // sotto la vasca: piu' basso
+    piece("kTop",X0,X1,Z0,SO.z0,topY,0.06,stone); piece("kTop",X0,X1,SO.z1,Z1,topY,0.06,stone);
+    piece("kTop",X0,SO.x0,SO.z0,SO.z1,topY,0.06,stone); piece("kTop",SO.x1,X1,SO.z0,SO.z1,topY,0.06,stone);
     bx3("kSplash", 0.05, 0.46, L, wallX-0.01, topY+0.25, cz, tile);
     // ante con maniglie (fronte verso -x)
     const nDoors=Math.max(4,Math.round(L/0.8)), doorW=L/nDoors, frontX=bx-D/2+0.015;
@@ -23895,8 +23952,14 @@ function buildHome(){
     bx3("kUpperB", upD, upH, 0.9, upX, upY0+upH/2, 4.85, woodC);
     // LAVELLO incassato (verso z0)
     const sinkZ=z0+1.3;
-    bx3("kSinkRim", 0.42,0.03,0.62, bx-0.02, topY+0.02, sinkZ, steel);
-    bx3("kSinkBasin",0.34,0.10,0.50, bx-0.02, topY-0.02, sinkZ, dark, false);
+    /* il bordo (quattro listelli attorno al buco) e la vasca vera */
+    { const tY=topY+0.03, sx=bx-0.02, rw=0.04;
+      bx3("kSinkRim",0.42,0.012,rw,sx,tY+0.006,SO.z0-rw/2+0.004,steel); bx3("kSinkRim",0.42,0.012,rw,sx,tY+0.006,SO.z1+rw/2-0.004,steel);
+      bx3("kSinkRim",rw,0.012,0.58,SO.x0-rw/2+0.004,tY+0.006,sinkZ,steel); bx3("kSinkRim",rw,0.012,0.58,SO.x1+rw/2-0.004,tY+0.006,sinkZ,steel);
+      bx3("kSinkBasin",0.34,0.01,0.50,sx,tY-SD,sinkZ,steel,false);                                      // il fondo
+      bx3("kSinkWall",0.34,SD,0.008,sx,tY-SD/2,SO.z0+0.004,steel,false); bx3("kSinkWall",0.34,SD,0.008,sx,tY-SD/2,SO.z1-0.004,steel,false);
+      bx3("kSinkWall",0.008,SD,0.50,SO.x0+0.004,tY-SD/2,sinkZ,steel,false); bx3("kSinkWall",0.008,SD,0.50,SO.x1-0.004,tY-SD/2,sinkZ,steel,false);
+      bx3("kSinkDrain",0.05,0.004,0.05,sx,tY-SD+0.007,sinkZ+0.1,dark,false); }                        // lo scarico
     bx3("kFaucetN", 0.04,0.26,0.04, bx+0.04, topY+0.16, sinkZ-0.28, steel);
     bx3("kFaucetS", 0.04,0.04,0.18, bx-0.03, topY+0.28, sinkZ-0.22, steel);
     // PIANO COTTURA (verso z1) + 4 fuochi
@@ -24249,14 +24312,17 @@ function _homeSeatY(x,z){
     (hits||[]).forEach(h=>{ const hy=h.pickedPoint.y; if(hy>0.25 && hy<0.8 && (y===null||hy>y)) y=hy; }); }catch(e){}
   return y==null?0.46:y; }
 /* sedersi in casa (divano, poltrona, sedia del tavolo, sedia della scrivania) */
-function homeSit(kind,x,z,fx,fz){
+function homeSit(kind,x,z,fx,fz,opt){
+  opt=opt||{};
   if(HSIT.on) return false;
   try{ if(RIDE.on && rideSitPark()===false) return false; }catch(e){}
   const f=new BABYLON.Vector3(fx,0,fz).normalize(), seatY=_homeSeatY(x+f.x*0.1,z+f.z*0.1), gy=0.02;
   moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
   player.position.set(x,0,z); player.rotation.y=Math.atan2(f.x,f.z); player.computeWorldMatrix(true);
   playAvatarAnim(IDLE_ANIM);
+  if(opt.eat) try{ eatPrepare(f,seatY,gy); }catch(e){}                 // 1 dic: a tavola, la posa col braccio alla bocca (come al café)
   const off=playerSit(f,seatY,gy);
+  if(opt.eat) try{ eatAfterSit(); }catch(e){}
   if(off){ player.position.x=x-f.x*0.05-off.x; player.position.z=z-f.z*0.05-off.z; }
   Object.assign(HSIT,{ on:true, kind, S:new BABYLON.Vector3(x,0,z), f, gy, seatY });
   try{ if(typeof POV!=="undefined" && POV.on){ camera.alpha=-player.rotation.y-Math.PI/2; camera.beta=Math.PI/2+0.08; } }catch(e){}
@@ -24265,10 +24331,15 @@ function homeStand(silent){
   if(!HSIT.on) return;
   const S=HSIT.S, f=HSIT.f; HSIT.on=false;
   try{ eatStop(); }catch(e){}
+  if(HSIT.kind==="bed"){ homeBedUp(); HSIT.kind=""; return; }
   try{ playerStand(); }catch(e){}
-  let px=S.x+f.x*0.75, pz=S.z+f.z*0.75;
-  for(let d=0.6; d<=1.6; d+=0.1){ const x=S.x+f.x*d, z=S.z+f.z*d; if(!blocked(x,z)){ px=x; pz=z; break; } }
-  player.position.set(px,0,pz);
+  /* 1 dic (Giacomo: «quando finisce si alza in mezzo al tavolo!!»): dal
+     tavolo e dalla scrivania ci si alza DIETRO la sedia (davanti c'e' il
+     tavolo); dal divano e dalla poltrona, davanti. */
+  const sg=(HSIT.kind==="eat"||HSIT.kind==="pc")?-1:1;
+  let px=S.x+f.x*0.9*sg, pz=S.z+f.z*0.9*sg;
+  for(let d=0.6; d<=1.8; d+=0.1){ const x=S.x+f.x*d*sg, z=S.z+f.z*d*sg; if(!blocked(x,z)){ px=x; pz=z; break; } }
+  player.position.set(px,0,pz); player.rotation.y=Math.atan2(f.x*sg,f.z*sg);
   if(HSIT.kind==="tv") homeTvOff();
   if(HSIT.kind==="eat") homeDishClear();
   HSIT.kind="";
@@ -24283,7 +24354,7 @@ function buildHomeLife(){
   { const hx=-5.35, hz=8.25-0.14;                       // fra la tenda della finestra e la porta (misurato a schermo)
     const hk=BABYLON.MeshBuilder.CreateBox("skHook",{ width:0.32, height:0.05, depth:0.12 },scene);
     hk.material=mat("skHookM","#6b7178"); hk.position.set(C.x+hx,1.42,C.z+8.2); hk.parent=homeRoot; hk.isPickable=false;
-    const H={ x:C.x+hx, y:1.0, z:C.z+hz, ry:Math.PI };
+    const H={ x:C.x+hx, y:1.0, z:C.z+hz, ry:Math.PI }; HOME_LIFE.hookH=H;
     add("home_skhook",hx,7.5,1.6,()=>(RIDE.on||!SKH.st)?'':(SKH.st==="hand"?'\u{1FA9D} Press <b>P</b> to <b>hang up</b> your skateboard'
         :(SKH.st==="ground" && SKH.hook)?'\u{1F6F9} Press <b>P</b> to <b>take</b> your skateboard':''),()=>skhHang(H),{ prio:2 }); }
   /* 💧 il lavello della cucina */
@@ -24306,15 +24377,109 @@ function buildHomeLife(){
   addInteract({ id:"home_me", area:A, radius:9, solo:true, prio:-5,
     pos:()=>player.position.add(new V(0,1,0)),
     prompt:()=>!HSIT.on?'':(HSIT.kind==="tv"?(HOME_LIFE.tv?'\u{1F4FA} Press <b>P</b>: the TV':'\u{1F4FA} Press <b>P</b> to <b>switch on the TV</b> or stand up')
-      :HSIT.kind==="pc"?'\u{1F4BB} Press <b>P</b>: the computer':HSIT.kind==="eat"?'\u{1F37D}️ Press <b>P</b>: eat / stand up':'Press <b>P</b> to <b>stand up</b>'),
+      :HSIT.kind==="pc"?'\u{1F4BB} Press <b>P</b>: the computer':HSIT.kind==="eat"?'\u{1F37D}️ Press <b>P</b>: eat / stand up':HSIT.kind==="bed"?'\u{1F6CF}️ Press <b>P</b> to <b>get up</b>':'Press <b>P</b> to <b>stand up</b>'),
     interact:()=>{ if(HSIT.kind==="tv") homeTvAsk(); else if(HSIT.kind==="pc") homePcMenu(); else if(HSIT.kind==="eat") homeEatAsk(); else homeStand(); } });
 }
 /* ---------------------------------------------------------------- 💧 🧊 */
+/* 1 dic (Giacomo: «vorrei vedere l'acqua scorrere e il bicchiere che
+   prende e beve»). Davanti al lavello: si apre il rubinetto (il getto
+   scende nel bicchiere, che si riempie), lo si prende con la destra e si
+   beve in due sorsi (il braccio sale alla bocca, il bicchiere si inclina,
+   l'acqua cala), poi lo si riappoggia. Il braccio ha due pose (bicchiere
+   davanti al petto / alla bocca) calcolate una volta con la cinematica
+   inversa e fuse fotogramma per fotogramma. Muoversi interrompe. */
+const HW={ on:false, obs:null, pins:null, glass:null, level:null, stream:null };
+function _hwArm(){
+  const V=BABYLON.Vector3, ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), rt=new V(Math.cos(ry),0,-Math.sin(ry)), dn=new V(0,-1,0);
+  player.computeWorldMatrix(true);
+  const all=_restPinsFor(avatarRoot,/^(Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR]|Wrist\.[LR]|Hand\.[LR]|Palm\.[LR])$/); if(!all.length) return null;
+  const head=(typeof _povHeadNode==="function")?_povHeadNode():null; const hp=head?_eatChain(head):player.position.add(new V(0,1.5,0));
+  const pose=(target)=>{
+    const saved=all.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, p:k.tn.position.clone() }));
+    _applyPins(all); _sitRefresh(avatarRoot);
+    const cache={};
+    const ik=(o,sd,ctx)=>{ if(cache[sd]) return cache[sd]; const W=target(ctx); const L=ctx.l1+ctx.l2, d=W.subtract(ctx.pU), D=Math.min(d.length(),L-0.003), dir=d.normalizeToNew();
+      const A=(ctx.l1*ctx.l1-ctx.l2*ctx.l2+D*D)/(2*D), h=Math.sqrt(Math.max(0,ctx.l1*ctx.l1-A*A));
+      let pole=o.scale(0.5).add(dn.scale(0.8)); pole=pole.subtract(dir.scale(V.Dot(pole,dir))); if(pole.length()<1e-4) pole=o.clone(); pole.normalize();
+      const e=ctx.pU.add(dir.scale(A)).add(pole.scale(h)); return (cache[sd]={ e, w:ctx.pU.add(dir.scale(D)) }); };
+    const out=_armPose(avatarRoot,all.map(k=>k.tn),f,(o,sd,ctx)=>ik(o,sd,ctx).e.subtract(ctx.pU),(o,sd,ctx)=>{ const r=ik(o,sd,ctx); return r.w.subtract(r.e); },
+      (o,sd,ctx)=>({ d:f.scale(0.5).add(new V(0,0.6,0)).subtract(o.scale(0.5)), n:o.scale(-_palmSign(ctx.H)) }));   // il palmo verso il centro: stringe il bicchiere
+    const R=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(out.get(k.tn)||k.q).clone() }));
+    saved.forEach(k=>{ if(k.q) k.tn.rotationQuaternion.copyFrom(k.q); k.tn.position.copyFrom(k.p); });
+    return R; };
+  /* solo la destra (le ossa .R): la sinistra resta com'e' */
+  const A=pose(ctx=>ctx.pU.add(f.scale(0.30)).add(rt.scale(-0.08)).add(dn.scale(0.32)));          // davanti al petto
+  const B=pose(ctx=>hp.add(f.scale(0.12)).add(rt.scale(0.0)).add(dn.scale(0.13)));                 // alla bocca (il bicchiere sopra la mano)
+  const rest=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() }));
+  return { A, B, rest }; }
+function _hwSet(P0,P1,e){ for(let i=0;i<P0.length;i++){ const a=P0[i], b=P1[i]; a.tn.position.copyFrom(a.p);
+  if(!a.tn.rotationQuaternion) a.tn.rotationQuaternion=new BABYLON.Quaternion(); BABYLON.Quaternion.SlerpToRef(a.q,b.q,e,a.tn.rotationQuaternion); } }
+function homeWaterStop(){
+  if(HW.obs){ scene.onBeforeRenderObservable.remove(HW.obs); HW.obs=null; }
+  try{ if(HW.pins) _applyPins(HW.pins.rest); }catch(e){}
+  [HW.glass,HW.stream].forEach(m=>{ try{ if(m) m.dispose(false,false); }catch(e){} });
+  HW.glass=HW.level=HW.stream=null; HW.pins=null; HW.on=false; }
 function homeWater(){
-  try{ Needs.eat("water",1); }catch(e){}
+  if(HW.on || HSIT.on) return;
+  const C=HOME_C, V=BABYLON.Vector3, sx=C.x+7.99, sz=C.z-0.2, top=0.92;
+  /* davanti al lavello, girati verso il muro (+x) */
+  moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
+  player.position.set(C.x+7.38,0,sz+0.14); player.rotation.y=Math.PI/2; player.computeWorldMatrix(true);
+  playAvatarAnim(IDLE_ANIM);
+  HW.on=true;
+  const P0=player.position.clone();
+  /* il bicchiere, nel lavello sotto il rubinetto (bocca del rubinetto: x sx-0.03, z sz-0.22, y top+0.28) */
+  const g=new BABYLON.TransformNode("hwGlass",scene); g.position.set(sx-0.03,top+0.03-0.175,sz-0.2);   // sul fondo della vasca (18 cm sotto il piano)
+  const gm=new BABYLON.StandardMaterial("hwGlassM",scene); gm.diffuseColor=new BABYLON.Color3(0.85,0.93,0.97); gm.emissiveColor=new BABYLON.Color3(0.35,0.4,0.45); gm.alpha=0.5; gm.backFaceCulling=false;
+  const gc=BABYLON.MeshBuilder.CreateCylinder("hwGl",{ diameterTop:0.075, diameterBottom:0.06, height:0.12, tessellation:20 },scene); gc.material=gm; gc.parent=g; gc.position.y=0.06;
+  const lv=BABYLON.MeshBuilder.CreateCylinder("hwWl",{ diameterTop:0.068, diameterBottom:0.056, height:0.1, tessellation:20 },scene);
+  const wm=new BABYLON.StandardMaterial("hwWaterM",scene); wm.diffuseColor=new BABYLON.Color3(0.45,0.72,0.92); wm.emissiveColor=new BABYLON.Color3(0.12,0.24,0.36); wm.alpha=0.8; lv.material=wm; lv.parent=g;
+  lv.scaling.y=0.02; lv.position.y=0.006;
+  /* il getto: dalla bocca del rubinetto al bicchiere */
+  const smat=new BABYLON.StandardMaterial("hwStreamM",scene); smat.diffuseColor=new BABYLON.Color3(0.7,0.86,0.96); smat.emissiveColor=new BABYLON.Color3(0.3,0.4,0.5); smat.alpha=0.6;
+  const yTop=top+0.27, yBot=top+0.03-0.175+0.12;
+  const st=BABYLON.MeshBuilder.CreateCylinder("hwStream",{ diameter:0.016, height:yTop-yBot, tessellation:8 },scene); st.material=smat;
+  st.position.set(sx-0.03,(yTop+yBot)/2,sz-0.2);
+  [gc,lv,st].forEach(m=>{ m.isPickable=false; });
+  HW.glass=g; HW.level=lv; HW.stream=st;
+  let pins=null; try{ pins=HW.pins=_hwArm(); }catch(e){ console.warn("[acqua] braccio",e); pins=null; }
+  const H=(typeof _eatHandOf==="function")?_eatHandOf(avatarRoot):null;
   try{ SFX.sip(); }catch(e){}
-  DialogueBox.open({ icon:"\u{1F4A7}", name:"Home", sub:"Kitchen", text:"You fill a glass with water and drink it. Ahh, that's better!",
-    italian:"Riempi un bicchiere d'acqua e bevi. Ah, così va meglio! (💧 sete)", buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] }); }
+  const T={ fill:1800, grab:650, up:650, hold:950, down:550, pause:380, put:650 };
+  const sm2=u=>u*u*(3-2*u);
+  let sips=0, phase="fill", tp=performance.now();
+  const home=g.position.clone();
+  const handPos=()=>{ if(!H) return null; const w=_eatChain(H), hb=_handBasis(H);
+    /* (Giacomo: «il bicchiere e' sul polso!»): il centro del bicchiere va
+       nel palmo (hb.c: su questi corpi Middle1 sta alla base del palmo e
+       Middle2 alle nocche), appoggiato al palmo; l'origine e' il fondo */
+    return hb ? hb.c.add(hb.n.scale(0.045*_palmSign(H))).add(hb.d.scale(0.03)) : w.add(new V(0,0.03,0)); };   // hb.c = centro del palmo (fra la base delle dita e le nocche, misurato)
+  const toHand=tilt=>{ try{ const hb=_handBasis(H); if(hb) _curlFingers(H,hb.n.scale(_palmSign(H)),1.15); }catch(e){}   // le dita attorno al bicchiere
+    const hp=handPos(); if(!hp) return; g.position.set(hp.x,hp.y-0.06,hp.z);
+    g.rotation.set(0,player.rotation.y,tilt||0); };
+  const fromRest=(e)=>{ for(let i=0;i<pins.A.length;i++){ const a=pins.rest[i]; a.tn.position.copyFrom(a.p);
+      if(!a.tn.rotationQuaternion) a.tn.rotationQuaternion=new BABYLON.Quaternion();
+      BABYLON.Quaternion.SlerpToRef(a.q,pins.A[i].q,e,a.tn.rotationQuaternion); } };
+  HW.obs=scene.onBeforeRenderObservable.add(()=>{
+    const now=performance.now(), u=k=>Math.min(1,(now-tp)/k);
+    if(area!=="home" || Math.hypot(player.position.x-P0.x,player.position.z-P0.z)>0.3){ homeWaterStop(); return; }
+    if(phase==="fill"){ const e=u(T.fill); lv.scaling.y=Math.max(0.02,e); lv.position.y=0.006+0.05*e;
+      st.scaling.x=st.scaling.z=0.8+0.3*Math.abs(Math.sin(now/60));                 // il getto che trema
+      if(e>=1){ st.setEnabled(false); phase="grab"; tp=now; } return; }
+    if(!pins){ if(phase==="grab"){ try{ Needs.eat("water",1); }catch(e){} phase="end"; tp=now; } if(u(1000)>=1) homeWaterEnd(); return; }
+    if(phase==="grab"){ const e=sm2(u(T.grab)); fromRest(e); if(e>0.75) toHand(0); if(u(T.grab)>=1){ phase="up"; tp=now; } return; }
+    if(phase==="up"){ const e=sm2(u(T.up)); _hwSet(pins.A,pins.B,e); toHand(-1.0*e); if(u(T.up)>=1){ phase="hold"; tp=now; try{ SFX.sip(); }catch(e2){} } return; }
+    if(phase==="hold"){ _hwSet(pins.A,pins.B,1); toHand(-1.0); const e=u(T.hold), k=Math.max(0.04,1-(sips+e)/2);
+      lv.scaling.y=k; lv.position.y=0.006+0.05*k;
+      if(e>=1){ sips++; try{ Needs.eat("water",0.5); }catch(err){} phase="down"; tp=now; } return; }
+    if(phase==="down"){ const e=sm2(u(T.down)); _hwSet(pins.A,pins.B,1-e); toHand(-1.0*(1-e)); if(u(T.down)>=1){ phase=sips<2?"pause":"put"; tp=now; } return; }
+    if(phase==="pause"){ _hwSet(pins.A,pins.B,0); toHand(0); if(u(T.pause)>=1){ phase="up"; tp=now; } return; }
+    if(phase==="put"){ const e=sm2(u(T.put)); fromRest(1-e); if(e<0.35) toHand(0); else { g.position.copyFrom(home); g.rotation.set(0,0,0); }
+      if(u(T.put)>=1) homeWaterEnd(); return; } });
+}
+function homeWaterEnd(){
+  homeWaterStop();
+  toast("\u{1F4A7} Ahh, that's better! · Hai bevuto un bicchiere d'acqua (💧 sete)",3200); }
 const HOME_SNACKS=[ { en:"an apple", k:"apple", ic:"\u{1F34E}", it:"una mela" }, { en:"a yoghurt", k:"yoghurt", ic:"\u{1F95B}", it:"uno yogurt" },
                     { en:"a glass of milk", k:"milk", ic:"\u{1F95B}", it:"un bicchiere di latte" }, { en:"a banana", k:"banana", ic:"\u{1F34C}", it:"una banana" } ];
 function homeFridge(){
@@ -24322,15 +24487,109 @@ function homeFridge(){
     choices:HOME_SNACKS.map(s=>({ label:s.ic+" I'd like "+s.en+", please.", act:()=>{ try{ Needs.eat(s.k,1); }catch(e){} try{ SFX.correct(); }catch(e){}
       setTimeout(()=>toast(s.ic+" Yummy! · Hai mangiato "+s.it,2600),200); } })).concat([{ label:"Nothing, thanks.", act:()=>{} }]) }); }
 /* ---------------------------------------------------------------- 🛏️ */
+/* 1 dic (Giacomo: «quando va a letto si deve sdraiare a letto; non scrivere
+   good morning: fuori non e' mattina»). Ci si sdraia davvero: il corpo
+   (avatarRoot) ruota di 90 gradi, la testa verso la testiera, sopra il
+   materasso; l'energia sale finche' si resta a letto (piena in ~15 s).
+   Ci si alza con P o camminando. Niente «buongiorno». */
+/* misurato: i cuscini del letto matrimoniale sono a ovest (x -7.57, z -4.48 e
+   -5.52); ci si sdraia sul lato del cuscino a z -5.52, la testa sul cuscino,
+   i piedi verso est. foot = l'origine del corpo (ai piedi), 1,54 m dalla testa */
+const HOME_BED={ x:-6.6, z:-5.0, foot:-5.9, head:-7.45, side:-5.52 };
 function homeSleep(){
-  DialogueBox.open({ icon:"\u{1F6CF}️", name:"Home", sub:"Bedroom", text:"Do you want to go to bed and have a rest?",
-    italian:"Vuoi andare a letto e riposarti? L'energia ⚡ torna piena.",
-    buttons:[{ label:"\u{1F634} Yes, I'm tired. Good night!", cls:"primary", act:()=>{
-      _fade(true);
-      setTimeout(()=>{ try{ Needs.e=100; if(Needs.pend) Needs.pend.e=0; Needs.hud(Needs.paused()); Needs.save(true); }catch(e){}
-        player.position.set(HOME_C.x-4.6,0,HOME_C.z-5.0); player.rotation.y=Math.PI/2;
-        setTimeout(()=>{ _fade(false); toast("☀️ Good morning! You feel great! · Ti sei riposato: ⚡ energia piena",4200); },900); },400); } },
+  DialogueBox.open({ icon:"\u{1F6CF}️", name:"Home", sub:"Bedroom", text:"Do you want to lie down and have a rest?",
+    italian:"Ti sdrai e ti riposi? Finché resti a letto l'energia ⚡ si ricarica. (P o cammina per alzarti)",
+    buttons:[{ label:"\u{1F634} Yes, I'm tired.", cls:"primary", act:()=>setTimeout(homeBedDown,150) },
       { label:"Not now.", cls:"ghost", act:()=>{} }] }); }
+function homeBedDown(){
+  if(HSIT.on) return;
+  const C=HOME_C, my=_homeSeatY(C.x+HOME_BED.x,C.z+HOME_BED.z);
+  moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
+  playAvatarAnim(IDLE_ANIM);
+  /* i piedi verso il fondo del letto (est), il corpo disteso verso i cuscini (ovest, -x), la pancia in su */
+  player.position.set(C.x+HOME_BED.foot,my+0.08,C.z+HOME_BED.side); player.rotation.y=Math.PI/2; player.computeWorldMatrix(true);
+  try{ avatarRoot.rotation.x=-Math.PI/2; }catch(e){}
+  /* (Giacomo: «ha una gamba fuori, a destra»): misurato, sdraiato il corpo
+     restava girato su un fianco di ~25 gradi (il bacino del modello non e'
+     dritto rispetto al suo «avanti»), e la gamba destra saliva. Si cerca il
+     giro attorno all'asse del corpo che mette le due anche alla stessa
+     altezza, con la pancia in su. */
+  try{ const a=avatarRoot.getDescendants(false), UL=a.find(d=>/(^|_)UpperLeg\.L$/.test(d.name)), UR=a.find(d=>/(^|_)UpperLeg\.R$/.test(d.name)), HD=_povHeadNode();
+    if(UL && UR){ const Q=BABYLON.Quaternion, qx=Q.RotationAxis(BABYLON.Axis.X,-Math.PI/2); let best=null, bv=1e9;
+      avatarRoot.rotation.set(0,0,0);
+      for(const ord of [0,1]) for(let r=-0.9;r<=0.9001;r+=0.03){ const qy=Q.RotationAxis(BABYLON.Axis.Y,r);
+        avatarRoot.rotationQuaternion=ord?qy.multiply(qx):qx.multiply(qy); avatarRoot.computeWorldMatrix(true);
+        const l=_eatChain(UL), rr=_eatChain(UR), h=HD?_eatChain(HD):null, dy=Math.abs(l.y-rr.y);
+        if(dy<bv){ bv=dy; best=avatarRoot.rotationQuaternion.clone(); } }
+      if(best){ avatarRoot.rotationQuaternion=best; avatarRoot.computeWorldMatrix(true); } } }catch(e){}
+  Object.assign(HSIT,{ on:true, kind:"bed", S:new BABYLON.Vector3(C.x+HOME_BED.foot,0,C.z+HOME_BED.side), f:new BABYLON.Vector3(1,0,0), gy:0, seatY:my });
+  HOME_LIFE.bedY=my+0.08;
+  /* le scarpe (Casual_Feet) hanno uno scheletro loro, che le pin delle gambe
+     non raddrizzano: sotto il piumone non si vedono comunque, si nascondono */
+  try{ HOME_LIFE.bedHid=avatarMeshes.filter(m=>/Feet/i.test(m.name) && m.isEnabled()); HOME_LIFE.bedHid.forEach(m=>m.setEnabled(false)); }catch(e){}                                              // un filo su: il dietro del corpo non entra nel materasso
+  /* (Giacomo: «a letto ha una gamba fuori, a destra»): l'Idle in piedi tiene
+     una gamba un poco avanti, e sdraiati «avanti» vuol dire in su: la
+     destra usciva dal piumone. Sdraiati le gambe stanno dritte (pin a riposo
+     dopo l'animazione, a ogni fotogramma). */
+  /* anche il bacino (Body/Hips): l'Idle lo gira un poco attorno all'asse del corpo, e sdraiati una gamba saliva e l'altra scendeva */
+  try{ const LP=_restPinsFor(avatarRoot,/^(Body|Hips|UpperLeg\.[LR]|LowerLeg\.[LR]|Foot\.[LR]|Toe\.[LR]|ToeBase\.[LR])$/);
+    if(HOME_LIFE.bedObs) scene.onBeforeRenderObservable.remove(HOME_LIFE.bedObs);
+    /* la posa «in piedi» del modello tiene la gamba destra un poco avanti:
+       sdraiati, ogni coscia e ogni stinco si allineano al busto (dal collo
+       alle anche, e oltre), cosi' le gambe stanno distese sul materasso */
+    /* ⚠️ ogni pezzo del corpo ha la sua copia dello scheletro: ginocchio e piede si cercano DENTRO la coscia trovata */
+    /* l'asse di un osso e' il suo Y locale (glTF): coscia e stinco si girano
+       finche' quell'asse segue il busto. (I nodi del piede non sono figli
+       dello stinco: la direzione si legge dall'osso stesso.) */
+    const a=avatarRoot.getDescendants(false), LG=[];
+    a.filter(d=>/(^|_)UpperLeg\.[LR]$/.test(d.name)).forEach(U=>{ const sd=U.name.slice(-1);
+      const K=a.find(d=>new RegExp("(^|_)LowerLeg\\."+sd+"$").test(d.name)); if(K) LG.push({ U, K }); });
+    const NK=a.find(d=>/(^|_)Neck$/.test(d.name)), HP=a.find(d=>/(^|_)Hips$/.test(d.name));
+    HOME_LIFE.bedObs=scene.onBeforeRenderObservable.add(()=>{ if(!HSIT.on || HSIT.kind!=="bed"){ scene.onBeforeRenderObservable.remove(HOME_LIFE.bedObs); HOME_LIFE.bedObs=null; return; }
+      _applyPins(LP);
+      try{ if(NK && HP){ const ax=_eatChain(HP).subtract(_eatChain(NK)); ax.y=Math.min(ax.y,0); ax.normalize();
+        const yAx=tn=>BABYLON.Vector3.TransformNormal(BABYLON.Axis.Y,tn.getWorldMatrix()).normalize();
+        LG.forEach(g=>{ const pu=_eatChain(g.U); _sitWorldRot(g.U,pu,yAx(g.U),ax);
+          const pk=_eatChain(g.K); _sitWorldRot(g.K,pk,yAx(g.K),ax); }); } }catch(e){} }); }catch(e){}
+  /* «sotto le coperte» (Giacomo: «il piumone sembra una sottiletta: deve
+     adagiarsi sulla figura come un vero piumone»). Una griglia che segue il
+     corpo sdraiato: piedi un po' alzati, gambe, bacino e petto piu' alti,
+     ai lati scende sul materasso e oltre il bordo del letto ricade giu';
+     al petto il risvolto. Rifatta ogni volta (il corpo puo' cambiare). */
+  try{ if(HOME_LIFE.duvet){ HOME_LIFE.duvet.dispose(false,false); HOME_LIFE.duvet=null; }
+    const L=1.5, W=2.66, NX=50, NZ=60, top=my;
+    const d=BABYLON.MeshBuilder.CreateGround("hDuvet",{ width:L, height:W, subdivisionsX:NX, subdivisionsY:NZ, updatable:true },scene);
+    const pos=d.getVerticesData(BABYLON.VertexBuffer.PositionKind);
+    const ss=(a,b,x)=>{ const t=Math.max(0,Math.min(1,(x-a)/(b-a))); return t*t*(3-2*t); };
+    const bz=-(HOME_BED.side-HOME_BED.z);                                    // il corpo, nel sistema del piumone (girato di 180 gradi)
+    for(let k=0;k<pos.length;k+=3){ const x=pos[k], z=pos[k+2], u=(x+L/2)/L, az=Math.abs(z), rz=Math.abs(z-bz);
+      const w=0.2+0.12*ss(0.25,0.75,u);                                     // gambe strette, spalle larghe
+      const hb=0.24+0.06*ss(0.4,0.82,u)+0.22*(1-ss(0.22,0.34,u));            // le punte dei piedi in su (la «tenda»), poi gambe, bacino, petto
+      let y=0.03+hb*Math.exp(-Math.pow(rz/w,4));
+      if(az>1.24) y-=Math.min(0.36,(az-1.24)*4.5);                          // oltre il bordo del materasso ricade
+      if(u<0.09){ const t=u/0.09; y=-0.14+(y+0.14)*Math.sqrt(t); }        // in fondo ricade fin oltre il materasso: i piedi restano dentro
+      pos[k+1]=y; }
+    d.updateVerticesData(BABYLON.VertexBuffer.PositionKind,pos);
+    const nr=[]; BABYLON.VertexData.ComputeNormals(pos,d.getIndices(),nr); d.updateVerticesData(BABYLON.VertexBuffer.NormalKind,nr);
+    const dm=new BABYLON.StandardMaterial("hDuvetM",scene); dm.diffuseColor=BABYLON.Color3.FromHexString("#d6e4f2"); dm.emissiveColor=BABYLON.Color3.FromHexString("#3c4650");
+    dm.specularColor=new BABYLON.Color3(0.05,0.05,0.05); dm.backFaceCulling=false; d.material=dm;
+    d.parent=homeRoot; d.isPickable=false;
+    d.rotation.y=Math.PI;                                                  // i piedi a est, il petto verso i cuscini
+    d.position.set(C.x+HOME_BED.foot+0.3-L/2,top,C.z+HOME_BED.z);          // 30 cm oltre i piedi: il fondo chiuso
+    HOME_LIFE.duvet=d; }catch(e){ console.warn("[letto] piumone",e); }
+  clearInterval(HOME_LIFE.bedT); let said=false;
+  HOME_LIFE.bedT=setInterval(()=>{ if(!HSIT.on || HSIT.kind!=="bed"){ clearInterval(HOME_LIFE.bedT); return; }
+    try{ Needs.e=Math.min(100,Needs.e+3.5); if(Needs.pend && Needs.pend.e<0) Needs.pend.e=Math.min(0,Needs.pend.e+3.5); Needs.hud(Needs.paused()); }catch(e){}
+    if(!said && Needs.e>=100){ said=true; try{ Needs.save(true); }catch(e){} toast("⚡ You feel rested! · Ti sei riposato: energia piena (P o cammina per alzarti)",4200); } },500);
+  toast("\u{1F4A4} Zzz… You're resting. · Ti riposi (P o cammina per alzarti)",3600); }
+function homeBedUp(){
+  clearInterval(HOME_LIFE.bedT);
+  try{ if(HOME_LIFE.bedObs){ scene.onBeforeRenderObservable.remove(HOME_LIFE.bedObs); HOME_LIFE.bedObs=null; } }catch(e){}
+  try{ if(HOME_LIFE.duvet) HOME_LIFE.duvet.setEnabled(false); }catch(e){}
+  try{ (HOME_LIFE.bedHid||[]).forEach(m=>m.setEnabled(true)); HOME_LIFE.bedHid=null; }catch(e){}
+  try{ avatarRoot.rotationQuaternion=null; avatarRoot.rotation.set(0,0,0); }catch(e){}
+  const C=HOME_C; player.position.set(C.x-4.6,0,C.z+HOME_BED.z); player.rotation.y=Math.PI/2;
+  try{ Needs.save(true); }catch(e){} }
 /* ---------------------------------------------------------------- 🍳 LE RICETTE */
 const HOME_RECIPES=[
   { id:"pancakes", en:"Pancakes", ic:"\u{1F95E}", food:"pancakes", steps:[
@@ -24431,7 +24690,8 @@ function homePotClear(){ if(HOME_LIFE.pot){ try{ HOME_LIFE.pot.dispose(false,fal
 /* il piatto in tavola, davanti alla sedia a +z */
 function homeDishPut(r){
   homeDishClear();
-  const C=HOME_C, n=new BABYLON.TransformNode("hkDish",scene); n.parent=homeRoot; n.position.set(C.x+HOME_TCX,1.09,C.z+HOME_TCZ+0.28);
+  /* 1 dic (Giacomo: «quando mangia finisce con la testa dentro il tavolo»): il piatto vicino al bordo, davanti a chi siede (prima a 28 cm dal centro: ci si allungava troppo) */
+  const C=HOME_C, n=new BABYLON.TransformNode("hkDish",scene); n.parent=homeRoot; n.position.set(C.x+HOME_TCX,1.09,C.z+HOME_TCZ+0.38);
   const pl=BABYLON.MeshBuilder.CreateCylinder("hkPl",{ diameter:0.3, height:0.02, tessellation:24 },scene); pl.material=mat("hkPlate","#f6f3ec"); pl.parent=n;
   const G=new BABYLON.TransformNode("hkFood",scene); G.parent=n; G.position.y=0.01;
   if(r.id==="pancakes"){ for(let i=0;i<3;i++){ const c=BABYLON.MeshBuilder.CreateCylinder("hkPc",{ diameter:0.2, height:0.018, tessellation:20 },scene); c.material=mat("hkPcM","#d89b45"); c.parent=G; c.position.y=0.012+i*0.019; }
@@ -24440,26 +24700,35 @@ function homeDishPut(r){
     const s=BABYLON.MeshBuilder.CreateSphere("hkSa",{ diameter:0.1, segments:8 },scene); s.material=mat("hkSaM","#c8452c"); s.parent=G; s.scaling.y=0.35; s.position.y=0.06; }
   else { [-0.05,0.05].forEach((x,i)=>{ const q=new BABYLON.TransformNode("hkSw",scene); q.parent=G; q.position.set(x,0,0); q.rotation.y=i?2.6:0.4;
       [["#d8b47a",0.012],["#e8a0a0",0.028],["#f2c230",0.036],["#d8b47a",0.05]].forEach(l=>{ const b=BABYLON.MeshBuilder.CreateCylinder("hkSl",{ diameter:0.12, height:0.014, tessellation:3 },scene); b.material=mat("hkSl"+l[0],l[0]); b.parent=q; b.position.y=l[1]; }); }); }
+  /* il bicchiere d'acqua accanto al piatto (alla destra di chi siede) */
+  const gl=new BABYLON.TransformNode("hkGlass",scene); gl.parent=n; gl.position.set(-0.24,0.01,0.02);
+  const gm=new BABYLON.StandardMaterial("hkGlassM",scene); gm.diffuseColor=new BABYLON.Color3(0.85,0.93,0.97); gm.alpha=0.35; gm.backFaceCulling=false;
+  const gc=BABYLON.MeshBuilder.CreateCylinder("hkGl",{ diameterTop:0.075, diameterBottom:0.06, height:0.12, tessellation:20 },scene); gc.material=gm; gc.parent=gl; gc.position.y=0.06;
+  const lv=BABYLON.MeshBuilder.CreateCylinder("hkWl",{ diameterTop:0.068, diameterBottom:0.056, height:0.09, tessellation:20 },scene);
+  const wm=new BABYLON.StandardMaterial("hkWaterM",scene); wm.diffuseColor=new BABYLON.Color3(0.55,0.78,0.92); wm.alpha=0.6; lv.material=wm; lv.parent=gl; lv.position.y=0.05; lv.__h=0.09; lv.__y0=0.005;
   n.getChildMeshes(false).forEach(m=>{ m.isPickable=false; });
-  HOME_LIFE.dish={ n, G, r, bites:0 }; }
+  HOME_LIFE.dish={ n, G, r, bites:0, glass:gl, level:lv }; }
 function homeDishClear(){ if(HOME_LIFE.dish){ try{ HOME_LIFE.dish.n.dispose(false,false); }catch(e){} HOME_LIFE.dish=null; } }
 function homeEatSit(){
   if(!HOME_LIFE.dish) return;
   const C=HOME_C;
-  if(!HSIT.on && !homeSit("eat",C.x+HOME_TCX,C.z+HOME_TCZ+0.8,0,-1)) return;
+  if(!HSIT.on && !homeSit("eat",C.x+HOME_TCX,C.z+HOME_TCZ+0.8,0,-1,{ eat:true })) return;
   homeEatAsk(); }
 function homeEatAsk(){
   const D=HOME_LIFE.dish; if(!D){ homeStand(); return; }
   DialogueBox.open({ icon:D.r.ic, name:"Home", sub:"Dinner time", text:"Enjoy your "+D.r.en.toLowerCase()+"!", italian:"Buon appetito! (🍔 fame)",
     buttons:[{ label:"\u{1F37D}️ Eat", cls:"primary", act:homeEatGo },{ label:"\u{1F6B6} Stand up", cls:"ghost", act:()=>homeStand() }] }); }
+/* 1 dic (Giacomo: «mancano le animazioni quando mangia»): come al café,
+   col braccio vero (eatRun): il boccone sale alla bocca e il piatto si
+   svuota; in mezzo, due sorsi dal bicchiere d'acqua accanto al piatto */
 function homeEatGo(){
-  const D=HOME_LIFE.dish; if(!D) return;
-  let k=0; const bite=()=>{ if(HOME_LIFE.dish!==D || !HSIT.on) return;
-    k++; try{ Needs.eat(D.r.food,0.25); }catch(e){} try{ SFX.sip(); }catch(e){}
-    D.G.scaling.setAll(Math.max(0.05,1-k/4));
-    if(k<4) setTimeout(bite,1300);
-    else { homeDishClear(); setTimeout(()=>{ toast("\u{1F60B} That was delicious! · Era buonissimo!",3000); homeStand(true); },500); } };
-  bite(); }
+  const D=HOME_LIFE.dish; if(!D || !HSIT.on) return;
+  const st=[], c={ bite:0, sip:0 }, nB=4, nS=2;
+  ["bite","sip","bite","bite","sip","bite"].forEach(w=>st.push({ g:w==="sip"?D.glass:D.G, what:w, apply:()=>{ c[w]++;
+    if(w==="bite"){ try{ Needs.eat(D.r.food,1/nB); }catch(e){} D.G.scaling.setAll(Math.max(0.05,1-c.bite/nB)); if(c.bite>=nB) D.G.setEnabled(false); }
+    else { try{ Needs.eat("water",0.5); }catch(e){} const L=D.level; if(L){ const k=Math.max(0.05,1-c.sip/nS); L.scaling.y=k; L.position.y=L.__y0+L.__h*k/2; } } } }));
+  eatRun(st.filter(s=>s.g),HSIT.f,()=>{ if(HOME_LIFE.dish!==D) return;
+    setTimeout(()=>{ homeDishClear(); toast("\u{1F60B} That was delicious! · Era buonissimo!",3000); homeStand(true); },700); }); }
 /* ---------------------------------------------------------------- 💻 IL COMPUTER */
 function homePc(){
   const C=HOME_C;
@@ -53930,7 +54199,11 @@ function homeUnitsAvailable(){
   });
 }
 function enterHome(){
-  const opts=homeUnitsAvailable();
+  /* 1 dic (Giacomo: «entrando mi chiede che unit della casa voglio fare, ma
+     se le ho gia' svolte non deve chiedermele»): si propongono solo le unit
+     aperte e NON finite; se non ce n'e' nessuna si entra in casa e basta. */
+  const opts=homeUnitsAvailable().filter(q=>{ try{ return !(Progress.get(q.id)||{}).done; }catch(e){ return true; } });
+  if(!opts.length){ enterUnit(QUESTS.u3,true,true); return; }
   if(opts.length<=1){ tryEnterUnit(opts[0]||QUESTS.u3); return; }
   DialogueBox.open({ icon:"\u{1F3E0}", sub:"Casa \u00b7 due unit\u00e0",
     text:"Which one today?",
@@ -54084,7 +54357,16 @@ function exitUnit(u){ const _qp=questPauseSnap(); Quest.stop(); questPauseShow(_
   const p=(u&&u.doorPos)||homeDoorPos||new BABYLON.Vector3(0,0,10);
   player.position.copyFrom(p); player.position.z += (p.z>0?1:-1)*1.5;
   camera.target.copyFrom(player.position); toast("\u{1F3D9}\uFE0F Back in town"); }
-function exitHome(){ const _qp=questPauseSnap(); Quest.stop(); questPauseShow(_qp); enterArea("town");
+/* 1 dic: lo skate appeso al gancio si riprende uscendo (lo si chiede alla porta) */
+function exitHome(){
+  try{ if(SKH.st==="ground" && SKH.hook && !exitHome.__ok){
+    DialogueBox.open({ icon:"\u{1F6F9}", name:"Home", sub:"Your skateboard", text:"Do you want to take your skateboard with you?",
+      italian:"Il tuo skate è appeso al gancio: lo prendi prima di uscire?",
+      buttons:[{ label:"\u{1F6F9} Yes, please!", cls:"primary", act:()=>{ try{ skhPickUp(); }catch(e){} exitHome.__ok=true; try{ exitHome(); }finally{ exitHome.__ok=false; } } },
+               { label:"No, I'll leave it here.", cls:"ghost", act:()=>{ exitHome.__ok=true; try{ exitHome(); }finally{ exitHome.__ok=false; } } }] });
+    return; } }catch(e){}
+  _exitHomeGo(); }
+function _exitHomeGo(){ const _qp=questPauseSnap(); Quest.stop(); questPauseShow(_qp); enterArea("town");
   player.position.copyFrom(homeDoorPos); player.position.z += (homeDoorPos.z>0?1:-1)*1.5;
   camera.target.copyFrom(player.position); toast("\u{1F3D9}\uFE0F Back in town"); }
 function enterCinema(_ok){
@@ -57678,7 +57960,7 @@ function skhHang(H){
   if(SKH.st!=="hand") return;
   Object.assign(SKH,{ st:"ground", area:"home", x:H.x, y:H.y, z:H.z, ry:H.ry, hook:true, tmp:null });
   skhPlace(); skhSave(); try{ rideHud(); }catch(e){}
-  toast("\u{1FA9D} You hang up your skateboard. · Skate appeso al gancio",3200); }
+  toast("\u{1FA9D} You hang up your skateboard. · Skate appeso al gancio all'ingresso (P per riprenderlo)",3600); }
 function _skhHandBone(){
   if(SKH.boneOf===avatarRoot && SKH.bone) return SKH.bone;
   SKH.boneOf=avatarRoot; SKH.bone=null;
@@ -57714,7 +57996,7 @@ function _skhArm(){
     const out=_armPose(avatarRoot,all.map(k=>k.tn),f,
       (o,sd,ctx)=>ik(o,sd,ctx).e.subtract(ctx.pU),
       (o,sd,ctx)=>{ const r=ik(o,sd,ctx); return r.w.subtract(r.e); },
-      o=>({ d:dn.scale(0.85).add(f.scale(0.3)), n:o.scale(-1) }));   // dita giu', il PALMO verso dentro: sul truck
+      (o,sd,ctx)=>({ d:dn.scale(0.85).add(f.scale(0.3)), n:o.scale(-_palmSign(ctx.H)) }));   // dita giu', il PALMO verso dentro: sul truck (_palmSign: il verso vero del palmo)
     const L=all.filter(k=>/\.L$/.test(k.tn.name));
     SKH.arm={ pins:L.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(out.get(k.tn)||k.q).clone() })),
               rest:L.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() })) };
@@ -57752,6 +58034,10 @@ function skhTick(){
       pos:()=>new BABYLON.Vector3(SKH.x,(SKH.y||0)+0.3,SKH.z),
       prompt:()=>(SKH.st==="ground" && !SKH.hook && !RIDE.on)?'\u{1F6F9} Press <b>P</b> to <b>pick up</b> your skateboard':'',
       interact:()=>skhPickUp() }); }
+  /* 1 dic (Giacomo: «entrando in casa con lo skate in mano o sopra, si
+     mette da solo appeso»): appena in casa, la tavola va al gancio */
+  if(area!==SKH.lastArea){ SKH.lastArea=area;
+    if(area==="home" && SKH.st==="hand" && typeof HOME_LIFE!=="undefined" && HOME_LIFE.hookH) setTimeout(()=>{ try{ if(area==="home" && SKH.st==="hand") skhHang(HOME_LIFE.hookH); }catch(e){} },400); }
   const m=SKH.st?_skhMesh():SKH.m; if(!m) return;
   if(!SKH.st || SKH.st==="feet" || (RIDE.on && RIDE.on.id==="skate")){ m.setEnabled(false); _skhArmOff(); return; }
   if(SKH.st==="ground"){ m.setEnabled(area===SKH.area); _skhArmOff(); return; }
@@ -57778,6 +58064,8 @@ function skhTick(){
      tavola e le dita che la stringono. La camminata non lo muove piu'. */
   const A=_skhArm(); if(A){ _applyPins(A.pins); SKH.armOn=true; }
   const b=_skhHandBone(); if(!b){ m.setEnabled(false); return; }
+  try{ const HL=avatarRoot.getDescendants(false).find(d=>/(^|_)(Wrist|Hand)\.L$/.test(d.name) && d.getDescendants(false).some(x=>/(^|_)Middle2\.L$/.test(x.name)));
+    if(HL){ const hb=_handBasis(HL); if(hb) _curlFingers(HL,hb.n.scale(_palmSign(HL)),1.0); } }catch(e){}   // le dita chiuse sul truck
   const h=_eatChain(b), ry=player.rotation.y;
   const out=new BABYLON.Vector3(-Math.cos(ry),0,Math.sin(ry)), fw=new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry));   // la sinistra: «in fuori» = -destra
   /* 1 dic, ter (Giacomo: «dalla foto sembra dentro una gamba»): misurato, lo
@@ -60799,6 +61087,7 @@ function move(nx,nz,spd){
   if(typeof GT!=="undefined" && GT.seat) return false;          // 🌿 v631: anche al Green Table (P per alzarsi): niente «camminare seduti»
   if(typeof BSIT!=="undefined" && BSIT.b) benchStand(true);     // v291: dalla panchina il primo passo ti rimette in piedi
   if(typeof HSIT!=="undefined" && HSIT.on) homeStand(true);    // 🏠 1 dic: divano, poltrona, sedie di casa
+  if(typeof HW!=="undefined" && HW.on) homeWaterStop();         // 🏠 1 dic: bere al lavello si interrompe
   if(typeof CAFE_PICK!=="undefined" && CAFE_PICK.seated) cafeLeaveSeat();
   if(typeof GT!=="undefined" && GT.barSeat) gtBarStand(false,true);        // 🌿 v626: il primo passo ti fa scendere dallo sgabello del bar (1 dic: l'ordine resta sul bancone)
   if(typeof LESSON!=="undefined" && LESSON.seated) lessonStand(false);   // v306: alzarsi chiude la lezione
@@ -61041,7 +61330,8 @@ scene.registerBeforeRender(()=>{
     const _rh=skRampTop(player.position.x,player.position.z);
     if(_rh!==null && _rh>ty){ ty=_rh; _gSotto=null; }
     const _q=(RIDE.on && RIDE.on.ramps)?skQPRideY(player.position.x,player.position.z,rideLift()):null;
-    const _ty=(_q!==null?Math.max(_q,ty+rideLift()):ty+rideLift())+rideHop();
+    let _ty=(_q!==null?Math.max(_q,ty+rideLift()):ty+rideLift())+rideHop();
+    try{ if(HSIT.on && HSIT.kind==="bed") _ty=HOME_LIFE.bedY; }catch(e){}   // 🛏️ 1 dic: sdraiati sul letto
     player.position.y += (_ty-player.position.y)*(_rh!==null?0.7:0.45);   // 🛹 in sella: sopra la tavola
     /* 🛹 sulle rampe mai SOTTO la superficie (Giacomo, 4 nov: «sul bordo
        sembra passare attraverso la rampa»): inseguendo la quota, negli
