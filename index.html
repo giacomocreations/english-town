@@ -5010,7 +5010,7 @@ function _palmSign(H){
    il palmo (n, gia' col verso giusto) di ang radianti, nel mondo, dopo
    l'animazione: ogni fotogramma l'animazione le rimette dritte, quindi non
    si accumula. Il pollice si chiude meno. */
-function _curlFingers(H,n,ang){
+function _curlFingers(H,n,ang,th){   // th: quanto si chiude il pollice rispetto alle dita (0,45 di base; 2 dic: il bicchiere 0,9)
   try{ const V=BABYLON.Vector3, sd=/\.L$/.test(H.name)?"L":"R", ds=H.getDescendants(false);
     ["Index","Middle","Ring","Pinky","Thumb"].forEach(fn=>{
       /* da k=2: su questi corpi «1» e' il metacarpo (dentro il palmo, da cui _handBasis misura la mano) */
@@ -5018,7 +5018,7 @@ function _curlFingers(H,n,ang){
         if(!b||!c||!b.parent) continue;
         const pb=_eatChain(b), dir=_eatChain(c).subtract(pb); if(dir.length()<1e-4) continue; dir.normalize();
         let ax=V.Cross(dir,n); if(ax.length()<1e-4) continue; ax.normalize();
-        const a=(fn==="Thumb"?0.45:1)*ang;
+        const a=(fn==="Thumb"?(th==null?0.45:th):1)*ang;
         const q=BABYLON.Quaternion.RotationAxis(ax,a), to=new V(); dir.rotateByQuaternionToRef(q,to);
         /* verso il palmo: se il giro porta lontano da n, si gira dall'altra parte */
         const toB=new V(); dir.rotateByQuaternionToRef(BABYLON.Quaternion.RotationAxis(ax,-a),toB);
@@ -24416,6 +24416,7 @@ function buildHomeLife(){
     prompt:()=>!HSIT.on?'':(HSIT.kind==="tv"?(HOME_LIFE.tv?'\u{1F4FA} Press <b>P</b>: the TV':'\u{1F4FA} Press <b>P</b> to <b>switch on the TV</b> or stand up')
       :HSIT.kind==="pc"?'\u{1F4BB} Press <b>P</b>: the computer':HSIT.kind==="eat"?'\u{1F37D}️ Press <b>P</b>: eat / stand up':HSIT.kind==="bed"?'\u{1F6CF}️ Press <b>P</b> to <b>get up</b>':'Press <b>P</b> to <b>stand up</b>'),
     interact:()=>{ if(HSIT.kind==="tv") homeTvAsk(); else if(HSIT.kind==="pc") homePcMenu(); else if(HSIT.kind==="eat") homeEatAsk(); else homeStand(); } });
+  try{ _hwGlassMake(); }catch(e){ console.warn("[casa] bicchiere",e); }   // 2 dic: il bicchiere vuoto nel lavello c'e' sempre
 }
 /* ---------------------------------------------------------------- 💧 🧊 */
 /* 1 dic (Giacomo: «vorrei vedere l'acqua scorrere e il bicchiere che
@@ -24426,112 +24427,143 @@ function buildHomeLife(){
    davanti al petto / alla bocca) calcolate una volta con la cinematica
    inversa e fuse fotogramma per fotogramma. Muoversi interrompe. */
 const HW={ on:false, obs:null, pins:null, glass:null, level:null, stream:null };
-function _hwArm(){
-  const V=BABYLON.Vector3, ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), rt=new V(Math.cos(ry),0,-Math.sin(ry)), dn=new V(0,-1,0);
+/* il lavello (sync con buildHome: bancone bx 8,01, vasca da x 7,82, fondo a 0,755; rubinetto a x 7,96, z -0,4, bocca a 1,16) */
+const HW_SINK={ rest:{ x:7.88, y:0.758, z:-0.28 }, tap:{ x:7.96, y:1.19, z:-0.40 }, under:1.005, stand:{ x:7.52, z:-0.06 } };
+/* il bicchiere vuoto nel lavello: c'e' sempre (2 dic) */
+function _hwGlassMake(){
+  if(HW.glass && !HW.glass.isDisposed()) return HW.glass;
+  const C=HOME_C, R=HW_SINK.rest;
+  const g=new BABYLON.TransformNode("hwGlass",scene); g.parent=homeRoot; g.position.set(C.x+R.x,R.y,C.z+R.z);   // 3 mm sopra il fondo della vasca (non a filo: sfarfallava)
+  const gm=new BABYLON.StandardMaterial("hwGlassM",scene); gm.diffuseColor=new BABYLON.Color3(0.85,0.93,0.97); gm.emissiveColor=new BABYLON.Color3(0.35,0.4,0.45); gm.alpha=0.5;
+  gm.backFaceCulling=false; gm.separateCullingPass=true;                       // prima le facce dietro, poi quelle davanti: niente sfarfallio girando
+  const gc=BABYLON.MeshBuilder.CreateCylinder("hwGl",{ diameterTop:0.075, diameterBottom:0.06, height:HW_GLASS.H, tessellation:20 },scene); gc.material=gm; gc.parent=g; gc.position.y=HW_GLASS.H/2;
+  const lv=BABYLON.MeshBuilder.CreateCylinder("hwWl",{ diameterTop:0.068, diameterBottom:0.056, height:0.1, tessellation:20 },scene);
+  const wm=new BABYLON.StandardMaterial("hwWaterM",scene); wm.diffuseColor=new BABYLON.Color3(0.45,0.72,0.92); wm.emissiveColor=new BABYLON.Color3(0.12,0.24,0.36); wm.alpha=0.8; lv.material=wm; lv.parent=g;
+  /* l'acqua si disegna prima del vetro che la contiene (l'ordine dei trasparenti cambiava da un fotogramma all'altro) */
+  lv.alphaIndex=1; gc.alphaIndex=2;
+  const smat=new BABYLON.StandardMaterial("hwStreamM",scene); smat.diffuseColor=new BABYLON.Color3(0.7,0.86,0.96); smat.emissiveColor=new BABYLON.Color3(0.3,0.4,0.5); smat.alpha=0.6;
+  const st=BABYLON.MeshBuilder.CreateCylinder("hwStream",{ diameter:0.014, height:1, tessellation:10 },scene); st.material=smat; st.parent=homeRoot; st.alphaIndex=0;
+  st.position.set(C.x+HW_SINK.tap.x,1,C.z+HW_SINK.tap.z);
+  [gc,lv,st].forEach(m=>{ m.isPickable=false; });
+  HW.glass=g; HW.level=lv; HW.stream=st;
+  _hwLevel(0); st.setEnabled(false);
+  return g; }
+/* quanto e' pieno (0..1): vuoto = niente acqua */
+function _hwLevel(k){ const lv=HW.level; if(!lv) return; lv.setEnabled(k>0.03); lv.scaling.y=Math.max(0.02,k); lv.position.y=0.006+0.05*Math.max(0.02,k); }
+function _hwGlassHome(){ const g=_hwGlassMake(), C=HOME_C, R=HW_SINK.rest; g.position.set(C.x+R.x,R.y,C.z+R.z); g.rotation.set(0,0,0); }
+/* 2 dic (Giacomo: «quando beve al lavello si notano degli sfarfallii; il
+   pollice puo' essere piegato; il bicchiere nel lavello deve gia' esserci,
+   vuoto»). Il bicchiere sta SEMPRE nel lavello, vuoto. Bere e' un gesto
+   vero, senza salti: ci si piega e la mano scende nella vasca a prenderlo
+   (S), lo si porta sotto il rubinetto (F) e l'acqua lo riempie, lo si porta
+   alla bocca (B, la presa del café), due sorsi (fra i due la mano scende al
+   petto, A), poi lo si rimette nel lavello e la mano torna giu'. Prima il
+   bicchiere compariva nella vasca, si riempiva li' e poi SALTAVA nella mano
+   (che non ci arrivava); scendendo saltava di nuovo nel lavello.
+   Pose (ossa del braccio destro e del busto, che si piega in avanti):
+   calcolate una volta con la cinematica inversa e fuse a ogni fotogramma.
+   gs, gf = il punto di presa (32% dell'altezza) nel lavello e sotto il rubinetto. */
+function _hwArm(gs,gf){
+  const V=BABYLON.Vector3, ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), dn=new V(0,-1,0);
   player.computeWorldMatrix(true);
-  const all=_restPinsFor(avatarRoot,/^(Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR]|Wrist\.[LR]|Hand\.[LR]|Palm\.[LR])$/); if(!all.length) return null;
+  const all=_restPinsFor(avatarRoot,/^(Abdomen|Torso|Chest|Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR]|Wrist\.[LR]|Hand\.[LR]|Palm\.[LR])$/); if(!all.length) return null;
   const head=(typeof _povHeadNode==="function")?_povHeadNode():null; const hp=head?_eatChain(head):player.position.add(new V(0,1.5,0));
-  /* 2 dic (Giacomo: «quando beve in piedi il bicchiere e' all'incirca sul
-     polso»; poi: «sembra che lo prenda col palmo: rivedi come e' fatto al
-     café, che e' perfetto»). Ora e' la presa del café (_eatSipTarget,
-     _eatHandDir): la mano sta sul lato ESTERNO del bicchiere, dita in
-     avanti e un poco verso il centro, palmo verso il bicchiere, presa al
-     terzo in basso; alla bocca il bicchiere e' inclinato come la tazza del
-     café (l'orlo sulla bocca, testa + 8,5 cm in avanti) e la mano gli sta
-     di fianco, non davanti alla faccia. */
+  /* alla bocca: la presa del café (_eatSipTarget, _eatHandDir): la mano sul
+     lato ESTERNO del bicchiere, dita in avanti, palmo verso il bicchiere,
+     presa al terzo in basso; il bicchiere inclinato come la tazza */
   const up=new V(0,1,0), GH=HW_GLASS.H, Gr=HW_GLASS.r, hg=GH*HW_GLASS.k, ta=HW_GLASS.tilt;
   const mouth=hp.add(f.scale(0.085)).add(up.scale(0.005));
-  const wristOf=(grip,o)=>{ const hd=_eatHandDir(o,f); return grip.add(o.scale(Gr+0.012)).subtract(hd.d.scale(0.055)); };
+  const wristOf=(grip,o,hdf)=>{ const hd=(hdf||_eatHandDir)(o,f); return grip.add(o.scale(Gr+0.012)).subtract(hd.d.scale(0.055)); };
   const gripMouth=()=>{ const u=up.scale(Math.cos(ta)).subtract(f.scale(Math.sin(ta))), fp=f.scale(Math.cos(ta)).add(up.scale(Math.sin(ta)));
     return mouth.subtract(u.scale(GH-hg)).add(fp.scale(Gr)); };
-  const pose=(target)=>{
+  const keep=all.filter(k=>/\.R$/.test(k.tn.name) || /(^|_)(Abdomen|Torso|Chest)$/.test(k.tn.name));
+  const armT=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>k.tn);
+  const pose=(target,lean,hdf)=>{ let miss=0;
     const saved=all.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, p:k.tn.position.clone() }));
     _applyPins(all); _sitRefresh(avatarRoot);
+    /* il busto in avanti (come al café ci si allunga verso il piatto) */
+    const outS=new Map();
+    if(lean>0.001){ const lu=up.scale(Math.cos(lean)).add(f.scale(Math.sin(lean))), sp=_sitSpineTop(all.map(k=>k.tn));
+      sp.forEach(S=>_sitWorldRot(S,S.getAbsolutePosition().clone(),up,lu)); _sitRefresh(avatarRoot);
+      sp.forEach(S=>outS.set(S,S.rotationQuaternion.clone())); }
     const cache={};
     const ik=(o,sd,ctx)=>{ if(cache[sd]) return cache[sd]; const W=target(ctx,o); const L=ctx.l1+ctx.l2, d=W.subtract(ctx.pU), D=Math.min(d.length(),L-0.003), dir=d.normalizeToNew();
+      miss=Math.max(miss,d.length()-D);
       const A=(ctx.l1*ctx.l1-ctx.l2*ctx.l2+D*D)/(2*D), h=Math.sqrt(Math.max(0,ctx.l1*ctx.l1-A*A));
       let pole=o.scale(0.75).add(dn.scale(0.65)); pole=pole.subtract(dir.scale(V.Dot(pole,dir))); if(pole.length()<1e-4) pole=o.clone(); pole.normalize();
       const e=ctx.pU.add(dir.scale(A)).add(pole.scale(h)); return (cache[sd]={ e, w:ctx.pU.add(dir.scale(D)) }); };
-    const out=_armPose(avatarRoot,all.map(k=>k.tn),f,(o,sd,ctx)=>ik(o,sd,ctx).e.subtract(ctx.pU),(o,sd,ctx)=>{ const r=ik(o,sd,ctx); return r.w.subtract(r.e); },
-      (o,sd,ctx)=>{ const hd=_eatHandDir(o,f); return { d:hd.d, n:hd.n.scale(_palmSign(ctx.H)) }; });   // come al café: dita avanti, il palmo verso il bicchiere
-    const R=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(out.get(k.tn)||k.q).clone() }));
+    const out=_armPose(avatarRoot,armT,f,(o,sd,ctx)=>ik(o,sd,ctx).e.subtract(ctx.pU),(o,sd,ctx)=>{ const r=ik(o,sd,ctx); return r.w.subtract(r.e); },
+      (o,sd,ctx)=>{ const hd=(hdf||_eatHandDir)(o,f); return { d:hd.d, n:hd.n.scale(_palmSign(ctx.H)) }; });   // il palmo verso il bicchiere
+    const R=keep.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(out.get(k.tn)||outS.get(k.tn)||k.q).clone() }));
     saved.forEach(k=>{ if(k.q) k.tn.rotationQuaternion.copyFrom(k.q); k.tn.position.copyFrom(k.p); });
-    return R; };
-  /* solo la destra (le ossa .R): la sinistra resta com'e' */
-  const A=pose((ctx,o)=>wristOf(ctx.pU.add(f.scale(0.28)).subtract(o.scale(0.13)).add(dn.scale(0.30)),o));   // davanti al petto, dritto
-  const B=pose((ctx,o)=>wristOf(gripMouth(),o));                                                          // alla bocca, inclinato
-  const rest=all.filter(k=>/\.R$/.test(k.tn.name)).map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() }));
-  return { A, B, rest }; }
-const HW_GLASS={ H:0.12, r:0.035, k:0.32, tilt:0.6 };   // 2 dic: il bicchiere (alto 12 cm), presa al 32% dell'altezza, inclinato alla bocca come la tazza del café
+    R.miss=miss; return R; };                       // quanto manca alla mano per arrivarci (m)
+  /* ci si piega quanto serve perche' la mano ci arrivi (ogni corpo ha le sue braccia), un po' di piu' a ogni prova */
+  const fit=(target,lean,hdf)=>{ let R=null; for(let a=lean;a<=1.15;a+=0.08){ R=pose(target,a,hdf); if(R.miss<0.006) break; } return R; };
+  const S=fit((ctx,o)=>wristOf(gs,o,_eatReachHand),HW_GLASS.leanS,_eatReachHand);      // giu' nel lavello: dita avanti e in giu'
+  const F=fit((ctx,o)=>wristOf(gf,o),HW_GLASS.leanF);                                   // sotto il rubinetto, dritto
+  const A=pose((ctx,o)=>wristOf(ctx.pU.add(f.scale(0.28)).subtract(o.scale(0.13)).add(dn.scale(0.30)),o),0);   // davanti al petto, dritto
+  const B=pose((ctx,o)=>wristOf(gripMouth(),o),0);                                          // alla bocca, inclinato
+  const rest=keep.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() }));
+  return { S, F, A, B, rest, miss:{ S:S.miss, F:F.miss, A:A.miss, B:B.miss } }; }
+const HW_GLASS={ H:0.12, r:0.035, k:0.32, tilt:0.6, leanS:0.6, leanF:0.3 };   // il bicchiere (alto 12 cm), presa al 32% dell'altezza, inclinato alla bocca come la tazza del café; quanto ci si piega
 function _hwSet(P0,P1,e){ for(let i=0;i<P0.length;i++){ const a=P0[i], b=P1[i]; a.tn.position.copyFrom(a.p);
   if(!a.tn.rotationQuaternion) a.tn.rotationQuaternion=new BABYLON.Quaternion(); BABYLON.Quaternion.SlerpToRef(a.q,b.q,e,a.tn.rotationQuaternion); } }
 function homeWaterStop(){
   if(HW.obs){ scene.onBeforeRenderObservable.remove(HW.obs); HW.obs=null; }
   try{ if(HW.pins) _applyPins(HW.pins.rest); }catch(e){}
-  [HW.glass,HW.stream].forEach(m=>{ try{ if(m) m.dispose(false,false); }catch(e){} });
-  HW.glass=HW.level=HW.stream=null; HW.pins=null; HW.on=false; }
+  /* il bicchiere torna nel lavello, vuoto */
+  try{ _hwGlassHome(); _hwLevel(0); if(HW.stream) HW.stream.setEnabled(false); }catch(e){}
+  HW.pins=null; HW.on=false; }
 function homeWater(){
   if(HW.on || HSIT.on) return;
-  const C=HOME_C, V=BABYLON.Vector3, sx=C.x+7.99, sz=C.z-0.2, top=0.92;
+  const C=HOME_C, V=BABYLON.Vector3;
+  _hwGlassHome(); _hwLevel(0);
+  const g=HW.glass, lv=HW.level, st=HW.stream;
   /* davanti al lavello, girati verso il muro (+x) */
   moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
-  player.position.set(C.x+7.38,0,sz+0.14); player.rotation.y=Math.PI/2; player.computeWorldMatrix(true);
+  player.position.set(C.x+HW_SINK.stand.x,0,C.z+HW_SINK.stand.z); player.rotation.y=Math.PI/2; player.computeWorldMatrix(true);
   playAvatarAnim(IDLE_ANIM);
   HW.on=true;
-  const P0=player.position.clone();
-  /* il bicchiere, nel lavello sotto il rubinetto (bocca del rubinetto: x sx-0.03, z sz-0.22, y top+0.28) */
-  const g=new BABYLON.TransformNode("hwGlass",scene); g.position.set(sx-0.03,top+0.03-0.175,sz-0.2);   // sul fondo della vasca (18 cm sotto il piano)
-  const gm=new BABYLON.StandardMaterial("hwGlassM",scene); gm.diffuseColor=new BABYLON.Color3(0.85,0.93,0.97); gm.emissiveColor=new BABYLON.Color3(0.35,0.4,0.45); gm.alpha=0.5; gm.backFaceCulling=false;
-  const gc=BABYLON.MeshBuilder.CreateCylinder("hwGl",{ diameterTop:0.075, diameterBottom:0.06, height:0.12, tessellation:20 },scene); gc.material=gm; gc.parent=g; gc.position.y=0.06;
-  const lv=BABYLON.MeshBuilder.CreateCylinder("hwWl",{ diameterTop:0.068, diameterBottom:0.056, height:0.1, tessellation:20 },scene);
-  const wm=new BABYLON.StandardMaterial("hwWaterM",scene); wm.diffuseColor=new BABYLON.Color3(0.45,0.72,0.92); wm.emissiveColor=new BABYLON.Color3(0.12,0.24,0.36); wm.alpha=0.8; lv.material=wm; lv.parent=g;
-  lv.scaling.y=0.02; lv.position.y=0.006;
-  /* il getto: dalla bocca del rubinetto al bicchiere */
-  const smat=new BABYLON.StandardMaterial("hwStreamM",scene); smat.diffuseColor=new BABYLON.Color3(0.7,0.86,0.96); smat.emissiveColor=new BABYLON.Color3(0.3,0.4,0.5); smat.alpha=0.6;
-  const yTop=top+0.27, yBot=top+0.03-0.175+0.12;
-  const st=BABYLON.MeshBuilder.CreateCylinder("hwStream",{ diameter:0.016, height:yTop-yBot, tessellation:8 },scene); st.material=smat;
-  st.position.set(sx-0.03,(yTop+yBot)/2,sz-0.2);
-  [gc,lv,st].forEach(m=>{ m.isPickable=false; });
-  HW.glass=g; HW.level=lv; HW.stream=st;
-  let pins=null; try{ pins=HW.pins=_hwArm(); }catch(e){ console.warn("[acqua] braccio",e); pins=null; }
+  const P0=player.position.clone(), hg=HW_GLASS.H*HW_GLASS.k;
+  const home=g.position.clone(), gs=home.add(new V(0,hg,0));
+  const tapP=new V(C.x+HW_SINK.tap.x,0,C.z+HW_SINK.tap.z), gf=new V(tapP.x,HW_SINK.under+hg,tapP.z);    // sotto il rubinetto: l'orlo 4 cm sotto la bocca
+  let pins=null; try{ pins=HW.pins=_hwArm(gs,gf); }catch(e){ console.warn("[acqua] braccio",e); pins=null; }
   const H=(typeof _eatHandOf==="function")?_eatHandOf(avatarRoot):null;
-  try{ SFX.sip(); }catch(e){}
-  const T={ fill:1800, grab:650, up:650, hold:950, down:550, pause:380, put:650 };
+  const T={ reach:750, lift:700, fill:1800, up:700, hold:950, down:550, pause:380, put:850, release:650 };
   const sm2=u=>u*u*(3-2*u);
-  let sips=0, phase="fill", tp=performance.now();
-  const home=g.position.clone();
+  let sips=0, phase="reach", tp=performance.now();
   const handPos=()=>{ if(!H) return null; const w=_eatChain(H), hb=_handBasis(H);
-    /* (Giacomo: «il bicchiere e' sul polso!»): il centro del bicchiere va
-       nel palmo (hb.c: su questi corpi Middle1 sta alla base del palmo e
-       Middle2 alle nocche), appoggiato al palmo; l'origine e' il fondo */
-    return hb ? hb.c.add(hb.n.scale((HW_GLASS.r+0.010)*_palmSign(H))) : w.add(new V(0,0.03,0)); };   // 2 dic: come al café (_eatGripAt): il punto di presa a raggio + 1 cm dal centro del palmo   // hb.c = centro del palmo (fra la base delle dita e le nocche, misurato)
-  const toHand=tilt=>{ try{ const hb=_handBasis(H); if(hb) _curlFingers(H,hb.n.scale(_palmSign(H)),1.15); }catch(e){}   // le dita attorno al bicchiere
+    /* come al café (_eatGripAt): il punto di presa a raggio + 1 cm dal centro del palmo */
+    return hb ? hb.c.add(hb.n.scale((HW_GLASS.r+0.010)*_palmSign(H))) : w.add(new V(0,0.03,0)); };
+  const curl=k=>{ try{ const hb=_handBasis(H); if(hb) _curlFingers(H,hb.n.scale(_palmSign(H)),1.15*k,0.9); }catch(e){} };   // le dita, e il pollice, attorno al bicchiere
+  const toHand=tilt=>{ curl(1);
     const hp=handPos(); if(!hp) return;
-    /* 2 dic: si inclina verso la bocca (il bordo verso la faccia, il fondo in
-       su), attorno al centro del bicchiere che resta nella mano: prima girava
-       di lato e attorno al fondo */
+    /* inclinato verso la bocca (il bordo verso la faccia), attorno al punto di presa */
     g.rotation.set((tilt||0),player.rotation.y,0); g.computeWorldMatrix(true);
     const up=BABYLON.Vector3.TransformNormal(new V(0,1,0),g.getWorldMatrix()).normalize();
-    const hg=HW_GLASS.H*HW_GLASS.k; g.position.set(hp.x-up.x*hg,hp.y-up.y*hg,hp.z-up.z*hg); };   // la presa al 32% dell'altezza
-  const fromRest=(e)=>{ for(let i=0;i<pins.A.length;i++){ const a=pins.rest[i]; a.tn.position.copyFrom(a.p);
-      if(!a.tn.rotationQuaternion) a.tn.rotationQuaternion=new BABYLON.Quaternion();
-      BABYLON.Quaternion.SlerpToRef(a.q,pins.A[i].q,e,a.tn.rotationQuaternion); } };
+    g.position.set(hp.x-up.x*hg,hp.y-up.y*hg,hp.z-up.z*hg); };   // la presa al 32% dell'altezza
+  /* il getto: dalla bocca del rubinetto alla superficie dell'acqua nel bicchiere */
+  const stream=(k,now)=>{ const yTop=HW_SINK.tap.y, yB=g.getAbsolutePosition().y+0.006+0.1*Math.max(0.02,k); const h=Math.max(0.01,yTop-yB);
+    st.scaling.y=h; st.position.y=(yTop+yB)/2; st.scaling.x=st.scaling.z=0.95+0.05*Math.sin(now/120); };   // appena mosso, non a scatti
   HW.obs=scene.onBeforeRenderObservable.add(()=>{
     const now=performance.now(), u=k=>Math.min(1,(now-tp)/k);
     if(area!=="home" || Math.hypot(player.position.x-P0.x,player.position.z-P0.z)>0.3){ homeWaterStop(); return; }
-    if(phase==="fill"){ const e=u(T.fill); lv.scaling.y=Math.max(0.02,e); lv.position.y=0.006+0.05*e;
-      st.scaling.x=st.scaling.z=0.8+0.3*Math.abs(Math.sin(now/60));                 // il getto che trema
-      if(e>=1){ st.setEnabled(false); phase="grab"; tp=now; } return; }
-    if(!pins){ if(phase==="grab"){ try{ Needs.eat("water",1); }catch(e){} phase="end"; tp=now; } if(u(1000)>=1) homeWaterEnd(); return; }
-    if(phase==="grab"){ const e=sm2(u(T.grab)); fromRest(e); if(e>0.75) toHand(0); if(u(T.grab)>=1){ phase="up"; tp=now; } return; }
-    if(phase==="up"){ const e=sm2(u(T.up)); _hwSet(pins.A,pins.B,e); toHand(-HW_GLASS.tilt*e); if(u(T.up)>=1){ phase="hold"; tp=now; try{ SFX.sip(); }catch(e2){} } return; }
-    if(phase==="hold"){ _hwSet(pins.A,pins.B,1); toHand(-HW_GLASS.tilt); const e=u(T.hold), k=Math.max(0.04,1-(sips+e)/2);
-      lv.scaling.y=k; lv.position.y=0.006+0.05*k;
-      if(e>=1){ sips++; try{ Needs.eat("water",0.5); }catch(err){} phase="down"; tp=now; } return; }
-    if(phase==="down"){ const e=sm2(u(T.down)); _hwSet(pins.A,pins.B,1-e); toHand(-HW_GLASS.tilt*(1-e)); if(u(T.down)>=1){ phase=sips<2?"pause":"put"; tp=now; } return; }
-    if(phase==="pause"){ _hwSet(pins.A,pins.B,0); toHand(0); if(u(T.pause)>=1){ phase="up"; tp=now; } return; }
-    if(phase==="put"){ const e=sm2(u(T.put)); fromRest(1-e); if(e<0.35) toHand(0); else { g.position.copyFrom(home); g.rotation.set(0,0,0); }
-      if(u(T.put)>=1) homeWaterEnd(); return; } });
+    if(!pins){ if(phase==="reach"){ _hwLevel(1); try{ Needs.eat("water",1); }catch(e){} phase="end"; tp=now; } if(u(1000)>=1) homeWaterEnd(); return; }
+    if(phase==="reach"){ const e=sm2(u(T.reach)); _hwSet(pins.rest,pins.S,e); if(e>0.55) curl((e-0.55)/0.45);
+      if(u(T.reach)>=1){ phase="lift"; tp=now; } return; }
+    if(phase==="lift"){ const e=sm2(u(T.lift)); _hwSet(pins.S,pins.F,e); toHand(0);
+      if(u(T.lift)>=1){ phase="fill"; tp=now; st.setEnabled(true); try{ SFX.sip(); }catch(e2){} } return; }
+    if(phase==="fill"){ _hwSet(pins.S,pins.F,1); toHand(0); const e=u(T.fill); _hwLevel(e); stream(e,now);
+      if(e>=1){ st.setEnabled(false); phase="up"; tp=now; } return; }
+    if(phase==="up"){ const e=sm2(u(T.up)); _hwSet(sips?pins.A:pins.F,pins.B,e); toHand(-HW_GLASS.tilt*e); if(u(T.up)>=1){ phase="hold"; tp=now; try{ SFX.sip(); }catch(e2){} } return; }
+    if(phase==="hold"){ _hwSet(pins.A,pins.B,1); toHand(-HW_GLASS.tilt); const e=u(T.hold); _hwLevel(Math.max(0.04,1-(sips+e)/2));
+      if(e>=1){ sips++; try{ Needs.eat("water",0.5); }catch(err){} phase=sips<2?"down":"put"; tp=now; } return; }
+    if(phase==="down"){ const e=sm2(u(T.down)); _hwSet(pins.B,pins.A,e); toHand(-HW_GLASS.tilt*(1-e)); if(u(T.down)>=1){ phase="pause"; tp=now; } return; }
+    if(phase==="pause"){ _hwSet(pins.A,pins.A,1); toHand(0); if(u(T.pause)>=1){ phase="up"; tp=now; } return; }
+    if(phase==="put"){ const e=sm2(u(T.put)); _hwSet(pins.B,pins.S,e); toHand(-HW_GLASS.tilt*(1-e)); if(e>0.5) _hwLevel(0);
+      if(u(T.put)>=1){ _hwGlassHome(); phase="release"; tp=now; } return; }
+    if(phase==="release"){ const e=sm2(u(T.release)); _hwSet(pins.S,pins.rest,e); if(e<0.45) curl(1-e/0.45);
+      if(u(T.release)>=1) homeWaterEnd(); return; } });
 }
 function homeWaterEnd(){
   homeWaterStop();
@@ -24622,6 +24654,7 @@ function homeBedDown(){
   HOME_LIFE.bedT=setInterval(()=>{ if(!HSIT.on || HSIT.kind!=="bed"){ clearInterval(HOME_LIFE.bedT); return; }
     try{ Needs.e=Math.min(100,Needs.e+3.5); if(Needs.pend && Needs.pend.e<0) Needs.pend.e=Math.min(0,Needs.pend.e+3.5); Needs.hud(Needs.paused()); }catch(e){}
     if(!said && Needs.e>=100){ said=true; try{ Needs.save(true); }catch(e){} toast("⚡ You feel rested! · Ti sei riposato: energia piena (P o cammina per alzarti)",4200); } },500);
+  try{ if(POV.on) _povBedLook(); }catch(e){}           // 2 dic: gia' in prima persona, si guarda in su dal cuscino
   toast("\u{1F4A4} Zzz… You're resting. · Ti riposi (P o cammina per alzarti)",3600); }
 /* il piumone sul corpo sdraiato (vedi homeBedDown) */
 function homeDuvetBuild(){
@@ -24660,6 +24693,8 @@ function homeBedUp(){
   try{ (HOME_LIFE.bedHid||[]).forEach(m=>m.setEnabled(true)); HOME_LIFE.bedHid=null; }catch(e){}
   try{ avatarRoot.rotationQuaternion=null; avatarRoot.rotation.set(0,0,0); }catch(e){}
   const C=HOME_C; player.position.set(C.x-4.6,0,C.z+HOME_BED.z); player.rotation.y=Math.PI/2;
+  try{ if(POV.on){ camera.lowerBetaLimit=0.40; camera.upperBetaLimit=2.45; camera.beta=Math.PI/2-0.10;   // 2 dic: in piedi, lo sguardo di prima
+    camera.alpha=-player.rotation.y-Math.PI/2; camera.inertialAlphaOffset=0; camera.inertialBetaOffset=0; } }catch(e){}
   try{ Needs.save(true); }catch(e){} }
 /* ---------------------------------------------------------------- 🍳 LE RICETTE */
 const HOME_RECIPES=[
@@ -29248,6 +29283,15 @@ function buildEmma(){
     x:HOME_C.x-4.0, z:HOME_C.z+1.0, face:Math.PI/2, model:"avatarW", height:1.68,
     interact:talkToEmma });
   initHomeAssist();
+  /* 2 dic (Giacomo: «la vicina si deve vedere solo durante le quest: quando
+     entri in casa a quest finita, per bere, cucinare, dormire, la vicina non
+     c'e'»). Emma nasce alla prima quest della casa e poi restava li' per
+     sempre: ora c'e' (corpo, nome e «premi P») solo mentre una quest della
+     casa e' in corso. */
+  EMMA.__qVis=null;
+  scene.onBeforeRenderObservable.add(()=>{ if(!EMMA || area!=="home") return;
+    let v=false; try{ v=!!(Quest.unit && Quest.unit.area==="home"); }catch(e){}
+    if(v!==EMMA.__qVis){ EMMA.__qVis=v; setNPCPopVisible(EMMA,v); } });
 }
 /* Emma e' sempre presente e sempre parlabile (E/tap): saluta la prima volta,
    poi da' un promemoria in INGLESE dello step corrente. Durante "func" (la
@@ -56927,7 +56971,28 @@ function _povHead(mode){
    fino a un certo punto. */
 const POV_SEAT_TURN=1.5;       // quanto si gira la testa da seduti (rad, per lato)
 function _povSeated(){ return (typeof DINER!=="undefined" && DINER.seat) || (typeof BSIT!=="undefined" && BSIT.b) || (typeof SIT!=="undefined" && SIT.on)
-  || (typeof CAFE_PICK!=="undefined" && CAFE_PICK.seated) || (typeof SUBSIT!=="undefined" && SUBSIT.on); }   // v295: seduti sullo sgabello del caffe' 
+  || (typeof CAFE_PICK!=="undefined" && CAFE_PICK.seated) || (typeof SUBSIT!=="undefined" && SUBSIT.on)   // v295: seduti sullo sgabello del caffe'
+  || (typeof HSIT!=="undefined" && HSIT.on); }   // 🏠 2 dic: in casa seduti o a letto il corpo non si gira con lo sguardo
+/* 🛏️ 2 dic (Giacomo: «a letto, se premo O e sposto la telecamera, tornando
+   alla vista esterna l'avatar e' fuori dal letto in condizioni assurde; in
+   prima persona deve restare la vista dagli occhi, invece sembra ancora in
+   piedi»). Due cose: in prima persona il corpo girava con lo sguardo (a
+   letto non contava come «seduti»: il corpo sdraiato ruotava fuori dal
+   letto e ci restava), e gli occhi stavano a 1,6 m sopra i piedi, come in
+   piedi. Ora a letto gli occhi sono quelli veri (dalla testa sdraiata) e si
+   guarda in su, verso il soffitto e i piedi; la testa si gira un poco. */
+function _povBed(){ return typeof HSIT!=="undefined" && HSIT.on && HSIT.kind==="bed"; }
+function _povBedEyes(){
+  const h=_povHeadNode(); if(!h) return null; const V=BABYLON.Vector3;
+  const hp=_eatChain(h), HP=avatarRoot.getDescendants(false).find(d=>/(^|_)Hips$/.test(d.name));
+  let ax=HP?hp.subtract(_eatChain(HP)):new V(-1,0,0); ax.y=0; if(ax.length()<1e-3) ax=new V(-1,0,0); ax.normalize();   // verso la testiera
+  return hp.add(ax.scale(0.07)).add(new V(0,0.09,0)); }
+/* lo sguardo da sdraiati: in su e un po' verso i piedi */
+function _povBedLook(){
+  const ry=player.rotation.y;                       // i piedi: «avanti» del giocatore sdraiato
+  camera.alpha=-ry-Math.PI/2; camera.beta=2.3;
+  camera.lowerBetaLimit=1.35; camera.upperBetaLimit=2.75;
+  camera.inertialAlphaOffset=0; camera.inertialBetaOffset=0; }
 function _povBody(){
   if(_povSeated()){
     const a0=-player.rotation.y-Math.PI/2;
@@ -56951,6 +57016,7 @@ function povSet(on,silent){
     camera.beta=Math.PI/2-0.10;                      // sguardo appena verso il basso: ripiani e pavimento
     camera.fov=0.95; camera.minZ=0.05;
     camera.inertialAlphaOffset=0; camera.inertialBetaOffset=0; camera.inertialRadiusOffset=0;
+    if(_povBed()) _povBedLook();                     // 🛏️ a letto si guarda in su
     _povPlace();
     camera.layerMask=POV_CAM_MASK; _povHead(true);
     if(pipe && pipe.depthOfFieldEnabled) pipe.depthOfFieldEnabled=false;
@@ -57006,6 +57072,7 @@ function _camKeys(){
    camera e si vedevano solo le scarpe; la testa e' fuori camera, non taglia */
 function _povPlace(){
   const ry=player.rotation.y;
+  if(_povBed()){ const e=_povBedEyes(); if(e){ camera.target.copyFrom(e); return; } }   // 🛏️ gli occhi della testa sdraiata
   /* seduti (diner) gli occhi scendono di quanto e' sceso il corpo */
   const sit=(typeof SIT!=="undefined" && SIT.on)?SIT.drop:0;
   camera.target.set(player.position.x+Math.sin(ry)*0.04, player.position.y+POV.eye-sit, player.position.z+Math.cos(ry)*0.04);
