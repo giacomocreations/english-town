@@ -14003,8 +14003,11 @@ function dinerAsk(key,poi,qOverride,itOverride){
      everything?») si dice SOLO la prima volta che si fa quella domanda in
      questo ordine; tornando dal menu, o dal tasto «Back to the waiter», la
      domanda torna asciutta: «So, what would you like to drink?». */
+  /* 3 dic: turno gia' preso prima (ordAltroTurno): si salta */
+  if(o.pre && o.pre[key]){ delete o.pre[key]; const v=o.slip[key]; setTimeout(()=>{ if(DINER.seat||DINER.debt) poi(v); },0); return; }
   o.asked=o.asked||{}; const first=!o.asked[key]; o.asked[key]=1;
-  const q=first?(qOverride||t.q):(t.qAgain||qOverride||t.q), itq=first?(itOverride||t.it):(t.itAgain||itOverride||t.it);
+  let q=first?(qOverride||t.q):(t.qAgain||qOverride||t.q), itq=first?(itOverride||t.it):(t.itAgain||itOverride||t.it);
+  if(o.preMsg){ q=o.preMsg+" "+(t.qAgain||t.q); itq="Segnato! "+(t.itAgain||t.it); o.preMsg=null; }
   if(DINER.seat) DINER.st="ask:"+key;
   const sub=DINER.name+" — "+t.field;
   const again=()=>dinerAsk(key,poi,qOverride,itOverride);
@@ -14065,6 +14068,17 @@ function _dinerSubmit(key,poi){
       setTimeout(()=>{ if(DINER.seat) dinerExtra(ex); },cortese?260:2600);
       return; } }
   const scelta=(t.nulla?_cafeTrova(ta.value,[t.nulla]):null)||_cafeTrova(ta.value,t.voci());
+  /* 3 dic: il piatto alla domanda «da bere?» (ordAltroTurno) */
+  const DN_ORD=["drink","main","side"];
+  if(!scelta && DN_ORD.indexOf(key)>=0){
+    const da=DN_ORD.slice(DN_ORD.indexOf(key)+1).filter(k2=>!(o.pre&&o.pre[k2])).map(k2=>({ key:k2, voci:DINER_TURNS[k2].voci() }));
+    const alt=ordAltroTurno(ta.value,da);
+    if(alt){ const cortese=/\b(please|thanks|thank\s*you|thank)\b/i.test(ta.value);
+      o.slip[alt.key]=alt.v; (o.pre=o.pre||{})[alt.key]=true; if(!!ev.form || !cortese) o.sbagli++;
+      ta.__passed=true; o.bozza=null; o.libero=null; o.preMsg=ordPreso(alt.v.en);
+      fb.innerHTML=ordPresoHtml(alt.v.en,cortese,(DINER_TURNS[alt.key].ready.find(r=>/please/i.test(r))||"A cheeseburger, please."));
+      setTimeout(()=>{ if(DINER.seat||DINER.debt) dinerAsk(key,poi); }, cortese?900:2600);
+      return; } }
   if(!scelta && o.tent<1){ o.tent++;
     const enMsg=(key==="bill"||key==="pay")?"Sorry, could you say that again?":"Sorry, that's not on the menu! Have a look.";
     fb.innerHTML='<div style="font-weight:800;color:#a05a2c;">\u{1F7E1} '+_escHtml(enMsg)+'</div>'
@@ -14779,7 +14793,7 @@ function benchTick(){
 }
 function initBenches(){
   if(BSIT.meInter) return;
-  BSIT.meInter=addInteract({ id:"bench_me", area:"town", radius:3.0, enabled:false, prio:-2,
+  BSIT.meInter=addInteract({ id:"bench_me", area:"town", radius:3.0, enabled:false, prio:-2, solo:true,   // 3 dic: seduti, la P e' su di te (come diner_me)
     pos:()=>player.position, prompt:()=>benchMePrompt(), interact:()=>benchMeAction() });
   scene.onBeforeRenderObservable.add(benchTick);
   scene.onBeforeRenderObservable.add(newsTick);
@@ -41105,6 +41119,29 @@ function _cafeTrova(testo, voci){
   });
   return best;
 }
+/* 3 dic (Giacomo: «quando scrivo gli ordini, se mi chiede da bere e io
+   rispondo da mangiare, lo capisce ma mi dice ok per il cibo, e inverte
+   chiedendo da bere per ultimo»). Al café, al diner e al Green Table una
+   risposta che NON e' del turno in corso ma di un turno che deve ancora
+   venire (il piatto alla domanda «da bere?») si segna sullo scontrino
+   SUBITO, il cameriere lo dice («Sure, I'll write down the …!») e RIFA'
+   la domanda di adesso (da bere); quando l'ordine arriva al turno gia'
+   preso, lo salta. L'ordine resta quello del menu: prima da bere.
+   turni = [{ key, voci }] nell'ordine in cui verranno chiesti. */
+function ordAltroTurno(testo, turni){
+  /* vince la parola piu' lunga fra TUTTI i turni (come _cafeTrova): «spaghetti
+     with tomato sauce» e' il principale, non la «tomato» soup dell'antipasto */
+  const t=" "+String(testo||"").toLowerCase().replace(/[^a-z' ]+/g," ").replace(/\s+/g," ")+" ";
+  let best=null, bestLen=0;
+  turni.forEach(T=>(T.voci||[]).forEach(v=>(v.k||[]).forEach(k=>{
+    if(k.length>bestLen && t.indexOf(" "+k+" ")>=0){ best={ key:T.key, v }; bestLen=k.length; } })));
+  return best; }
+function ordPreso(en){ return "Sure, I'll write down the "+String(en||"").toLowerCase()+"!"; }
+function ordPresoHtml(en,cortese,esPl){
+  return '<div style="font-weight:800;color:#1c7a4a;">\u{1F7E2} ✓ '+_escHtml(en)+'</div>'
+    +(cortese?"":('<div style="font-weight:800;color:#a05a2c;margin-top:6px;">\u{1F7E1} Don\'t forget to say <i>please</i>!</div>'
+      +'<div style="opacity:.78;font-size:.93em;margin-top:2px;">'+_trSpan("Don't forget to say please!",
+        "Si chiede sempre <b>per favore</b>: «"+_escHtml(esPl)+"».")+'</div>')); }
 const CAFE_TURNS=[
   { field:"Drink", key:"drink",
     /* v4 ott (Giacomo: «Rosa mi ha salutato, io dico I'd like to order e
@@ -41220,7 +41257,11 @@ function runCafeOrder(){
         buttons:[{ label:"Thank you!", cls:"primary", act:function(){ _CAFE=null; cafeServe(npc,o); } }] }); } });
     return;
   }
+  /* 3 dic: turno gia' preso prima (ordAltroTurno): si salta */
+  if(o.pre && o.pre[o.idx]){ delete o.pre[o.idx]; o.idx++; runCafeOrder(); return; }
   const t=CAFE_TURNS[o.idx];
+  const pm=o.preMsg; o.preMsg=null;
+  const qTxt=pm?pm+" "+t.q:cafeQ(o,t), qIt=pm?"Segnato! "+t.it:cafeQit(o,t);
   const anno=(function(){ try{ return studentYear(); }catch(e){ return 1; } })();
   const sub=o.luogo.nome+" \u2014 "+(o.idx+1)+"/"+CAFE_TURNS.length;
   /* ---- ANNO 1: frasi pronte (e, se manca quella giusta, si scrive/dice: o.libero) ---- */
@@ -41230,15 +41271,15 @@ function runCafeOrder(){
       return { label:fr, act:function(){ cafePassa(fr, false); } }; });
     if(t.key==="drink"||t.key==="food") ch.push({ label:ORD_FREE_LABEL, act:function(){ o.libero=o.idx; runCafeOrder(); } });
     ch.push({ label:"\u{1F4CB} Menu", act:function(){ cafeMostraMenu(function(){ runCafeOrder(); }); } });
-    DialogueBox.open({ npc, icon:"\u2615", sub:sub, text:cafeQ(o,t), italian:cafeQit(o,t),
+    DialogueBox.open({ npc, icon:"\u2615", sub:sub, text:qTxt, italian:qIt,
       html: cafeSlipHtml(o), choices:ch,
       buttons:[{ label:"Leave", cls:"ghost", act:function(){ _CAFE=null; } }] });
     return;
   }
   /* ---- ANNO 2-3: si scrive ---- */
   o.tent=0;
-  DialogueBox.open({ npc, icon:"\u2615", sub:sub, text:cafeQ(o,t),
-    italian:cafeQit(o,t)+(libero1?" \u2014 scrivilo, o premi \u{1F3A4} e dillo (es. «A muffin, please.»)":""),
+  DialogueBox.open({ npc, icon:"\u2615", sub:sub, text:qTxt,
+    italian:qIt+(libero1?" \u2014 scrivilo, o premi \u{1F3A4} e dillo (es. «A muffin, please.»)":""),
     html: cafeSlipHtml(o)+ordTaHtml("uCafeTA")
       +'<div id="uCafeFb" style="margin-top:8px;"></div>',
     buttons:[
@@ -41317,6 +41358,16 @@ function submitCafe(){
      generica: «a coffee» viene riconosciuto anche senza «please» (ma vedi
      sotto: senza, non vale pieno). */
   const scelta=(t.nulla?_cafeTrova(ta.value,[t.nulla]):null)||_cafeTrova(ta.value, t.voci());
+  /* 3 dic: il cibo alla domanda «da bere?» (ordAltroTurno) */
+  if(!scelta && (t.key==="drink"||t.key==="food")){
+    const da=[]; CAFE_TURNS.forEach((T,i)=>{ if(i>o.idx && (T.key==="drink"||T.key==="food") && !(o.pre&&o.pre[i])) da.push({ key:i, voci:T.voci() }); });
+    const alt=ordAltroTurno(ta.value,da);
+    if(alt){ const cortese=/\b(please|thanks|thank\s*you|thank)\b/i.test(ta.value);
+      o.slip[CAFE_TURNS[alt.key].key]=alt.v; (o.pre=o.pre||{})[alt.key]=true; if(!!ev.form || !cortese) o.sbagli++;
+      ta.__passed=true; o.bozza=null; o.libero=null; o.preMsg=ordPreso(alt.v.en);
+      fb.innerHTML=ordPresoHtml(alt.v.en,cortese,"A croissant, please.");
+      setTimeout(runCafeOrder, cortese?900:2600);
+      return; } }
   if(!scelta && o.tent<1){
     o.tent++;
     /* ⚠️ Theo NON dice «sbagliato»: dice che non ce l'ha. E' la stessa cosa
@@ -41568,7 +41619,10 @@ function _cafeOffer(prompt){ const P=CAFE_PICK;
      Rosa ha prio -1 (v305): l'ordine pronto deve passarle davanti, da
      dovunque si stia al bancone — prima bisognava indietreggiare finche'
      Rosa usciva di portata. Raggio piu' largo per lo stesso motivo. */
-  P.inter=addInteract({ id:"cafePickup", area:"town", radius:3.8, prio:-2, label:"your order",
+  /* 3 dic (Giacomo, con foto: «di nuovo 1/2 senza senso»): l'ordine pronto
+     e' l'UNICA scelta (solo:true, come la P su di te al diner): Rosa restava
+     fra i candidati e compariva «your order 1/2». */
+  P.inter=addInteract({ id:"cafePickup", area:"town", radius:3.8, prio:-2, solo:true, label:"your order",
     pos:()=>P.node?P.node.getAbsolutePosition():new BABYLON.Vector3(0,-99,0),
     prompt:prompt, interact:cafeTake }); }
 /* v302 (Giacomo, 3 ott: «al cafe' se si siedono allo stesso momento per
@@ -55224,6 +55278,18 @@ function updateProximity(){
      un'alternativa da scorrere con Q. Al cameriere si parla da li'. */
   { const so=list.find(c=>c.solo); if(so){ list.length=0; list.push(so); } }
   list.sort((a,b)=>((a.prio||0)-(b.prio||0)) || (a.__d3-b.__d3));
+  /* 3 dic (Giacomo: «1/2 senza senso … appare anche in altri casi»). Due
+     oggetti che dicono la STESSA cosa (due sgabelli «sit down», due copie
+     dello stesso cartello) non sono una scelta: resta il primo (il piu'
+     vicino a pari priorita'). Le persone no: ognuna e' una persona diversa. */
+  /* ⚠️ Solo fuori dalle quest e con lo stesso NOME: nelle quest piu' oggetti
+     diversi possono dire la stessa frase («take this kit») e li' la scelta serve. */
+  { const seen={}; for(let i=0;i<list.length;i++){ const c=list[i]; if(c.isNpc || c.__quest) continue;
+      let pr=""; try{ pr=String(typeof c.prompt==="function"?c.prompt():(c.prompt||"")); }catch(e){ pr=""; }
+      if(!pr) continue;
+      let lb=""; try{ lb=String(interLabel(c)); }catch(e){ lb=String(c.label||c.id||""); }
+      const k=pr+"\u0001"+lb;
+      if(seen[k]){ list.splice(i,1); i--; } else seen[k]=1; } }
   interCands=list;
   if(!list.length){ nearInter=null; interSelId=null; interManual=false; interHilite(null);
     if(interArrow) interArrow.setEnabled(false); placeInterTag(null,false);
@@ -56693,8 +56759,11 @@ function gtShowMenu(back){
 function gtAsk(key,poi,qOverride,itOverride){
   const o=GT.o, w=GT.waiter; if(!o||!GT.seat) return;
   const t=GT_TURNS[key];
+  /* 3 dic: turno gia' preso prima (ordAltroTurno): si salta */
+  if(o.pre && o.pre[key]){ delete o.pre[key]; const v=o.slip[key]; setTimeout(()=>{ if(GT.seat) poi(v); },0); return; }
   const first=!o.asked[key]; o.asked[key]=1;
-  const q=first?(qOverride||t.q):(t.qAgain||qOverride||t.q), itq=first?(itOverride||t.it):(t.itAgain||itOverride||t.it);
+  let q=first?(qOverride||t.q):(t.qAgain||qOverride||t.q), itq=first?(itOverride||t.it):(t.itAgain||itOverride||t.it);
+  if(o.preMsg){ q=o.preMsg+" "+(t.qAgain||t.q); itq="Segnato! "+(t.itAgain||t.it); o.preMsg=null; }
   GT.st="ask:"+key; GT.askNext={ key, poi, qOverride, itOverride };
   const sub="Marco — "+t.field;
   const again=()=>gtAsk(key,poi,qOverride,itOverride);
@@ -56739,6 +56808,19 @@ function _gtSubmit(key,poi){
       +'<div style="opacity:.72;font-size:.93em;margin-top:4px;">'+_trSpan("Say a full sentence!","Una parola sola non basta: "+t.hint+".")+'</div>';
     return; }
   const scelta=(t.nulla?_cafeTrova(ta.value,[t.nulla]):null)||_cafeTrova(ta.value,t.voci());
+  /* 3 dic: il piatto alla domanda «da bere?» (ordAltroTurno) */
+  const GT_ORD=["drink","starter","main","side"];
+  if(!scelta && GT_ORD.indexOf(key)>=0){
+    const da=GT_ORD.slice(GT_ORD.indexOf(key)+1).filter(k2=>!(o.pre&&o.pre[k2])).map(k2=>({ key:k2, voci:GT_TURNS[k2].voci() }));
+    const alt=ordAltroTurno(ta.value,da);
+    if(alt){ const cortese=/\b(please|thanks|thank\s*you|thank)\b/i.test(ta.value);
+      const formale=/\b(could|may|would)\b|\bi'?d like\b|\bi would like\b/i.test(ta.value);
+      const v=alt.v.__ref||alt.v;
+      o.slip[alt.key]=v; (o.pre=o.pre||{})[alt.key]=true; if(!!ev.form || !cortese) o.sbagli++; if(formale) o.formal++;
+      ta.__passed=true; o.libero=null; o.preMsg=ordPreso(v.en);
+      fb.innerHTML=ordPresoHtml(v.en,cortese,(GT_TURNS[alt.key].ready.find(r=>/please/i.test(r))||"Could I have the steak, please?"));
+      setTimeout(()=>{ if(GT.seat) gtAsk(key,poi); }, cortese?900:2600);
+      return; } }
   if(!scelta && o.tent<1){ o.tent++;
     const enMsg=(key==="bill"||key==="pay"||key==="done")?"I'm sorry, could you say that again?":"I'm sorry, that's not on the menu. Have a look!";
     fb.innerHTML='<div style="font-weight:800;color:#a05a2c;">\u{1F7E1} '+_escHtml(enMsg)+'</div>'
@@ -57291,7 +57373,7 @@ function gtBarMinePos(){ const B=GT.bar; if(!B) return new BABYLON.Vector3(0,-99
   if(B.node) return B.node.getAbsolutePosition();
   const S=gtBarMineStool(); return S?new BABYLON.Vector3(S.x,1.06,S.z):new BABYLON.Vector3(0,-99,0); }
 function gtBarMineInter(){ if(GT.barMineI) return;
-  GT.barMineI=addInteract({ id:"gt_barMine", area:GT_DEF.area, radius:2.2, prio:-3, label:"your drink",
+  GT.barMineI=addInteract({ id:"gt_barMine", area:GT_DEF.area, radius:2.2, prio:-3, solo:true, label:"your drink",   // 3 dic: niente «1/2» col barista
     pos:()=>gtBarMinePos(),
     prompt:()=>(!GT.bar||GT.barSeat||GT.seat)?'':GT.bar.fetching?'\u{1F379} Press <b>P</b> to <b>sit down</b>: your drink is coming'
       :'\u{1F379} Press <b>P</b> to <b>sit down</b> and <b>drink your '+_escHtml(GT.bar.v.en.toLowerCase())+'</b>',
