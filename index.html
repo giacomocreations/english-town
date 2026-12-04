@@ -24470,7 +24470,7 @@ function _homeYr(){ try{ return studentYear(); }catch(e){ return 1; } }
 function homeStars(cat,key,n,cap){
   const k="et_home_day", d=_homeDay(); let S=Sync.get(k,null); if(!S || S.d!==d) S={ d };
   const used=S[cat]||0, give=Math.max(0,Math.min(n,cap-used)); if(!give) return 0;
-  let got=0; try{ got=Stars.award("home:"+cat+":"+d+":"+key, give, cat==="cook"?"cucina":"piano personalizzato"); }catch(e){}
+  let got=0; try{ got=Stars.award("home:"+cat+":"+d+":"+key, give, cat==="cook"?"cucina":cat==="tv"?"TV":"piano personalizzato"); }catch(e){}
   if(got){ S[cat]=used+got; Sync.set(k,S); }
   return got; }
 /* la quota della seduta sotto (x,z): il piano piu' alto fra 0,25 e 0,8 m */
@@ -25987,7 +25987,7 @@ function homePcAsk(S){
 /* ---------------------------------------------------------------- 📺 LA TV */
 function homeTvAsk(){
   DialogueBox.open({ icon:"\u{1F4FA}", name:"Home", sub:"Living room", text:HOME_LIFE.tv?"The TV is on.":"Do you want to watch TV?",
-    italian:"In TV: una storia in inglese, da ascoltare (senza testo), poi una domanda. Sulle unit che hai già aperto.",
+    italian:"In TV: una storia in inglese, da ascoltare (senza testo), poi tre domande (⭐ con le risposte giuste). Sulle unit che hai già aperto.",
     choices:[{ label:HOME_LIFE.tv?"\u{1F4FA} Watch another programme":"\u{1F4FA} Switch on the TV", act:()=>setTimeout(homeTvPlay,200) }].concat(HOME_LIFE.tv?[{ label:"\u{1F4F4} Switch off the TV", act:()=>homeTvOff() }]:[]),
     buttons:[{ label:"\u{1F6B6} Stand up", cls:"ghost", act:()=>homeStand() },{ label:"Stay", cls:"ghost", act:()=>{} }] }); }
 function _homeTvStory(){
@@ -26036,27 +26036,67 @@ function homeTvPlay(any){
   HOME_LIFE.tvIntro=performance.now()+1900;
   try{ SFX.tvJingle(); }catch(e){}
   HOME_LIFE.tvTimer=setInterval(()=>{ if(!HOME_LIFE.tv){ clearInterval(HOME_LIFE.tvTimer); return; } _homeTvDraw(HOME_LIFE.tv,!!(TTS._busy)); },140);
-  const q=s.q[Math.floor(Math.random()*s.q.length)];
   const listen=async()=>{ await new Promise(r=>setTimeout(r,1900));                // la sigla, poi si parla
     for(const fr of s.p){ if(HOME_LIFE.tv!==s) return; await TTS.say(fr,{ gender:(s.p.indexOf(fr)%2)?"m":"f" }); } };
   DialogueBox.open({ icon:"\u{1F4FA}", name:"QuestTown TV", sub:s.t, autoSpeak:false, text:"Listen to the programme!", walk:true,
-    italian:"Ascolta: alla fine c'è una domanda. (Il testo non si vede: è un ascolto.)",
+    italian:"Ascolta: alla fine ci sono "+s.q.length+" domande. (Il testo non si vede: è un ascolto.)",
     buttons:[{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] });
-  listen().then(()=>{ if(HOME_LIFE.tv!==s) return; setTimeout(()=>homeTvQuestion(s,q,0),500); }); }
-function homeTvQuestion(s,q,tries){
-  if(HOME_LIFE.tv!==s) return;
-  const opts=_qqShuffle(q.slice(1));
-  DialogueBox.open({ icon:"\u{1F4FA}", name:"QuestTown TV", sub:s.t+" — question", text:q[0],
-    italian:tries?"❌ Non è quella: riprova! (puoi riascoltare)":"Scegli la risposta giusta.",
-    choices:opts.map(o=>({ label:o, act:()=>{
-      if(o===q[1]){ try{ SFX.correct(); }catch(e){}
-        DialogueBox.open({ icon:"✅", name:"QuestTown TV", sub:"Right!", text:"That's right! "+q[1], italian:"Giusto!",
-          buttons:[{ label:"\u{1F4FA} Another programme", cls:"primary", act:()=>setTimeout(homeTvPlay,200) },{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] }); }
-      else { try{ SFX.wrong(); }catch(e){}
-        if(tries>=1) DialogueBox.open({ icon:"\u{1F4A1}", name:"QuestTown TV", sub:"Not quite", text:"The answer is: "+q[1], italian:"La risposta giusta era: «"+q[1]+"».",
-          buttons:[{ label:"\u{1F4FA} Another programme", cls:"primary", act:()=>setTimeout(homeTvPlay,200) },{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] });
-        else setTimeout(()=>homeTvQuestion(s,q,1),150); } } })),
-    buttons:[{ label:"\u{1F501} Listen again", cls:"ghost", act:()=>{ (async()=>{ for(const fr of s.p){ if(HOME_LIFE.tv!==s) return; await TTS.say(fr,{ gender:(s.p.indexOf(fr)%2)?"m":"f" }); } })().then(()=>setTimeout(()=>homeTvQuestion(s,q,tries),300)); } }] }); }
+  listen().then(()=>{ if(HOME_LIFE.tv!==s) return; setTimeout(()=>homeTvQuiz(s),500); }); }
+/* 4 dic (Giacomo: «il TV program fa solo una domanda, mettine almeno 3,
+   e dà stelle con le risposte esatte; come per Mr. Oakley si può rivedere
+   il programma se non ci si ricorda»). Tutte le domande della storia (3),
+   in ordine; giusta al primo colpo = +1 ⭐ (homeStars "tv": una volta per
+   domanda al giorno, tetto 12 al giorno). «🔁 Watch the programme again»
+   rilegge tutto il programma, quante volte si vuole, con le risposte
+   sempre cliccabili (la voce si ferma rispondendo o col bottone). */
+function homeTvQuiz(s){
+  const n=s.p.length, Q=s.q.slice(), R={ ok:0, stars:0 };
+  const LIS={ on:false, seq:0 };
+  const lisStop=()=>{ if(!LIS.on) return; LIS.on=false; LIS.seq++; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} };
+  const lisBtn=()=>{
+    const b=document.getElementById("tv-relisten"); if(!b) return;
+    const lab=(i)=>{ b.textContent=LIS.on?"⏹ Stop ("+(i+1)+"/"+n+")":"\u{1F501} Watch the programme again"; };
+    lab(0);
+    b.onclick=()=>{
+      if(LIS.on){ lisStop(); lab(0); return; }
+      LIS.on=true; const my=++LIS.seq; let i=0;
+      const next=()=>{
+        if(my!==LIS.seq || !LIS.on || HOME_LIFE.tv!==s) return;
+        if(i>=n || !b.isConnected){ LIS.on=false; if(b.isConnected) lab(0); return; }
+        lab(i);
+        const k=i++, pr=TTS.say(s.p[k],{ gender:(k%2)?"m":"f" });
+        try{ SpeakLock.unlock(); }catch(e){}                 // le risposte restano cliccabili
+        Promise.resolve(pr).then(()=>{ try{ SpeakLock.unlock(); }catch(e){} setTimeout(next,250); });
+      };
+      next(); };
+  };
+  const fine=()=>{ lisStop();
+    const all=R.ok===Q.length;
+    DialogueBox.open({ icon:all?"\u{1F3C6}":"\u{1F4FA}", name:"QuestTown TV", sub:s.t+" — the end",
+      text:(all?"Excellent! You understood everything. ":R.ok?"Good listening! ":"Never mind, listening takes practice. ")+"You got "+R.ok+" out of "+Q.length+".",
+      italian:"Risposte giuste al primo colpo: "+R.ok+" su "+Q.length+"."+(R.stars?" +"+R.stars+" ⭐":(R.ok?" (Stelle della TV di oggi già prese per queste domande.)":"")),
+      html:lesCard(all?"les-ok":"les-end","⭐ Your result",'<div class="les-score">'+R.ok+' / '+Q.length+'</div>'
+        +'<div style="text-align:center;font-size:13px;color:#6b6358">+'+R.stars+' stars</div>'),
+      buttons:[{ label:"\u{1F4FA} Another programme", cls:"primary", act:()=>setTimeout(homeTvPlay,200) },{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] }); };
+  const ask=(k,tries)=>{
+    if(HOME_LIFE.tv!==s){ lisStop(); return; }
+    if(k>=Q.length){ fine(); return; }
+    const q=Q[k], opts=_qqShuffle(q.slice(1));
+    DialogueBox.open({ icon:"\u{1F4FA}", name:"QuestTown TV", sub:s.t+" — question "+(k+1)+"/"+Q.length, text:q[0],
+      italian:(tries?"❌ Non è quella: riprova! ":"Scegli la risposta giusta. ")+"Con \u{1F501} riascolti tutto il programma.",
+      html:'<div style="text-align:center;margin:2px 0 6px"><button type="button" class="dlg-tr-btn tv-relisten" id="tv-relisten"></button></div>',
+      choices:opts.map(o=>({ label:o, act:()=>{
+        lisStop();
+        if(o===q[1]){ try{ SFX.correct(); }catch(e){}
+          let g=0; if(!tries){ R.ok++; g=homeStars("tv",(s.id||s.t)+"|"+k,1,12); R.stars+=g; }
+          try{ toast("✅ Right!"+(g?" +"+g+" ⭐":""),1600); }catch(e){}
+          setTimeout(()=>ask(k+1,0),350); }
+        else { try{ SFX.wrong(); }catch(e){}
+          if(tries>=1) DialogueBox.open({ icon:"\u{1F4A1}", name:"QuestTown TV", sub:"Not quite", text:"The answer is: "+q[1], italian:"La risposta giusta era: «"+q[1]+"».",
+            buttons:[{ label:k+1<Q.length?"▶ Next question":"▶ Results", cls:"primary", act:()=>setTimeout(()=>ask(k+1,0),150) }] });
+          else setTimeout(()=>ask(k,1),150); } } })) });
+    lisBtn(); };
+  ask(0,0); }
 function homeTvOff(){
   HOME_LIFE.tv=null; HOME_LIFE.tvFree=false; clearInterval(HOME_LIFE.tvTimer);
   try{ speechSynthesis.cancel(); }catch(e){}
@@ -26289,14 +26329,17 @@ function homeAssistant(msg,itMsg){
     +'background:#fff;border-radius:999px;padding:5px 10px;font:inherit;font-size:.86em;cursor:pointer">'+_escHtml(f)+'</button>').join("");
   const ciao=msg?"":HOMEY_CIAO[(HOMEY_CIAO.k=((HOMEY_CIAO.k||0)+1))%HOMEY_CIAO.length];
   DialogueBox.open({ icon:"\u{1F5E3}️", name:"Homey", sub:"Your smart home assistant", autoSpeak:false,
+    clickOut:()=>{ try{ Mic.stop && Mic.stop(); }catch(e){} },     // 4 dic: un click fuori la chiude
     text:msg||ciao,
     italian:itMsg||"Scrivi o premi \u{1F3A4} e parla in inglese: luci, TV, musica, suoni per rilassarti (onde, grilli, pioggia), l'ora, la spesa, cosa fare adesso.",
-    html:ordTaHtml("homeyTA","Talk to Homey… e.g. “Turn off the lights, please.”")+'<div id="homeyFb" style="margin-top:6px"></div>'
+    html:ordTaHtml("homeyTA","Talk to Homey… e.g. “Turn off the lights, please.”").replace("<textarea ",'<textarea data-mic-auto="1" ')+'<div id="homeyFb" style="margin-top:6px"></div>'
       +'<div style="margin-top:8px;opacity:.85;font-size:.9em">\u{1F4AC} Try: </div><div>'+ex+'</div>',
     buttons:[{ label:"✔ Say it", cls:"primary", keepOpen:true, act:()=>homeyInvia() },{ label:"Close", cls:"ghost", act:()=>{} }] });
   setTimeout(()=>{ document.querySelectorAll(".homey-ex").forEach(b=>b.onclick=()=>{ const ta=document.getElementById("homeyTA"); if(!ta) return;
       ta.value=b.getAttribute("data-t"); homeyInvia(); });
-    const ta=document.getElementById("homeyTA"); if(ta && !_tocco()) try{ ta.focus(); }catch(e){} },60);
+    const ta=document.getElementById("homeyTA");
+    if(ta) ta.addEventListener("micdone",()=>{ if(document.getElementById("homeyTA")===ta) homeyInvia(); });   // 4 dic: al silenzio parte da solo
+    if(ta && !_tocco()) try{ ta.focus(); }catch(e){} },60);
   /* 4 dic (Giacomo: «aprendo Homey si apre in automatico Speak»): finito il
      saluto, il microfono si accende da solo (non prima: sentirebbe la voce di
      Homey, e Mic.start la zittirebbe). Solo all'apertura, non dopo un comando. */
@@ -26325,7 +26368,9 @@ function homeyInvia(){
   homeAssistant("✓ "+R.testo,(R.it?R.it+" — ":"Fatto! ")+"Puoi chiedere altro, o chiudere."+tip); }
 /* il bottone 🗣️ in casa */
 (function(){ const b=document.createElement("button"); b.id="home-btn"; b.type="button"; b.title="Homey — your smart home (lights, TV, music)"; b.textContent="\u{1F5E3}️";
-  b.addEventListener("click",e=>{ e.preventDefault(); e.stopPropagation(); try{ homeAssistant(); }catch(err){ console.warn("[homey]",err); } });
+  b.addEventListener("click",e=>{ e.preventDefault(); e.stopPropagation();
+    if(performance.now()-(window._dlgOutAt||0)<400) return;     // 4 dic: Homey aperto + click sul 🗣️ = si chiude e basta
+    try{ homeAssistant(); }catch(err){ console.warn("[homey]",err); } });
   const add=()=>{ if(!document.body.contains(b)) document.body.appendChild(b); };
   if(document.body) add(); else document.addEventListener("DOMContentLoaded",add);
   setInterval(()=>{ let ok=false; try{ ok=started && !loginPending && area==="home"; }catch(e){} b.style.display=ok?"block":"none"; },500); })();
@@ -27618,7 +27663,23 @@ const WordTiles=(function(){
 function _modalPlace(el){ try{ el.classList.toggle("centered", typeof started==="undefined" || !started); }catch(e){} }
 const DialogueBox=(function(){
   const el=document.getElementById("quest-modal"), card=document.getElementById("qm-card");
-  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide"); el.__npc=null; el.__walk=false; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
+  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide"); el.__npc=null; el.__walk=false; el.__out=null; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
+  /* 4 dic (Giacomo: «quando apri il popup di Homey, se clicchi in qualunque
+     parte fuori, si toglie»): cfg.clickOut = la finestra si chiude con un
+     click (o tocco) fuori dalla card. Solo un click vero: premuto e
+     rilasciato quasi nello stesso punto, cosi' trascinare per girare la
+     visuale non la chiude. Se cfg.clickOut e' una funzione, la si chiama
+     prima di chiudere. Mai entro 300 ms dall'apertura (il gesto che l'ha aperta). */
+  const OUT={ x:0, y:0, ok:false };
+  window.addEventListener("pointerdown",e=>{
+    OUT.ok=!!(el.__out && el.classList.contains("show") && performance.now()-(el.__t0||0)>300 && !card.contains(e.target)
+      && !(e.target && e.target.closest && e.target.closest("#why-help")));        // lo strato d'aiuto sopra non conta
+    OUT.x=e.clientX; OUT.y=e.clientY; },{ capture:true, passive:true });
+  window.addEventListener("pointerup",e=>{
+    if(!OUT.ok) return; OUT.ok=false;
+    if(!el.__out || !el.classList.contains("show") || card.contains(e.target)) return;
+    if(Math.hypot(e.clientX-OUT.x,e.clientY-OUT.y)>10) return;
+    const f=el.__out; try{ if(typeof f==="function") f(); }catch(err){} close(); window._dlgOutAt=performance.now(); },{ capture:true, passive:true });
   /* v402: «▼ scroll down» finche' nel corpo resta testo da vedere sotto */
   function _segnaSotto(b){
     const upd=()=>{ if(b.isConnected) b.classList.toggle("more", b.scrollHeight-b.scrollTop-b.clientHeight>8); };
@@ -27718,6 +27779,7 @@ const DialogueBox=(function(){
        programme", fai in modo che mi possa muovere lo stesso»): cfg.walk =
        finestra che NON ferma il giocatore (vedi dlgLock nel ciclo di gioco) */
     el.__walk=!!cfg.walk;
+    el.__out=cfg.clickOut||null;                          // 4 dic: chiusura col click fuori (Homey)
     card.classList.toggle("qm-wide",!!cfg.wide);          // v402: finestre grandi della lezione
     /* v309g (Giacomo: «quando parli con la crew metti il tasto Leave per
        finire la discussione»): nelle finestre con un ballerino (Ask me,
@@ -63382,7 +63444,13 @@ const Mic=(function(){
     const c={ el, btn, stopped:false, heard:false, n:0 }; cur=c;
     let base=area ? el.value.replace(/\s+$/,"") : (keep ? el.value.replace(/[\s,]+$/,"") : "");
     const done=function(){ if(cur===c){ cur=null; rec=null; } setBtn(btn,false);
-      try{ el.focus(); }catch(e){} };
+      try{ el.focus(); }catch(e){}
+      /* 4 dic (Giacomo: «quando parlo con Homey, al silenzio invia il comando
+         senza cliccare Say it»): un campo con data-mic-auto, finito di
+         parlare (o col ⏹ dopo aver parlato), riceve l'evento «micdone».
+         Se la finestra si e' chiusa nel frattempo, niente. */
+      if(c.heard && el.dataset.micAuto && el.isConnected)
+        setTimeout(()=>{ if(el.isConnected && String(el.value||"").trim()) el.dispatchEvent(new CustomEvent("micdone")); },150); };
     const run=function(){
       const r=new SR(); rec=r;
       r.lang="en-GB"; r.interimResults=true; r.continuous=false; r.maxAlternatives=1;
