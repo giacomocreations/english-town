@@ -25713,13 +25713,20 @@ function homePcErr(){
   Promise.race([carica,attesa]).then(L=>{
     if(!HSIT.on || HSIT.kind!=="pc") return;
     if(A && _pcAnt()!==A) return;
-    const Q=[]; (L||[]).forEach(it=>{ const q=_autoErrQ(it,L); if(q) Q.push(q); });
+    /* 4 dic (Giacomo: «devono vedere l'ultimo compito che hanno fatto, in
+       ordine cronologico: qua vedo il primo, mi sa»). Prima si mescolavano
+       gli errori degli ultimi TRE test e se ne pescavano 6 a caso: usciva
+       anche un errore di un compito vecchio. Ora solo l'ULTIMO test che ha
+       errori da rifare (__n piu' basso), tutti, nell'ordine del test. */
+    const Q=[]; (L||[]).forEach(it=>{ const q=_autoErrQ(it,L); if(q){ q.n=it.__n||0; q.test=it.__test||""; Q.push(q); } });
+    const n0=(L && L.__n0!=null)?L.__n0:(Q.length?Math.min.apply(null,Q.map(q=>q.n)):0);   // l'ultimo test, anche se perfetto
+    for(let i=Q.length-1;i>=0;i--) if(Q[i].n!==n0) Q.splice(i,1);
     if(!Q.length){ DialogueBox.open({ icon:"\u{1F4BB}", name:"Your computer", sub:"Your test mistakes",
-        text:L&&L.length===0?"No mistakes to fix in your last tests. Great!":"There's nothing to practise right now.",
-        italian:"Negli ultimi test scritti non ci sono errori da rifare (o non sono raggiungibili adesso).",
+        text:(L && (L.length===0 || L.__n0!=null))?"No mistakes to fix in your last test"+(L.__t0?" («"+L.__t0+"»)":"")+". Great!":"There's nothing to practise right now.",
+        italian:"Nell'ultimo test scritto non ci sono errori da rifare (o non è raggiungibile adesso).",
         html:_pcAntBanner(A)||undefined,
         buttons:[{ label:"Back", cls:"primary", act:()=>setTimeout(homePcMenu,150) }] }); return; }
-    const S={ Q:_qqShuffle(Q).slice(0,6), i:0, ok:0, stars:0, ant:A };
+    const S={ Q:Q.slice(0,8), i:0, ok:0, stars:0, ant:A, test:Q[0].test };
     homePcAsk(S); }); }
 function homePcAsk(S){
   const q=S.Q[S.i];
@@ -25727,15 +25734,18 @@ function homePcAsk(S){
       text:"You fixed "+S.ok+" out of "+S.Q.length+"!"+(S.stars?" +"+S.stars+" stars.":""), italian:"Hai corretto "+S.ok+" errori su "+S.Q.length+"."+((S.stars||S.ant)?"":" (Le stelle di oggi per il ripasso le hai già prese tutte, oppure nessuna risposta giusta al primo colpo.)"),
       buttons:[{ label:"Again", cls:"ghost", act:()=>setTimeout(homePcErr,150) },{ label:"Back", cls:"primary", act:()=>setTimeout(homePcMenu,150) }] }); return; }
   let tries=0;
-  const open=(msg)=>DialogueBox.open({ icon:"\u{1F4DD}", name:"Your computer", sub:"Test mistakes · "+(S.i+1)+" / "+S.Q.length, wide:true,
+  const open=(msg)=>DialogueBox.open({ icon:"\u{1F4DD}", name:"Your computer", sub:(S.test?"«"+S.test+"» · ":"Test mistakes · ")+(S.i+1)+" / "+S.Q.length, wide:true,
     text:q.q, italian:msg||"Scegli la risposta giusta.", autoSpeak:false, html:_pcAntBanner(S.ant)||undefined,
     choices:q.o.map(w=>({ label:w, act:()=>{
       if(w===q.ok){ try{ SFX.correct(); }catch(e){}
-        if(tries===0){ S.ok++; if(!S.ant){ const g=homeStars("plan",String(q.q).slice(0,40)+"|"+q.ok,2,20); S.stars+=g; } }   // 4 dic: in anteprima niente stelle
-        DialogueBox.open({ icon:"✅", name:"Your computer", sub:"Right!", text:"✓ "+q.q.replace("___",q.ok), italian:"Giusto!",
-          buttons:[{ label:"Next", cls:"primary", act:()=>{ S.i++; setTimeout(()=>homePcAsk(S),150); } }] }); }
+        let g=0; if(tries===0){ S.ok++; if(!S.ant){ g=homeStars("plan",String(q.q).slice(0,40)+"|"+q.ok,2,20); S.stars+=g; } }   // 4 dic: in anteprima niente stelle
+        /* 4 dic (Giacomo: «dopo la risposta giusta viene letta di nuovo la
+           risposta, con l'accento inglese: non ha senso»). Niente piu'
+           finestra «Right!» letta ad alta voce: un ✓ e si passa alla prossima. */
+        try{ toast("\u2705 Right!"+(g?" +"+g+" \u2B50":""),1600); }catch(e){}
+        S.i++; setTimeout(()=>homePcAsk(S),350); }
       else { tries++; try{ SFX.wrong(); }catch(e){}
-        if(tries>=2){ DialogueBox.open({ icon:"\u{1F4A1}", name:"Your computer", sub:"Not quite", text:"The answer is: "+q.ok+".", italian:"La risposta giusta è «"+q.ok+"» ("+q.it+").",
+        if(tries>=2){ DialogueBox.open({ icon:"\u{1F4A1}", name:"Your computer", sub:"Not quite", text:"The answer is: "+q.ok+".", italian:"La risposta giusta è «"+q.ok+"» ("+q.it+").", autoSpeak:false,
           buttons:[{ label:"Next", cls:"primary", act:()=>{ S.i++; setTimeout(()=>homePcAsk(S),150); } }] }); }
         else setTimeout(()=>open("❌ Non «"+w+"»: riprova!"),150); } } })),
     buttons:[{ label:"Stop", cls:"ghost", act:()=>setTimeout(homePcMenu,150) }] });
@@ -75206,12 +75216,15 @@ function autoErrCarica(){
 async function _autoErrLeggi(code,nome){
   const h=await Cloud.leggi("livelearn/history_priv/"+code+"/sessions",9000);
   if(!h || !h.val) return [];
+  const quando=e=>{ const t=Number(e.ts); return isFinite(t)&&t>0?t:(Date.parse(e.ts)||0); };   // ts = submittedAt di LiveLearn (Date.now())
   const tests=Object.keys(h.val).map(k=>Object.assign({ _k:k },h.val[k]||{}))
-    .filter(e=>(e.mode||"test")==="test").sort((a,b)=>(b.ts||0)-(a.ts||0));
+    .filter(e=>(e.mode||"test")==="test").sort((a,b)=>quando(b)-quando(a));
   const out=[];
   for(let n=0;n<Math.min(3,tests.length) && out.length<24;n++){
     let d=null; try{ d=await _ripTest(String(tests[n].sessionCode||tests[n]._k),tests[n],nome); }catch(e){ d=null; }
-    if(d && d.items) d.items.forEach(it=>{ it.__test=d.title||"your test"; out.push(it); }); }
+    /* __n: 0 = il test piu' recente (fra quelli coi dati), 1 il precedente... */
+    if(d && out.__n0==null){ out.__n0=n; out.__t0=d.title||""; }      // l'ultimo test coi dati (anche senza errori)
+    if(d && d.items) d.items.forEach(it=>{ it.__test=d.title||"your test"; it.__n=n; out.push(it); }); }
   return out; }
 function _autoErrTxt(h){ const d=document.createElement("div"); d.innerHTML=String(h||""); return (d.textContent||"").replace(/\s+/g," ").trim(); }
 /* da una domanda del ripasso a una domanda del computer di bordo { q, o, ok, it } */
