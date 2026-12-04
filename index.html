@@ -62357,7 +62357,7 @@ const NEEDS_SIT_E=6;                                    // energia al secondo, s
    Alle 6 di mattina (passata la notte) si e' di nuovo riposati.
    ⚠️ Le quest non si bloccano mai: durante una quest il sonno che cala va
    nel conto (pend.s) e si salda a quest finita. */
-const SLEEP_WARN_MIN=21*60+45, SLEEP_GRACE_MS=60*60000, SLEEP_NIGHT_MS=6.5*3600000;
+const SLEEP_WARN_MIN=21*60+45, SLEEP_GRACE_MS=60*60000, SLEEP_NIGHT_MS=6.5*3600000, SLEEP_LIGHT_K=0.35;
 /* quanto sonno si perde al minuto (negativo = si recupera da soli) a quell'ora */
 /* 4 dic (Giacomo: «entrato dopo le 22 il sonno era al 75%, pensavo di
    trovarlo piu' basso»): il calo parte alle 21 (come chiesto all'inizio) ed
@@ -62475,11 +62475,11 @@ const Needs={
          si e' riposati); la fatica dei passi a gioco chiuso passa (~50 min) */
       if(typeof d.sl==="number") this.sleptUntil=d.sl;
       if(d.bd && typeof d.bd.s0==="number" && sleepNowMin()!==null){
-        /* 🛏️ 4 dic: chiuso il gioco a letto. Luci spente: si e' continuato a
-           dormire (la notte intera riposa); luci accese: il sonno e' rimasto li' */
-        if(d.bd.dark){ const six=new Date(); six.setHours(6,0,0,0); if(six.getTime()>Date.now()) six.setDate(six.getDate()-1);
-          this.s=(d.t<six.getTime())?100:Math.min(100,d.bd.s0+(100-d.bd.s0)*Math.min(1,((d.bd.ms||0)+Date.now()-d.t)/SLEEP_NIGHT_MS)); }
-        else this.s=Math.max(0,Math.min(100,+d.s||0));
+        /* 🛏️ 4 dic: chiuso il gioco a letto: si e' continuato a dormire, al
+           buio a velocita' piena, con le luci accese a SLEEP_LIGHT_K. Dopo un
+           giorno intero lontani si e' riposati comunque. */
+        const el=Date.now()-d.t;
+        this.s=el>24*3600000?100:Math.min(100,d.bd.s0+(100-d.bd.s0)*Math.min(1,((d.bd.ms||0)+el*(d.bd.dark?1:SLEEP_LIGHT_K))/SLEEP_NIGHT_MS));
         if(this.s>=100) this.sleptUntil=Math.max(this.sleptUntil||0,this.restedUntil()); }
       else if(typeof d.s==="number"){ this.s=this.sleepSince(d.s,d.t); }
       if(typeof d.e==="number") this.e=Math.max(0, Math.min(100, d.e + h/60*2));
@@ -62539,20 +62539,25 @@ const Needs={
      · Di giorno, a luci spente, il pisolino veloce di prima.
      · La fatica dei passi (Needs.e) passa comunque: sdraiati si riposa. ---- */
   bedDark(){ try{ return homeLightsOff(); }catch(e){ return true; } },
+  /* 4 dic (Giacomo: «con le luci accese comunque riposa, ma molto meno: la
+     mattina, se non ha spento le luci, non e' riposato quanto con le luci
+     spente»). Con le luci accese il sonno torna a SLEEP_LIGHT_K (35%) della
+     velocita': una notte intera cosi' (da vuoti) porta a ~35%. La notte vale
+     finche' non ci si alza, anche dopo le 6: e' il letto a dire com'e' andata. */
   bedTick(){
     let B=this.bed; const now=Date.now();
-    if(!B) B=this.bed={ s0:this.s, ms:0, last:now, dark:null, warnT:0 };
+    if(!B) B=this.bed={ s0:this.s, ms:0, last:now, dark:null, warnT:0, night:false };
     const dms=Math.max(0,Math.min(6*3600000,now-B.last)); B.last=now;
-    const sm=sleepNowMin(), dark=this.bedDark(), night=sm!==null && sleepNight(sm);
+    const sm=sleepNowMin(), dark=this.bedDark();
+    if(sm!==null && sleepNight(sm) && !B.night){ B.night=true; B.s0=this.s; B.ms=0; }   // comincia la notte
     if(dark!==B.dark){ B.dark=dark;
-      if(night && dark && this.s<100) this.say("Zzz… Good night!","Buonanotte! Il sonno torna pian piano: per riposarti del tutto ci vuole una notte intera (6-7 ore). Puoi chiudere il gioco: il letto continua a contare.","\u{1F4A4}",false); }
+      if(B.night && dark && this.s<100) this.say("Zzz… Good night!","Buonanotte! Il sonno torna pian piano: per riposarti del tutto ci vuole una notte intera (6-7 ore). Puoi chiudere il gioco: il letto continua a contare.","\u{1F4A4}",false); }
     if(sm===null) return;
-    if(!dark){
-      if(this.s<100 && now>B.warnT){ B.warnT=now+90000;
-        this.say("I can't sleep with the lights on!","Con le luci accese non riesci a dormire: di' a Homey «Turn off the lights, please.» (P su di te, o il bottone \u{1F5E3}️).","\u{1F4A1}",false); }
-      return; }
-    if(night){ B.ms+=dms; const tgt=B.s0+(100-B.s0)*Math.min(1,B.ms/SLEEP_NIGHT_MS); if(tgt>this.s) this.sleepIn(tgt-this.s); }
-    else this.sleepIn(7*dms/1000);                       // il pisolino di giorno
+    if(!dark && this.s<100 && now>B.warnT){ B.warnT=now+120000;
+      this.say("I can't sleep well with the lights on!","Con le luci accese riposi molto meno: domattina non sarai riposato. Di' a Homey «Turn off the lights, please.» (P su di te, o il bottone \u{1F5E3}️).","\u{1F4A1}",false); }
+    const k=dark?1:SLEEP_LIGHT_K;
+    if(B.night){ B.ms+=dms*k; const tgt=B.s0+(100-B.s0)*Math.min(1,B.ms/SLEEP_NIGHT_MS); if(tgt>this.s) this.sleepIn(tgt-this.s); }
+    else this.sleepIn(7*k*dms/1000);                     // il pisolino di giorno
   },
   bedEnd(){ if(!this.bed) return; this.bed=null; try{ this.save(true); }catch(e){} },
   hungry(){ return this.f<NEEDS_HUNGRY; },
