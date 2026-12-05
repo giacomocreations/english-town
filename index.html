@@ -39085,7 +39085,7 @@ function lessonHelp(){
     text:"Stuck? Go to the Town School: Miss Grace will give you a lesson on "+title+". Your progress is saved.",
     italian:"Sei bloccato? Alla Town School Miss Grace ti fa una lezione di ripasso su questa unit. I tuoi progressi restano salvati: poi torni qui e continui.",
     buttons: inTown
-      ? [{ label:"\u{1F695} Take me to school", cls:"primary", act:()=>{ try{ taxiTo({ name:"Town School", ic:"\u{1F3EB}", x:26, z:9 }); }catch(e){} } },
+      ? [{ label:"\u{1F695} Take me to school", cls:"primary", act:()=>{ try{ taxiTo({ name:"Town School", ic:"\u{1F3EB}", x:26, z:9, free:true }); }catch(e){} } },
          { label:"Not now", act:()=>{} }]
       : [{ label:"OK", cls:"primary", act:()=>{} }] });
 }
@@ -65043,7 +65043,33 @@ function _taxiNearInter(d){
   }catch(e){ console.warn("[taxi] inter",e); }
   return null;
 }
-function taxiTo(d){ closeMap(); _fade(true);
+/* =====================================================================
+   💷 SOLDI · FASE 3 — IL TAXI DELLA MAPPA (5 dic 2026, Giacomo: «taxi un
+   po' meno dell'auto»; «sì a tutto»): £2.50 + £1 ogni 60 m in linea
+   d'aria, arrotondato ai 50p in su. GRATIS verso il posto della quest in
+   corso o della prossima (quella del Ranger: rangerNextGoal), e il «Take
+   me to school» di chi e' bloccato (d.free): le quest non si bloccano mai
+   per i soldi. Senza soldi la bussola indica la strada a piedi.
+   ===================================================================== */
+function taxiFare(d){ let m=0; try{ m=Math.hypot(d.x-player.position.x, d.z-player.position.z); }catch(e){}
+  return Math.ceil((250+m*100/60)/50)*50; }
+function taxiQuestFree(d){ try{ const g=rangerNextGoal(); return !!(g && Math.hypot(g.x-d.x,g.z-d.z)<25); }catch(e){ return false; } }
+function taxiTo(d){
+  if(d.free || d.paid || moneyOff() || taxiQuestFree(d)){
+    if(!d.free && !d.paid && !moneyOff()) toast("\u{1F695} Free ride to your quest! \u00b7 Corsa gratis verso la quest",3200);
+    return _taxiGo(d); }
+  closeMap();
+  const c=taxiFare(d), dove=d.name;
+  if(!moneyCan(c)){ try{ NAV.target=new BABYLON.Vector3(d.x,0,d.z); NAV.label=dove; }catch(e){}
+    return DialogueBox.open({ icon:"\u{1F695}", name:"Taxi", sub:"To "+dove, text:"Sorry, you haven't got enough money. It's "+priceWords(c)+".",
+      italian:"Il taxi costa "+gbp(c)+", hai "+gbp(moneyBal())+". Ci vai a piedi: segui la bussola.", buttons:[{ label:"OK, I'll walk.", cls:"primary", act:()=>{} }] }); }
+  DialogueBox.open({ icon:"\u{1F695}", name:"Taxi", sub:"To "+dove, text:"To "+dove+"? That's "+priceWords(c)+".",
+    italian:"Il taxi fino a "+dove+" costa "+gbp(c)+" (£2.50 + £1 ogni 60 m). Vuoi andare?",
+    choices:[ { label:"\u{1F695} Yes, please.", act:()=>moneyAskHow({ npc:null, sub:"Taxi" }, cash=>moneyPay({ npc:null, icon:"\u{1F695}", sub:"Taxi",
+                tot:c, cash, what:"Taxi \u00b7 "+dove, fail:()=>{}, done:()=>_taxiGo(d) })) },
+              { label:"No, thanks. I'll walk.", cls:"ghost", act:()=>{ try{ NAV.target=new BABYLON.Vector3(d.x,0,d.z); NAV.label=dove; }catch(e){} } } ] });
+}
+function _taxiGo(d){ closeMap(); _fade(true);
   /* 🛹🛴 (Giacomo, 4 nov: «col teletrasporto il monopattino deve seguirti»):
      chi e' in sella arriva in sella, non lo lascia indietro */
   let ride=null; try{ if(RIDE.on){ ride=RIDE.on; rideOff(true); } }catch(e){}
@@ -66200,9 +66226,42 @@ function openMetro(){
   document.querySelectorAll(".metro-stbtn").forEach(b=>b.classList.toggle("cur",b.dataset.id===currentMetroStation));
   document.getElementById("metro-ov").classList.add("on"); metroOpen=true; }
 function closeMetro(){ document.getElementById("metro-ov").classList.remove("on"); metroOpen=false; }
+/* =====================================================================
+   💷 SOLDI · FASE 3 — IL BIGLIETTO DELLA METRO (5 dic 2026, Giacomo:
+   «Metro £2.50 a corsa (£4.50 andata e ritorno)»; «sì a tutto, vai»).
+   Scelta la stazione, la biglietteria chiede «A single or a return?»:
+     · single £2.50 = una corsa;
+     · return £4.50 = due corse: la seconda (il ritorno) resta salvata
+       (et_metro_ret, su questo dispositivo) e si usa da sola al viaggio dopo.
+   Si paga come nei negozi (cash or card). Senza soldi: «Sorry, you haven't
+   got enough money» e si resta in stazione: si puo' sempre uscire a piedi.
+   Open Day: niente soldi, come prima.
+   ===================================================================== */
+const METRO_SINGLE=250, METRO_RETURN=450;
+function metroRet(){ try{ return Sync.get("et_metro_ret",0)||0; }catch(e){ return 0; } }
+function metroRetSet(n){ try{ Sync.set("et_metro_ret",Math.max(0,n|0)); }catch(e){} }
 function metroTo(st){
   if(st.id===currentMetroStation){ closeMetro(); toast("Sei gi\u00E0 a "+st.name+"!"); return; }
-  closeMetro(); currentMetroStation=st.id;
+  closeMetro();
+  if(moneyOff()) return _metroGo(st);
+  if(metroRet()>0){ metroRetSet(metroRet()-1);
+    toast("\u{1F3AB} Return ticket \u00b7 il ritorno era gi\u00e0 pagato",3200); return _metroGo(st); }
+  const buy=(ret)=>{ const c=ret?METRO_RETURN:METRO_SINGLE;
+    if(!moneyCan(c)) return DialogueBox.open({ icon:"\u{1F3AB}", name:"Ticket machine", sub:"Underground", text:"Sorry, you haven't got enough money.",
+      italian:"Il biglietto costa "+gbp(c)+", hai "+gbp(moneyBal())+". Puoi uscire e andare a piedi.", buttons:[{ label:"OK", cls:"primary", act:()=>{} }] });
+    moneyAskHow({ npc:null, sub:"Ticket machine" }, cash=>moneyPay({ npc:null, icon:"\u{1F3AB}", sub:"Ticket machine", tot:c, cash,
+      what:"Underground \u00b7 "+(ret?"return":"single"), fail:()=>{}, done:res=>{
+        if(ret) metroRetSet(metroRet()+1);
+        toast("\u{1F3AB} "+(ret?"Return":"Single")+" ticket \u00b7 "+gbp(c)+(res&&res.after!=null?" \u00b7 saldo "+gbp(res.after):""),3600);
+        _metroGo(st); } })); };
+  DialogueBox.open({ icon:"\u{1F3AB}", name:"Ticket machine", sub:"Underground \u00b7 to "+st.name, text:"A single or a return?",
+    italian:"Single = solo andata ("+gbp(METRO_SINGLE)+"). Return = andata e ritorno ("+gbp(METRO_RETURN)+"): il ritorno lo usi al prossimo viaggio.",
+    choices:[ { label:"\u{1F3AB} A single, please. ("+gbp(METRO_SINGLE)+")", act:()=>buy(false) },
+              { label:"\u{1F3AB} A return, please. ("+gbp(METRO_RETURN)+")", act:()=>buy(true) },
+              { label:"Not now, thanks.", cls:"ghost", act:()=>{} } ] });
+}
+function _metroGo(st){
+  currentMetroStation=st.id;
   _fade(true);
   setTimeout(()=>{
     updateSubwaySign(st.id);
@@ -76047,7 +76106,37 @@ function tlAutoCurve(P0,P1,P2,P3,T,heading,done){
 }
 function tlAutoSetSpeed(kmh,sure){ const K=tlAutoK(); AUTO.kmh=Math.max(K.min,Math.min(sure?K.top:K.max,kmh));
   if(AUTO.car&&AUTO.car.tc) AUTO.car.tc.v=AUTO.kmh/3.6/TRAFFIC_SPEED; }
+/* =====================================================================
+   💷 SOLDI · FASE 3 — LA CORSA IN AUTO (5 dic 2026, Giacomo: «auto £3 +
+   £1 ogni 50 m, arrotondato ai 50p, The Beast doppio»; giro della citta'
+   «£5 a giro, The Beast £10»; «sì a tutto»). Le soglie per salire restano
+   quelle di prima (Nelson 1: quest del TechLab; The Beast: Nelson 1 +
+   ⭐3000): il prezzo si AGGIUNGE. Scelta la meta, il computer di bordo dice
+   la tariffa e la addebita sulla carta. Gratis: il giro finale della quest
+   del TechLab (AUTO.mode "finale" o quest in corso) e l'Open Day.
+   ===================================================================== */
+function tlAutoFare(R){ const k=(tlAutoF().id==="turbo")?2:1;
+  if(R.tour) return 500*R.tour*k;
+  let m=0; try{ _loopMeta(R.L); m=(R.L.L[R.di]-R.L.L[R.ei]+R.L.tot)%R.L.tot+(R.dEnd||0); }catch(e){}
+  return Math.ceil((300+m*2)/50)*50*k; }
+function tlAutoFree(){ if(moneyOff()) return true;
+  try{ return AUTO.mode==="finale" || (typeof Quest!=="undefined" && Quest.unit===UNIT_TECH && !!Quest.step); }catch(e){ return false; } }
 function tlAutoGo(P,Rpre){
+  const at=P.at&&P.at(); const R=Rpre||(at?tlAutoRoute(at,null):null);
+  if(!R || tlAutoFree()) return _tlAutoGoNow(P,R);
+  const c=tlAutoFare(R), nm=tlAutoName(), dove=R.tour?(R.tour===1?"one lap":R.tour+" laps")+" of the town":P.name;
+  const box=(t,it,btns)=>DialogueBox.open({ name:(tlAutoF().id==="turbo"?"\u{1F3CE}\uFE0F ":"\u{1F697} ")+nm, sub:"The fare", autoSpeak:true, ttsOpts:{ gender:"f" },
+    text:t, italian:it, buttons:btns });
+  if(!moneyCan(c)) return box("Sorry, you haven't got enough money for this ride. It's "+priceWords(c)+". Try a place nearer!",
+    "La corsa costa "+gbp(c)+", hai "+gbp(moneyBal())+". Scegli un posto pi\u00f9 vicino"+(R.tour?" o meno giri":"")+".",
+    [{ label:"OK", cls:"primary", act:()=>tlAutoAsk() }]);
+  box("The fare for "+dove+" is "+priceWords(c)+". It will be charged to your card. Shall we go?",
+    "La corsa costa "+gbp(c)+(R.tour?" (£"+(tlAutoF().id==="turbo"?10:5)+" a giro)":" (£3 + £1 ogni 50 m"+(tlAutoF().id==="turbo"?", doppio per The Beast":"")+")")+": si paga con la carta. Partiamo?",
+    [{ label:"\u{1F4B3} Yes, let's go!", cls:"primary", act:()=>moneyPay({ npc:null, icon:"\u{1F4B3}", sub:nm, tot:c, cash:false, what:nm+" \u00b7 "+dove,
+        fail:()=>tlAutoAsk(), done:res=>{ toast("\u{1F4B3} "+gbp(c)+" \u00b7 saldo "+gbp(res.after!=null?res.after:moneyBal()),3200); _tlAutoGoNow(P,R); } }) },
+     { label:"No, thanks.", cls:"ghost", act:()=>tlAutoAsk() }]);
+}
+function _tlAutoGoNow(P,Rpre){
   const at=P.at&&P.at(); const R=Rpre||(at?tlAutoRoute(at,null):null);
   if(!R){ toast("⚠️ "+tlAutoName()+": no route."); tlAutoEnd(null,false,true); return; }
   /* v501 (Giacomo: «se si deve fermare vicino al parco, parcheggia
