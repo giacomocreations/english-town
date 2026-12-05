@@ -13699,6 +13699,11 @@ function dinerTakeawayMenu(n){
 }
 function dinerTakeawayPay(n,food,drink){
   const c=Math.round(((food.p||0)+((drink&&drink.p)||0))*100);
+  /* 💷 5 dic 2026: l'asporto si paga prima di avere il sacchetto */
+  if(!moneyCan(c)) return DialogueBox.open({ npc:n, icon:"\u{1F4B7}", sub:DINER.name+" — take away", text:"Sorry, you haven't got enough money.",
+    italian:"Non bastano i soldi: hai "+gbp(moneyBal())+", servono "+gbp(c)+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
+  const pay=()=>moneyAskHow({ npc:n, sub:DINER.name+" — take away" }, cash=>moneyPay({ npc:n, icon:"\u{1F961}", sub:DINER.name+" — take away",
+    tot:c, cash, what:DINER.name+" (take away)", done:()=>done(), fail:()=>{} }));
   const done=()=>{
     let got=0; try{ got=Stars.awardCafeOrder(npcCardId(n),(_dnYear()<=1)?"cafeOrderReady":"cafeOrder"); }catch(e){}
     try{ TTS.say("Here's your bag. Enjoy your meal!"); }catch(e){}
@@ -13709,8 +13714,8 @@ function dinerTakeawayPay(n,food,drink){
         const cat=v=>DINER_MENU.mains.indexOf(v)>=0?"main":DINER_MENU.sides.indexOf(v)>=0?"side":"drink";
         try{ Needs.giveBag("diner",[food].concat(drink?[drink]:[]).map(v=>({ en:v.en, key:cat(v), v }))); }catch(e){} } }] });
   };
-  try{ pricePick({ npc:n, icon:"\u{1F9FE}", sub:DINER.name+" — take away", said:"That's "+priceWords(c)+", please.", price:c, next:done }); }
-  catch(e){ done(); }
+  try{ pricePick({ npc:n, icon:"\u{1F9FE}", sub:DINER.name+" — take away", said:"That's "+priceWords(c)+", please.", price:c, next:pay }); }
+  catch(e){ pay(); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -14126,6 +14131,16 @@ function _dinerSubmit(key,poi){
 /* ---- in cucina e ritorno col piatto ---- */
 function dinerKitchen(){
   const w=DINER.waiter, s=DINER.seat; if(!s) return;
+  /* 💷 5 dic 2026: i soldi si guardano PRIMA di cucinare. Se l'ordine costa
+     troppo: «Would you like something cheaper?» -> si rifa' l'ordine. */
+  const c=Math.round(dinerTotal(DINER.o)*100);
+  if(!moneyCan(c)) return moneyCheaper({ npc:w, sub:DINER.name, tot:c,
+    again:()=>{ DINER.o={ slip:{}, sbagli:0, tent:0 }; DINER.st="seated";
+      dinerAsk("drink",()=>dinerAsk("main",()=>dinerAsk("side",dinerKitchen)),
+        "OK! Have a look at the menu. Can I get you something to drink?","Va bene! Guarda il menu. Ti porto qualcosa da bere?"); },
+    no:()=>{ DINER.o={ slip:{}, sbagli:0, tent:0 };
+      DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"No problem! Come back another day.",
+        italian:"Niente ordine: torna un altro giorno.", buttons:[{ label:"Goodbye!", cls:"primary", act:()=>dinerStand() }] }); } });
   DINER.st="cooking";
   DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"Perfect! I'll be right back with your order.",
     italian:"Perfetto! Torno subito con la tua ordinazione.", html:dinerSlipHtml(DINER.o,false),
@@ -14147,6 +14162,13 @@ function _dinerCheckBack(){
 }
 function _dinerDessert(v){
   const w=DINER.waiter, s=DINER.seat; if(!s) return;
+  /* 💷 il dolce solo se bastano i soldi (il resto e' gia' nel conto) */
+  if(v && v.en!=="\u2014" && DINER.o && !moneyCan(Math.round(dinerTotal(DINER.o)*100))){
+    delete DINER.o.slip.dessert; DINER.st="eating2";
+    DialogueBox.open({ npc:w, icon:"\u{1F4B7}", sub:DINER.name, text:"Sorry, you haven't got enough money for a dessert. Just call me when you want the bill.",
+      italian:"Per il dolce non bastano i soldi ("+gbp(moneyBal())+"). Chiamami quando vuoi il conto (premi P).",
+      buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] });
+    dinerWaiterHome(); return; }
   if(v && v.en!=="\u2014"){
     DINER.st="dessert";
     DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"Coming right up!", italian:"Arriva subito!",
@@ -14177,6 +14199,12 @@ function dinerExtra(v){
   const o=DINER.o, s=DINER.seat, w=DINER.waiter; if(!o||!s) return;
   const cat=["drinks","mains","sides","desserts"].find(c=>DINER_MENU[c].indexOf(v)>=0)||"drinks";
   const key={ drinks:"drink", mains:"main", sides:"side", desserts:"dessert" }[cat];
+  /* 💷 il di piu' solo se bastano i soldi */
+  if(!moneyCan(Math.round((dinerTotal(o)+(v.p||0))*100))){ DINER.st="eating2";
+    DialogueBox.open({ npc:w, icon:"\u{1F4B7}", sub:DINER.name, text:"Sorry, you haven't got enough money for that. Just call me when you want the bill.",
+      italian:"Non bastano i soldi ("+gbp(moneyBal())+"). Chiamami quando vuoi il conto (premi P).",
+      buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] });
+    dinerWaiterHome(); return; }
   (o.extra=o.extra||[]).push(v);
   DINER.st="extra";
   DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"Sure! One "+v.en.toLowerCase()+", coming right up!",
@@ -14218,21 +14246,31 @@ function dinerPaid(v,late){
   const w=DINER.waiter, o=late?((DINER.debt&&DINER.debt.o)||DINER.o):DINER.o; if(!o) return;
   const cash=v && /cash/i.test(v.en);
   DINER.ate=true; DINER.wasOut=false;
+  /* 💷 5 dic 2026: si paga davvero (contanti: si sceglie la banconota e Ray
+     dice il resto). Si e' gia' mangiato: se i soldi non bastano, «on the
+     house» (force). Il debito si toglie subito, prima del dialogo. */
+  if(late){ DINER.debt=null; DINER.o=null; }
+  else DINER.st="paid";
+  moneyPay({ npc:w, icon:"\u{1F9FE}", sub:DINER.name, tot:Math.round(dinerTotal(o)*100), cash, what:DINER.name, force:true,
+    done:res=>_dinerPaidEnd(o,late,res) });
+}
+function _dinerPaidEnd(o,late,res){
+  const w=DINER.waiter, pay=payNoteHtml(Math.round(dinerTotal(o)*100),res);
   if(late){
     DINER.debt=null; DINER.o=null;
     DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name+" — paid",
-      text:(cash?"Thank you! Here's your change. ":"Thank you! ")+"Don't forget next time! Have a nice day!",
-      italian:"Grazie! "+(cash?"Ecco il resto. ":"")+"La prossima volta non dimenticarti! Buona giornata!",
-      html:dinerSlipHtml(o,true), buttons:[{ label:"Sorry! Goodbye!", cls:"primary", act:()=>{} }] });
+      text:"Thank you! Don't forget next time! Have a nice day!",
+      italian:"Grazie! La prossima volta non dimenticarti! Buona giornata!",
+      html:dinerSlipHtml(o,true)+pay, buttons:[{ label:"Sorry! Goodbye!", cls:"primary", act:()=>{} }] });
     dinerWaiterHome(); return;
   }
   const kind=(_dnYear()<=1)?"cafeOrderReady":(o.sbagli?"cafeOrderRetry":"cafeOrder");
   let got=0; try{ got=Stars.awardCafeOrder(npcCardId(w),kind); }catch(e){}
   DINER.st="paid";
   DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name+" — paid"+(got>0?"  ⭐ +"+got:""),
-    text:(cash?"Thank you! Here's your change. ":"Thank you! ")+"Have a nice day, and come back soon!",
-    italian:"Grazie! "+(cash?"Ecco il resto. ":"")+"Buona giornata, e torna presto!",
-    html:dinerSlipHtml(o,true),
+    text:"Thank you! Have a nice day, and come back soon!",
+    italian:"Grazie! Buona giornata, e torna presto!",
+    html:dinerSlipHtml(o,true)+pay,
     buttons:[{ label:"\u{1F44B} Goodbye! (stand up)", cls:"primary", act:()=>dinerStand() },
              { label:"\u{1F354} Something else, please!", act:()=>dinerOrderAgain() },
              { label:"Stay a bit", cls:"ghost", act:()=>{} }] });
@@ -15559,8 +15597,12 @@ function talkToNewsagent(npc){
 function buyGazette(npc,paid){
   const had=NEWS.has;
   /* v322: si paga anche il giornale, e il prezzo si ASCOLTA (pricePick) */
+  /* 💷 5 dic 2026: il giornale si paga davvero (£1.20) */
+  if(!had && !paid && !moneyCan(120)) return DialogueBox.open({ npc, icon:"\u{1F4B7}", sub:"Newsagent", text:"Sorry, you haven't got enough money.",
+    italian:"Non bastano i soldi: il giornale costa £1.20, hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
   if(!had && !paid) return pricePick({ npc, icon:"\u{1F4F0}", sub:"Newsagent", said:"Here you are. That's one pound twenty, please.",
-    price:120, next:()=>buyGazette(npc,true) });
+    price:120, next:()=>moneyAskHow({ npc, sub:"Newsagent" }, cash=>moneyPay({ npc, icon:"\u{1F4F0}", sub:"Newsagent", tot:120, cash,
+      what:"Newsagent", done:()=>buyGazette(npc,true), fail:()=>{} })) });
   newsGive();
   DialogueBox.open({ npc, icon:"\u{1F4F0}", sub:"Newsagent \u2014 High Street",
     text:had?"You've already got one! Here's today's Gazette anyway. Enjoy it!":"Here you are! Today's Gazette. Enjoy your reading!",
@@ -32611,11 +32653,22 @@ function mktTyped(o){
 }
 function shopCheckout(){
   if(!SHOP.cart || !SHOP.items.length || SHOP.paying) return;
+  /* 💷 5 dic 2026: prima della cassa, i soldi. Se non bastano Anna lo dice
+     e si sceglie cosa lasciare («I'll leave the cheese»). Questa e' la
+     spesa LIBERA: quella della quest (runShopping) non scala niente. */
+  { const tot0=SHOP.items.reduce((a,e)=>a+(mktPrice(e)||0),0);
+    if(!moneyCan(tot0)){ const npc0=(typeof ANNA!=="undefined")?ANNA:null; SHOP.paying=true;
+      moneyLeave({ npc:npc0, sub:"Checkout", items:SHOP.items.map(e=>({ name:mktName(e), price:mktPrice(e)||0 })),
+        done:keep=>{ SHOP.items=keep.map(i=>SHOP.items[i]); SHOP.paying=false; shopCheckout(); },
+        none:()=>{ SHOP.paying=false; shopReturnCart(); marketRestock(); shopTick(true);
+          DialogueBox.open({ npc:npc0, icon:"\u{1F6D2}", sub:"Checkout", text:"No problem! Come back another day.",
+            italian:"Niente spesa: i prodotti tornano sugli scaffali.", buttons:[{ label:"Bye!", cls:"primary", act:()=>{} }] }); } });
+      return; } }
   SHOP.paying=true; shopTick(true);
   const npc=(typeof ANNA!=="undefined")?ANNA:null, tot=SHOP.items.reduce((a,e)=>a+(mktPrice(e)||0),0);
   const typed=yrEnglish();                               // anni 2-3: si scrive
   const voice=(npc&&npc.gender)?{gender:npc.gender}:{};
-  let errors=0;
+  let errors=0, cash=false, payRes=null;           // 💷 come paga, e com'e' andata
   try{ const T=MARKET.till; const its=(SHOP.cart.__items||[]).slice();
     its.forEach((n,i)=>{ n.parent=T; n.position.set(0.05,0.93+Math.floor(i/6)*0.12,-1.15+(i%6)*0.26); n.rotation.set(0,0,0); }); SHOP.cart.__items=[]; }catch(e){}
   marketDisplay(["Items: "+SHOP.items.length,"TOTAL: ?"]);
@@ -32654,12 +32707,15 @@ function shopCheckout(){
     const q="Cash or card?";
     if(typed) return mktTyped({ npc, icon:"\u{1F4B3}", sub:"Checkout (4/4)", text:q, italian:"Di' come paghi: carta o contanti.",
       ph:"By ...", model:"By card, please. / In cash, please.", hint:"Say <b>by card</b> or <b>in cash</b>, and <b>please</b>.",
-      ok:v=>/\b(card|cash)\b/.test(v), next:e=>{ if(e) errors++; step5(); } });
+      ok:v=>{ cash=/\bcash\b/.test(v); return /\b(card|cash)\b/.test(v); }, next:e=>{ if(e) errors++; payNow(); } });
     DialogueBox.open({ npc, icon:"\u{1F4B3}", sub:"Checkout (4/4)", text:q, italian:"Componi: con la carta (by card) o in contanti (in cash), per favore.",
       tiles:{ tokens:["By","card,","please."], distractors:["In","cash,","you"], checkLabel:"\u2714 Rispondi",
-        onCheck:(w)=>{ const t=w.join(" "), ok=(t==="By card, please."||t==="In cash, please.");
+        onCheck:(w)=>{ const t=w.join(" "), ok=(t==="By card, please."||t==="In cash, please."); cash=(t==="In cash, please.");
           if(!ok) errors++; return ok?{ok:true,msg:"\u2713 Giusto!"}:{ok:false,msg:"Riprova!  \u{1F4A1} Inizia con: \"By card\u2026\" / \"In cash\u2026\""}; },
-        onSuccess:step5 } }); }
+        onSuccess:payNow } }); }
+  /* 💷 si paga davvero (contanti: la banconota e il resto) */
+  function payNow(){ moneyPay({ npc, icon:"\u{1F4B3}", sub:"Checkout", tot, cash, what:"The Market", force:true,
+    done:r=>{ payRes=r; step5(); } }); }
   function step5(){ marketDisplay(["PAID "+gbp(tot),"Thank you!"]);
     DialogueBox.open({ npc, icon:"\u{1F9FE}", sub:"Checkout",
       text:"Thank you! Here's your receipt. Have a nice day!", italian:"Saluta Anna.",
@@ -32673,7 +32729,7 @@ function shopCheckout(){
       +"<div style='text-align:center;font-weight:700'>THE MARKET</div><div style='text-align:center;font-size:12px'>fresh every day</div><hr>"
       +"<table style='width:100%;border-collapse:collapse'>"+rows+"</table><hr>"
       +"<table style='width:100%'><tr><td style='text-align:left'><b>TOTAL</b></td><td style='text-align:right'><b>"+gbp(tot)+"</b></td></tr>"
-      +"<tr><td style='text-align:left'>PAID</td><td style='text-align:right'>"+gbp(tot)+"</td></tr></table><hr>"
+      +"</table>"+(payLinesHtml(tot,payRes)||("<table style='width:100%'><tr><td style='text-align:left'>PAID</td><td style='text-align:right'>"+gbp(tot)+"</td></tr></table>"))+"<hr>"
       +"<div style='text-align:center;font-size:12px'>Thank you for shopping with us!</div></div>";
     try{ MARKET.till && MARKET.till.getChildren().filter(n=>/^cart_/.test(n.name)).forEach(n=>n.dispose()); }catch(e){}
     try{ Stars.awardShopping(errors===0); refreshStarHud(true); }catch(e){}
@@ -32721,6 +32777,7 @@ function teacherFreeShop(){
 function shopOpenFor(U){
   if(odOn() && U===UNIT8 && odAtt("clothes")) return true;        // v642: Open Day · 3 dic: solo nell'attivita' Clothes Shop
   if(typeof UNIT4!=="undefined" && U===UNIT4) return true;          // 🛒 2 dic: al Corner Shop si compra sempre (skate e monopattini compresi)
+  if(typeof UNIT8!=="undefined" && U===UNIT8) return true;          // 💷 5 dic: anche da Nina (ora e' l'unico modo di avere vestiti nuovi; le soglie bastano)
   try{ if(Student.teacher) return true; }catch(e){}
   try{ return !!Progress.get(U.id).done; }catch(e){ return false; }
 }
@@ -32791,12 +32848,132 @@ function shopLine(o){
   ask();
 }
 /* lo scontrino (stesso aspetto di quello del Market) */
-function shopReceiptHtml(title,sub,rows,tot){
+function shopReceiptHtml(title,sub,rows,tot,res){      // 💷 res: come si e' pagato (moneyPay)
   return "<div style='font:14px/1.5 ui-monospace,monospace;background:#fffef8;border:1px dashed #b9b2a0;padding:10px 14px;max-width:320px;margin:0 auto'>"
     +"<div style='text-align:center;font-weight:700'>"+title+"</div><div style='text-align:center;font-size:12px'>"+sub+"</div><hr>"
     +"<table style='width:100%;border-collapse:collapse'>"+rows.map(r=>"<tr><td style='text-align:left'>"+_escHtml(r[0])+"</td><td style='text-align:right'>"+gbp(r[1])+"</td></tr>").join("")+"</table><hr>"
-    +"<table style='width:100%'><tr><td style='text-align:left'><b>TOTAL</b></td><td style='text-align:right'><b>"+gbp(tot)+"</b></td></tr></table><hr>"
+    +"<table style='width:100%'><tr><td style='text-align:left'><b>TOTAL</b></td><td style='text-align:right'><b>"+gbp(tot)+"</b></td></tr></table>"+payLinesHtml(tot,res)+"<hr>"
     +"<div style='text-align:center;font-size:12px'>Thank you for shopping with us!</div></div>";
+}
+/* =====================================================================
+   💷 SOLDI · FASE 2 — IL PAGAMENTO, UGUALE IN TUTTI I NEGOZI
+   (5 dic 2026, Giacomo: «Contanti/carta: con i contanti calcola il resto e
+   mostralo. Scontrino con totale, contanti, resto, saldo»).
+   Si chiama DOPO il «cash or card?» che ogni negozio fa a modo suo:
+     · carta    -> si paga e basta;
+     · contanti -> si sceglie la banconota da dare (le giuste e una che non
+       basta: «That's not enough!»), chi vende dice il resto a voce.
+   Senza soldi: «Sorry, you haven't got enough money.» — ma i negozi lo
+   controllano PRIMA (moneyCan), prima di mangiare o di andare alla cassa.
+   ⚠️ LE QUEST NON PASSANO DI QUI. Market (runShopping), Clothes Shop e
+   Corner Shop hanno nelle quest i loro dialoghi, che non scalano niente:
+   la quest non si blocca mai per i soldi. Qui arriva solo lo shopping
+   libero, fuori dalle quest, e il cibo (café, diner, Green Table), che non
+   e' mai dentro una quest.
+   ⚠️ Open Day: niente soldi, come prima (moneyOff).
+   ===================================================================== */
+function moneyOff(){ try{ return odOn(); }catch(e){ return false; } }
+function moneyCan(p){ if(moneyOff()) return true; try{ return Wallet.canPay(p); }catch(e){ return true; } }
+function moneyBal(){ try{ return Wallet.balance(); }catch(e){ return 0; } }
+/* quanto dare in contanti: le cifre «tonde» che coprono il totale, piu'
+   una che NON basta (l'errore vero: £5 per £7.40) */
+function moneyNotes(tot){
+  const up=u=>Math.ceil(tot/u)*u, ok=[];
+  [100,500,1000,2000,5000,10000].forEach(u=>{ const v=up(u); if(v>=tot && ok.indexOf(v)<0) ok.push(v); });
+  const giuste=ok.slice(0,3);
+  let poco=Math.floor((tot-1)/500)*500; if(poco<=0) poco=Math.floor((tot-1)/100)*100;
+  return { giuste, poco:(poco>0 && poco<tot)?poco:0 };
+}
+function moneyNoteLabel(v){ return v>=500 ? "\u{1F4B7} "+gbp(v) : "\u{1FA99} "+gbp(v); }
+/* «Cash or card?»: per i negozi che non lo chiedevano (Corner Shop, café,
+   asporto del diner, bar del Green Table) */
+function moneyAskHow(o,next){
+  if(moneyOff()) return next(false);
+  DialogueBox.open({ npc:o.npc, icon:"\u{1F4B3}", sub:o.sub, text:"Cash or card?",
+    italian:"Come paghi? Con la carta (by card) o in contanti (in cash).",
+    choices:[ { label:"\u{1F4B7} In cash, please.", act:()=>next(true) },
+              { label:"\u{1F4B3} By card, please.", act:()=>next(false) } ] });
+}
+/* o = { npc, icon, sub, tot (pence), cash, what (per «My money»),
+         done(res), fail() , force }
+   res = { od } | { method:"cash"|"card", given, change, after }
+   force = il cibo e' gia' stato mangiato (diner, Green Table): se per un
+   caso raro i soldi non bastano piu', «it's on the house» e niente blocco */
+function moneyPay(o){
+  const tot=Math.round(o.tot||0);
+  if(moneyOff() || tot<=0) return o.done({ od:true });
+  if(!Wallet.canPay(tot)){
+    if(o.force) return o.done({ house:true, after:moneyBal() });
+    DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub, text:"Sorry, you haven't got enough money.",
+      italian:"Non hai abbastanza soldi: hai "+gbp(moneyBal())+", servono "+gbp(tot)+".",
+      buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{ if(o.fail) o.fail(); } }] });
+    return; }
+  /* con force (il cibo e' gia' in tavola) si addebita SUBITO: se la finestra
+     della banconota si chiude per caso, il conto e' comunque pagato */
+  let preso=false;
+  if(o.force){ Wallet.spend(tot, o.what||""); preso=true; }
+  const pay=(given)=>{
+    const change=given ? given-tot : 0;
+    if(!preso){ Wallet.spend(tot, o.what||""); preso=true; }
+    const res={ method:given?"cash":"card", given:given||tot, change, after:Wallet.balance() };
+    if(given && change>0){ const said="Here's your change: "+priceWords(change)+".";
+      DialogueBox.open({ npc:o.npc, icon:"\u{1FA99}", sub:o.sub, text:said,
+        italian:"Ecco il resto: "+gbp(change)+" (hai dato "+gbp(given)+", il totale è "+gbp(tot)+").",
+        buttons:[{ label:"Thank you!", cls:"primary", act:()=>o.done(res) }] }); }
+    else o.done(res);
+  };
+  if(!o.cash) return pay(0);
+  const N=moneyNotes(tot), opts=shuffle(N.giuste.concat(N.poco?[N.poco]:[]));
+  let errs=0;
+  const ask=()=>DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub,
+    text:"That's "+priceWords(tot)+", please.",
+    italian:"Paghi in contanti: quanto dai? Scegli soldi che bastino ("+gbp(tot)+").",
+    choices:opts.map(v=>({ label:moneyNoteLabel(v), act:()=>{
+      if(v<tot){ errs++; toast("❌ That's not enough! · Non basta: il totale è "+gbp(tot),3200);
+        if(errs>=2) return pay(N.giuste[0]); return ask(); }
+      pay(v); } })) });
+  ask();
+}
+/* le righe del pagamento per gli scontrini: CASH / CHANGE o CARD, BALANCE */
+function payLinesHtml(tot,res){
+  if(!res || res.od) return "";
+  const r=(a,b)=>"<tr><td style='text-align:left'>"+a+"</td><td style='text-align:right'>"+b+"</td></tr>";
+  let h="<table style='width:100%'>";
+  if(res.house) h+=r("ON THE HOUSE",gbp(tot));
+  else if(res.method==="cash") h+=r("CASH",gbp(res.given))+r("CHANGE",gbp(res.change));
+  else h+=r("CARD",gbp(tot));
+  h+=r("<b>BALANCE</b>","<b>"+gbp(res.after)+"</b>");
+  return h+"</table>";
+}
+/* sotto i foglietti di café, diner e Green Table (che non sono scontrini) */
+function payNoteHtml(tot,res){ const t=payLinesHtml(tot,res); if(!t) return "";
+  return "<div style='font:13px/1.5 ui-monospace,monospace;background:#fffef8;border:1px dashed #b9b2a0;padding:6px 12px;margin-top:8px'>"+t+"</div>"; }
+/* troppa roba nel carrello o nel cestino: si sceglie cosa lasciare.
+   o = { npc, sub, items:[{ name, price }], done(indici tenuti), none() } */
+function moneyLeave(o){
+  const keep=o.items.map((x,i)=>i);
+  const step=()=>{
+    if(!keep.length) return o.none();
+    const tot=keep.reduce((a,i)=>a+o.items[i].price,0);
+    if(moneyCan(tot)) return o.done(keep.slice());
+    const seen={}, ch=[];
+    keep.forEach(i=>{ const n=o.items[i].name; if(seen[n]) return; seen[n]=1;
+      ch.push({ label:"I'll leave the "+n+".", act:()=>{ keep.splice(keep.indexOf(i),1); step(); } }); });
+    ch.push({ label:"Sorry, I'll leave it all.", cls:"ghost", act:()=>{ keep.length=0; o.none(); } });
+    DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub,
+      text:"Sorry, you haven't got enough money. That's "+priceWords(tot)+". What would you like to leave?",
+      italian:"Non bastano i soldi: hai "+gbp(moneyBal())+", la spesa costa "+gbp(tot)+". Scegli cosa lasciare.",
+      choices:ch });
+  };
+  step();
+}
+/* al ristorante: l'ordine costa troppo -> «Would you like something cheaper?» */
+function moneyCheaper(o){
+  DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub,
+    text:"Sorry, you haven't got enough money for all that. Would you like something cheaper?",
+    italian:"Hai "+gbp(moneyBal())+", l'ordine costa "+gbp(o.tot)+". Vuoi ordinare qualcosa che costi meno?",
+    choices:[ { label:"Yes, please.", act:()=>o.again() },
+              { label:"No, thank you.", cls:"ghost", act:()=>o.no() } ] });
 }
 /* La voce «🛍️ I'd like to buy something» in cima al dialogo di Nina e di
    Sam, fuori dalle quest. Ritorna true se ha aperto il menu. */
@@ -32861,10 +33038,13 @@ function clothesCats(){
   return C.filter(c=>c.items.length);
 }
 /* il prezzo di un capo: fisso per capo (si ritrova uguale), .00 / .50 / .99 */
+/* 💷 5 dic 2026: il prezzo viene dal LISTINO (lo stesso della Teca e
+   dell'armadio). clothesKid: il capo del negozio come lo chiama Owned. */
+function clothesKid(it){ const t=String(it.id||""), i=t.indexOf(":"), k=t.slice(0,i), id=t.slice(i+1);
+  return k==="bottom" ? ["bot", Look.rig()+":"+id] : [k, id]; }
 function clothesPrice(cat,item){
-  let h=0; const t=item.id; for(let i=0;i<t.length;i++) h=(h*31+t.charCodeAt(i))>>>0;
-  const tail=[0,50,99][h%3];
-  const p=cat.base+(h%6)*200+(tail===99?-1:tail);
+  const kid=clothesKid(item);
+  const p=itemPrice(kid[0],kid[1]);
   return odOn() ? Math.max(1,Math.round(p/100))*100 : p;   // v645: Open Day, sterline intere («twenty-two pounds»)
 }
 /* v323c (Giacomo: «il dialogo non e' coerente: prima chiedi cosa comprare
@@ -33065,12 +33245,16 @@ function startClothesShop(npc){
 function clothesShow(c){
   /* v323g: dopo «Can I see another one?» non si ripropongono i capi gia' provati */
   const nuovi=c.items.filter(it=>CSHOP.tried.indexOf(it.id)<0);
-  const npc=CSHOP.npc, show=shuffle((nuovi.length?nuovi:c.items).slice()).slice(0,3);
+  /* 💷 5 dic: prima i capi IN VENDITA per te, poi quelli ancora chiusi (si
+     provano, non si comprano), per ultimi quelli che hai gia' */
+  const rank=it=>{ if(moneyOff()) return 0; const k=clothesKid(it);
+    return Owned.has(k[0],k[1]) ? 2 : (Owned.unlocked(k[0],k[1]) ? 0 : 1); };
+  const npc=CSHOP.npc, show=shuffle((nuovi.length?nuovi:c.items).slice()).sort((a,b)=>rank(a)-rank(b)).slice(0,3);
   CSHOP.cat=c;
   DialogueBox.open({ npc, icon:"\u{1F457}", sub:"Shopping with Nina",
     text:"We've got these "+(c.pl?c.noun:(c.noun==="scarf"?"scarves":c.noun+"s"))+". Which one do you like?",
     italian:"Scegli il capo che ti piace.",
-    choices:show.map(it=>({ label:it.en, act:()=>clothesTry(c,it) })) });
+    choices:show.map(it=>({ label:it.en+({ 1:"  \u{1F512}", 2:"  \u2713 yours" }[rank(it)]||""), act:()=>clothesTry(c,it) })) });
 }
 /* 3 · Can I try it on? -> la taglia -> il camerino */
 function clothesTry(c,it){
@@ -33186,27 +33370,76 @@ function clothesAtCounter(npc){
 }
 /* il pagamento: «How are you paying?» E' una domanda diretta: risposta obbligata */
 function clothesPay(c,it,justPriced){
-  const npc=CSHOP.npc, price=clothesPrice(c,it);
+  const npc=CSHOP.npc, price=clothesPrice(c,it), P=c.pl, O=P?"them":"it";
+  /* 💷 5 dic 2026: si compra solo cio' che e' IN VENDITA per te (soglia
+     raggiunta), che non hai gia', e se i soldi bastano */
+  const kid=clothesKid(it);
+  if(!moneyOff()){
+    const nina=(text,italian)=>DialogueBox.open({ npc, icon:"\u{1F457}", sub:"Shopping with Nina", text, italian,
+      choices:[ { label:"Can I see another one?", act:()=>clothesAnother() },
+                { label:"No, thank you. Bye!", cls:"ghost", act:()=>clothesBye("No problem! Come back soon!") } ] });
+    if(Owned.has(kid[0],kid[1])) return nina("But you've already got "+O+"! Would you like to see another one?",
+      "Ce l'hai gi\u00e0: \u00e8 nel tuo armadio e nella Teca.");
+    if(!Owned.unlocked(kid[0],kid[1])) return nina("Sorry, "+(P?"they aren't":"it isn't")+" on sale for you yet.",
+      "Non \u00e8 ancora in vendita per te. Ti serve: "+Owned.lockLabel(kid[0],kid[1])+".");
+    if(!moneyCan(price)) return nina("Sorry, you haven't got enough money.",
+      "Costa "+gbp(price)+" e hai "+gbp(moneyBal())+". Guadagna altre \u2b50 (ogni stella vale 50p) e torna!");
+  }
   shopLine({ npc, icon:"\u{1F4B3}", sub:"Shopping with Nina", text:(justPriced?"OK! ":"Great! ")+"How are you paying?",
     italian:"Di' come paghi: con la carta o in contanti.",
     right:["I'm paying by card.","I'm paying with cash."], wrong:["I'm pay by card."],
     ok:v=>/\b(card|cash)\b/.test(v), ph:"I'm paying ...", model:"I'm paying by card.", hint:"<b>I'm paying</b> by card / with cash.",
     next:(v,e)=>{ CSHOP.errors+=e||0;
+      moneyPay({ npc, icon:"\u{1F4B3}", sub:"Shopping with Nina", tot:price, cash:/\bcash\b/.test(v||""), what:it.en,
+        fail:()=>clothesBye("No problem! Come back soon!"),
+        done:res=>{
       try{ Stars.awardShopping(CSHOP.errors===0); refreshStarHud(true); }catch(err){}
-      const html=shopReceiptHtml("THE CLOTHES SHOP","style for everyone",[[it.en+(c.__size?" ("+c.__size+")":""),price]],price);
-      /* v642: in Open Day il capo pagato resta addosso, anche fuori dal negozio */
-      const tieni=odOn(); if(tieni){ try{ Look.tryOn(it.tryo); Look.keep(); applyLook(); }catch(err){} }
+      const html=shopReceiptHtml("THE CLOTHES SHOP","style for everyone",[[it.en+(c.__size?" ("+c.__size+")":""),price]],price,res);
+      /* v642: in Open Day il capo pagato resta addosso, anche fuori dal negozio.
+         💷 5 dic 2026: ora per TUTTI: pagato = tuo, lo porti via addosso */
+      if(!odOn()) try{ Owned.give(kid[0],kid[1]); }catch(err){}
+      try{ Look.tryOn(it.tryo); Look.keep(); applyLook(); }catch(err){}
       clothesReset();
       QModal.open({ title:"\u{1F9FE} Your receipt", sub:"",
         html:html+'<div style="text-align:center;margin-top:10px;font-size:13px;color:#6b7780">\u{1F6CD}️ Shopping in inglese fatto! '
-          +(tieni?"Ce l'hai addosso: fatti vedere in città! \u{1F60E}":"Per indossarlo in città, sbloccalo nella \u{1F48E} Teca.")+'</div>',
-        buttons:[{ label:"Thank you, bye!", cls:"primary" }] }); } });
+          +"\u00c8 tuo: ce l'hai addosso, e lo ritrovi nella \u{1F48E} Teca e nell'armadio di casa. \u{1F60E}"+'</div>',
+        buttons:[{ label:"Thank you, bye!", cls:"primary" }] }); } }); } });
 }
 
 /* ---- IL CORNER SHOP: il cestino e la cassa di Sam -------------------- */
+/* 💷 5 dic 2026: con i soldi veri, skate e monopattini ai prezzi decisi
+   con Giacomo (skate £60, City £179.99, Sport £299.99, Turbo £499.99) e le
+   cuffie del guardaroba al prezzo del LISTINO. Il Gaming headset sta sullo
+   stesso scaffale delle cuffie (si sceglie quale, vedi cornerPick). */
 const CORNER_PRICES={ "schoolbag":1899, "comic":350, "watch":2500, "camera":4599, "mobile phone":8999,
-                      "headphones":2999, "skateboard":2000, "guitar":7500,
-                      "city scooter":9999, "sport scooter":14999, "turbo scooter":24999 };   // 🛴 i monopattini della pedana (rideStand)
+                      "headphones":3999, "gaming headset":4000, "skateboard":6000, "guitar":7500,
+                      "city scooter":17999, "sport scooter":29999, "turbo scooter":49999 };   // 🛴 i monopattini della pedana (rideStand)
+/* cio' che dal Corner Shop finisce nel guardaroba (accessorio della Teca) */
+const CORNER_WEAR={ "headphones":"headphones", "gaming headset":"headset" };
+/* 💷 nel cestino va solo cio' che e' IN VENDITA per te: mezzi e cuffie a
+   soglia raggiunta e non gia' tuoi. add(e) lo mette davvero nel cestino. */
+function cornerPick(e,add){
+  if(moneyOff()) return add(e);
+  const R=rideDef(RIDE_SHOP_EN[e.en]||"");
+  if(R){
+    if(CORNER.items.some(x=>x.en===e.en)) return toast(R.ic+" It's already in your trolley! \u00b7 Ce l'hai gi\u00e0 nel carrello",3200);
+    if(rideOwned(R)) return toast(R.ic+" You've already got one! \u00b7 Ce l'hai gi\u00e0",3200);
+    if(!rideOpen(R)) return toast("\u{1F512} Sorry, it isn't on sale for you yet \u00b7 Non \u00e8 ancora in vendita per te: servono \u2b50 "
+      +R.req.stars+(R.alt?" ("+R.alt.it+")":""),5600);
+    return add(e); }
+  if(e.en==="headphones"){
+    const ok=[["headphones","\u{1F3A7} Headphones"],["gaming headset","\u{1F3AE} Gaming headset"]]
+      .filter(q=>Owned.unlocked("acc",CORNER_WEAR[q[0]]) && !Owned.has("acc",CORNER_WEAR[q[0]]) && !CORNER.items.some(x=>x.en===q[0]));
+    if(!ok.length){
+      if(Owned.has("acc","headphones")) return toast("\u{1F3A7} You've already got them! \u00b7 Le hai gi\u00e0",3200);
+      return toast("\u{1F512} Sorry, they aren't on sale for you yet \u00b7 Non sono ancora in vendita per te: "+Owned.lockLabel("acc","headphones"),5600); }
+    const take=en=>add(Object.assign({},e,{ en }));
+    if(ok.length===1) return take(ok[0][0]);
+    DialogueBox.open({ npc:(typeof SAM!=="undefined"?SAM:null), icon:"\u{1F3A7}", sub:"Corner Shop", text:"Which ones would you like?",
+      italian:"Quali prendi?", choices:ok.map(q=>({ label:q[1]+" \u00b7 "+gbp(CORNER_PRICES[q[0]]), act:()=>take(q[0]) })) });
+    return; }
+  add(e);
+}
 const CORNER={ on:false, items:[], inters:[], basket:null, stack:null, carryObs:null, mode:"", park:null };
 /* v496 (Giacomo, 31 ott: «per gli oggetti piu' grandi bisogna prendere il
    trolley, come nel market: nel basket la chitarra si rimpicciolisce e fa
@@ -33289,10 +33522,10 @@ function cornerInit(){
       interact:()=>{ if(!CORNER.on) return;
         if(big && CORNER.mode==="basket"){ toast("\u{1F6D2} It's too big for the basket! Take the trolley.",3800); return; }
         if(CORNER.items.length>=8){ toast((CORNER.mode==="trolley"?"\u{1F6D2}":"\u{1F9FA}")+" Your "+cornerCosa()+" is full! Go to Sam."); return; }
-        CORNER.items.push(e);
-        try{ const cp=cartAdd(CORNER.basket,{ en:e.en, mesh:e.mesh, grande:big }); if(cp) [cp].concat(cp.getChildMeshes()).forEach(m=>{ m.alwaysSelectAsActiveMesh=true; }); }catch(err){}
-        toast((CORNER.mode==="trolley"?"\u{1F6D2} ":"\u{1F9FA} ")+e.en+" — in your "+cornerCosa()); cornerTick();
-        try{ rideShopNote(e.en); }catch(err){} } })); });
+        cornerPick(e, e2=>{ CORNER.items.push(e2);           // 💷 solo cio' che e' in vendita per te
+        try{ const cp=cartAdd(CORNER.basket,{ en:e2.en, mesh:e2.mesh, grande:big }); if(cp) [cp].concat(cp.getChildMeshes()).forEach(m=>{ m.alwaysSelectAsActiveMesh=true; }); }catch(err){}
+        toast((CORNER.mode==="trolley"?"\u{1F6D2} ":"\u{1F9FA} ")+e2.en+" — in your "+cornerCosa()); cornerTick();
+        try{ rideShopNote(e2.en); }catch(err){} }); } })); });
   try{ rideStandItem(); }catch(err){}                                 // 🛴 il monopattino dell'espositore
 }
 /* il cestino in mano. v323d (Giacomo: «le mani un po' piu' su sulla
@@ -33467,7 +33700,13 @@ function cornerCheckout(npc){
       italian:(tr?"Il carrello":"Il cestino")+" è vuoto: prendi qualcosa dagli scaffali (P).",
       buttons:[{ label:"OK!", cls:"primary", act:()=>{} }, { label:"Put the "+cornerCosa()+" back", cls:"ghost", act:()=>cornerDropBasket() }] }); return; }
   const tot=its.reduce((a,e)=>a+CORNER_PRICES[e.en],0), P=n>1;
-  let errors=0; const add=e=>{ errors+=e||0; };
+  /* 💷 5 dic 2026: i soldi prima della cassa; se non bastano si sceglie cosa lasciare */
+  if(!moneyCan(tot)) return moneyLeave({ npc, sub:"Corner Shop", items:its.map(e=>({ name:e.en, price:CORNER_PRICES[e.en] })),
+    done:keep=>{ CORNER.items=keep.map(i=>its[i]); cornerTick(); cornerCheckout(npc); },
+    none:()=>{ cornerDropBasket();
+      DialogueBox.open({ npc, icon:"\u{1F6D2}", sub:"Corner Shop", text:"No problem! Come back another day.",
+        italian:"Niente spesa: le cose tornano sugli scaffali.", buttons:[{ label:"Bye!", cls:"primary", act:()=>{} }] }); } });
+  let errors=0, cash=false; const add=e=>{ errors+=e||0; };
   shopLine({ npc, icon, sub:"Corner Shop (1/4)", text:"Hello! Have you got everything?", italian:"Rispondi di sì con la risposta breve (have got).",
     right:["Yes, I have."], wrong:["Yes, I've.","Yes, I got."], ok:v=>/\byes\b.*\bi have\b/.test(v)||/^yes,? i have/.test(v),
     ph:"Yes, ...", model:"Yes, I have.", hint:"Yes, <b>I have</b>.", next:(v,e)=>{ add(e);
@@ -33476,16 +33715,24 @@ function cornerCheckout(npc){
       right:[ok], wrong:P?["How many are they?","How much they are?"]:["How many is it?","How much it is?"],
       ok:v=>(P?/how much are they/:/how much is it/).test(v), ph:"How much ...", model:ok, hint:"<b>"+ok+"</b>", next:(v,e)=>{ add(e);
       pricePick({ npc, icon:"\u{1F4B7}", sub:"Corner Shop (3/4)", said:"That's "+priceWords(tot)+", please.", price:tot, next:t=>{ add(t?1:0);
+        moneyAskHow({ npc, sub:"Corner Shop" }, c=>{ cash=c;                   // 💷 contanti o carta
         shopLine({ npc, icon, sub:"Corner Shop (4/4)", text:"\u{1F4AC} Your answer:", italian:"Dai i soldi a Sam: che cosa dici?",
           right:["Here you are."], wrong:["Here are you.","There you is."], ok:v=>/here you are/.test(v),
           ph:"Here ...", model:"Here you are.", hint:"<b>Here you are</b>.", next:(v,e)=>{ add(e);
+          moneyPay({ npc, icon:"\u{1F4B3}", sub:"Corner Shop", tot, cash, what:"Corner Shop", force:true, done:res=>{
           let got=0; try{ got=Stars.awardShopping(errors===0); refreshStarHud(true); }catch(err){}
           const rows={}; its.forEach(x=>{ rows[x.en]=(rows[x.en]||0)+1; });
           const R=Object.keys(rows).map(k=>[(rows[k]>1?rows[k]+" x ":"")+k, CORNER_PRICES[k]*rows[k]]);
           cornerDropBasket();
-          QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html:shopReceiptHtml("CORNER SHOP","my things · since 2026",R,tot),
+          /* 💷 pagato = tuo: le cuffie nel guardaroba, il resto in «My things» */
+          let nota="";
+          if(!moneyOff()) its.forEach(x=>{ try{
+            if(CORNER_WEAR[x.en]){ Owned.give("acc",CORNER_WEAR[x.en]); nota="\u{1F3A7} Sono tue: indossale dalla \u{1F48E} Teca o dalla cassettiera di casa."; }
+            else if(!RIDE_SHOP_EN[x.en]) Owned.give("thing",x.en); }catch(err){} });
+          QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html:shopReceiptHtml("CORNER SHOP","my things · since 2026",R,tot,res)
+              +(nota?'<div style="text-align:center;margin-top:10px;font-size:13px;color:#6b7780">'+nota+'</div>':''),
             buttons:[{ label:"Thanks, bye!", cls:"primary" }] });
-          try{ rideAfterCheckout(its); }catch(err){} } }); } }); } }); } });   // 🛹🛴 pagati: sono tuoi
+          try{ rideAfterCheckout(its); }catch(err){} } }); } }); }); } }); } }); } });   // 🛹🛴 pagati: sono tuoi
 }
 /* uscendo dal negozio: si toglie il capo del camerino, il cestino torna a posto */
 setInterval(()=>{
@@ -42799,16 +43046,26 @@ function runCafeOrder(){
   if(o.idx>=CAFE_TURNS.length){
     const anno=(function(){ try{ return studentYear(); }catch(e){ return 1; } })();
     const kind=(anno<=1)?"cafeOrderReady":(o.sbagli?"cafeOrderRetry":"cafeOrder");
-    let got=0; try{ got=Stars.awardCafeOrder(npcCardId(npc), kind); }catch(e){}
     const c=Math.round(cafeTotale(o)*100);
+    /* 💷 5 dic 2026 (Giacomo: «Se non bastano i soldi: Sorry, you haven't got
+       enough money»): l'ordine si controlla PRIMA di prepararlo. Se costa
+       troppo si rifa' l'ordine con qualcosa di piu' economico. */
+    if(!moneyCan(c)){ moneyCheaper({ npc, sub:o.luogo.nome, tot:c,
+        again:function(){ _CAFE=cafeInit(npc); runCafeOrder(); },
+        no:function(){ _CAFE=null; DialogueBox.open({ npc, icon:"\u2615", sub:o.luogo.nome, text:"No problem! See you soon.",
+          italian:"Niente ordine questa volta.", buttons:[{ label:"Bye!", cls:"primary", act:function(){} }] }); } });
+      return; }
+    let got=0; try{ got=Stars.awardCafeOrder(npcCardId(npc), kind); }catch(e){}
     /* v322: il totale prima si ASCOLTA (pricePick), poi lo scontrino */
     pricePick({ npc, icon:"\u2615", sub:o.luogo.nome, said:"Perfect! That's "+priceWords(c)+", please.", price:c, next:function(){
+      moneyAskHow({ npc, sub:o.luogo.nome }, function(cash){                  // 💷 contanti o carta
+      moneyPay({ npc, icon:"\u2615", sub:o.luogo.nome, tot:c, cash, what:o.luogo.nome, force:true, done:function(res){
       DialogueBox.open({ npc, icon:"\u2615", sub:o.luogo.nome+" \u2014 order complete"
           +(got>0?"  \u2b50 +"+got:""),
         text:"Here you are \u2014 enjoy!",
         italian:"Ordine completo! Te lo prepara e lo posa sul bancone: vai a prenderlo (P).",
-        html: cafeSlipHtml(o),
-        buttons:[{ label:"Thank you!", cls:"primary", act:function(){ _CAFE=null; cafeServe(npc,o); } }] }); } });
+        html: cafeSlipHtml(o)+payNoteHtml(c,res),
+        buttons:[{ label:"Thank you!", cls:"primary", act:function(){ _CAFE=null; cafeServe(npc,o); } }] }); } }); }); } });
     return;
   }
   /* 3 dic: turno gia' preso prima (ordAltroTurno): si salta */
@@ -58257,8 +58514,10 @@ function gtDebtAsk(n){
   DialogueBox.open({ npc:n, icon:"\u{1F9FE}", sub:who+" — the bill", text:"Excuse me! I think you've forgotten to pay the bill.",
     italian:"Scusa! Credo che tu abbia dimenticato di pagare il conto.", html:gtSlipHtml(o,true),
     choices:[ { label:"Oh, I'm so sorry! Here you are.", act:()=>setTimeout(()=>pricePick({ npc:n, icon:"\u{1F9FE}", sub:who+" — the bill", said:"That's "+priceWords(c)+", please.", price:c,
-      next:()=>{ GT.debt=null; DialogueBox.open({ npc:n, icon:"\u{1F33F}", sub:who, text:"Thank you! Have a lovely day.", italian:"Grazie! Buona giornata. (pagato in ritardo: niente stelle)",
-        buttons:[{ label:"Goodbye!", cls:"primary", act:()=>gtChaseHome() }] }); } }),260) } ] });
+      next:()=>{ GT.debt=null;                                         // 💷 il debito si paga davvero
+        moneyAskHow({ npc:n, sub:who }, cash=>moneyPay({ npc:n, icon:"\u{1F9FE}", sub:who, tot:c, cash, what:"The Green Table", force:true, done:res=>
+        DialogueBox.open({ npc:n, icon:"\u{1F33F}", sub:who, text:"Thank you! Have a lovely day.", italian:"Grazie! Buona giornata. (pagato in ritardo: niente stelle)",
+          html:payNoteHtml(c,res), buttons:[{ label:"Goodbye!", cls:"primary", act:()=>gtChaseHome() }] }) })); } }),260) } ] });
 }
 /* ------------------------------------------------------------------ */
 /* v626 (Giacomo: «se prendi qualcosa ed esci senza pagare, il cameriere
@@ -58492,6 +58751,14 @@ function gtAfterMain(v){
 /* ---- in cucina e ritorno: prima bevanda e antipasto, poi il principale ---- */
 function gtKitchen(){
   const w=GT.waiter, s=GT.seat, o=GT.o; if(!s||!o) return;
+  /* 💷 5 dic 2026: i soldi PRIMA di cucinare (la prenotazione resta valida) */
+  const cc=Math.round(gtTotal(o)*100);
+  if(!moneyCan(cc)) return moneyCheaper({ npc:w, sub:"Marco", tot:cc,
+    again:()=>{ GT.o={ slip:{}, sbagli:0, tent:0, formal:0, asked:{}, booked:o.booked, special:false, served:false }; GT.st="seated";
+      gtAsk("drink",()=>gtAsk("starter",gtAskMain),"Of course. Have another look at the menu. May I bring you something to drink?","Certo. Guarda di nuovo il menu. Cosa desideri da bere?"); },
+    no:()=>{ GT.o={ slip:{}, sbagli:0, tent:0, formal:0, asked:{}, booked:false, special:false, served:false };
+      DialogueBox.open({ npc:w, icon:"\u{1F33F}", sub:"Marco", text:"No problem at all. We hope to see you another day!",
+        italian:"Nessun problema: torna un altro giorno.", buttons:[{ label:"Goodbye!", cls:"primary", act:()=>gtStand() }] }); } });
   const hasStarter=o.slip.starter && o.slip.starter.en!=="—";
   GT.st="cooking";
   DialogueBox.open({ npc:w, icon:"\u{1F33F}", sub:"Marco", text:hasStarter?"Excellent choice! I'll bring your drink and your starter first.":"Excellent choice! I'll be right back with your order.",
@@ -58519,6 +58786,13 @@ function gtMainDone(){ const s=GT.seat; if(!s || GT.st!=="eating") return;
   gtLater(2200,()=>gtWaiterTo(s.t,()=>{ if(GT.st!=="eating") return; gtAsk("dessert",gtDessert); })); }
 function gtDessert(v){
   const w=GT.waiter, s=GT.seat; if(!s) return;
+  /* 💷 il dolce solo se bastano i soldi */
+  if(v && v.en!=="—" && GT.o && !moneyCan(Math.round(gtTotal(GT.o)*100))){
+    delete GT.o.slip.dessert; GT.st="eating2";
+    DialogueBox.open({ npc:w, icon:"\u{1F4B7}", sub:"Marco", text:"I'm sorry, you haven't got enough money for a dessert. Just call me when you'd like the bill.",
+      italian:"Per il dolce non bastano i soldi ("+gbp(moneyBal())+"). Chiamami quando vuoi il conto (premi P).",
+      buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] });
+    gtWaiterHome(); return; }
   if(v && v.en!=="—"){
     GT.st="dessert";
     DialogueBox.open({ npc:w, icon:"\u{1F33F}", sub:"Marco", text:"Wonderful. It's coming right up!", italian:"Arriva subito!", buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
@@ -58547,6 +58821,14 @@ function gtBill(){
 function gtPaid(v){
   const w=GT.waiter, o=GT.o; if(!o) return;
   const cash=v && /cash/i.test(v.en);
+  /* 💷 5 dic 2026: si paga davvero; si e' gia' mangiato -> force */
+  GT.st="paid"; GT.ate=true;
+  const c=Math.round(gtTotal(o)*100);
+  moneyPay({ npc:w, icon:"\u{1F9FE}", sub:"The Green Table", tot:c, cash, what:"The Green Table", force:true,
+    done:res=>_gtPaidEnd(o,c,res) });
+}
+function _gtPaidEnd(o,c,res){
+  const w=GT.waiter;
   const kind=(_gtYear()<=1)?"cafeOrderReady":(o.sbagli?"cafeOrderRetry":"cafeOrder");
   let got=0; try{ got=Stars.awardCafeOrder(npcCardId(w),kind); }catch(e){}
   const bon=[];
@@ -58556,9 +58838,9 @@ function gtPaid(v){
   if(o.special) add(3,"today's special","piatto del giorno");
   GT.st="paid"; GT.ate=true;
   DialogueBox.open({ npc:w, icon:"\u{1F33F}", sub:"The Green Table — paid"+(got>0?"  ⭐ +"+got:""),
-    text:(cash?"Thank you! Here's your change. ":"Thank you very much! ")+"It was a pleasure. We hope to see you again soon!",
-    italian:"Grazie! "+(cash?"Ecco il resto. ":"")+"È stato un piacere, a presto!",
-    html:gtSlipHtml(o,true)+(bon.length?'<div style="margin-top:6px;font-size:.92em;line-height:1.5">'+bon.join("<br>")+'</div>':''),
+    text:"Thank you very much! It was a pleasure. We hope to see you again soon!",
+    italian:"Grazie! È stato un piacere, a presto!",
+    html:gtSlipHtml(o,true)+payNoteHtml(c,res)+(bon.length?'<div style="margin-top:6px;font-size:.92em;line-height:1.5">'+bon.join("<br>")+'</div>':''),
     buttons:[{ label:"\u{1F44B} Thank you! Goodbye! (stand up)", cls:"primary", act:()=>gtStand() },
              { label:"\u{1F33F} Something else, please!", act:()=>gtOrderAgain() },
              { label:"Stay a bit", cls:"ghost", act:()=>{} }] });
@@ -58856,7 +59138,12 @@ function gtBarOrder(by){
       +GT_MENU.drinks.map(v=>_escHtml(v.en)+' · £'+v.p.toFixed(2)).join('<br>')+'</div>',
     choices:GT_MENU.drinks.map(v=>({ label:"Could I have "+_gtDrinkAsk(v)+", please?", act:()=>setTimeout(()=>{
       const c=Math.round(v.p*100);
-      pricePick({ npc:n, icon:"\u{1F379}", sub:who+" — the bar", said:"Of course! That's "+priceWords(c)+", please.", price:c, next:()=>gtBarServe(n,v) }); },260) }))
+      /* 💷 5 dic 2026: al bar si paga subito, prima di servire */
+      if(!moneyCan(c)) return DialogueBox.open({ npc:n, icon:"\u{1F4B7}", sub:who+" — the bar", text:"Sorry, you haven't got enough money.",
+        italian:"Non bastano i soldi: hai "+gbp(moneyBal())+", servono "+gbp(c)+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
+      pricePick({ npc:n, icon:"\u{1F379}", sub:who+" — the bar", said:"Of course! That's "+priceWords(c)+", please.", price:c,
+        next:()=>moneyAskHow({ npc:n, sub:who+" — the bar" }, cash=>moneyPay({ npc:n, icon:"\u{1F379}", sub:who+" — the bar", tot:c, cash, what:"The Green Table (bar)",
+          done:()=>gtBarServe(n,v), fail:()=>{} })) }); },260) }))
       .concat([{ label:"Nothing, thank you.", act:()=>{} }]) }); }
 /* le ante della vetrina: aperte (1) o chiuse (0) in ms */
 function gtCabDoors(open,ms,cb){ const D=GT.cabDoors; if(!D){ if(cb) cb(); return; }
@@ -59615,22 +59902,25 @@ scene.onBeforeRenderObservable.add(()=>{      // il tasto riflette lo stato REAL
      City   2,1x  ⭐ 2000 o fine Anno 2   £99.99   azzurro
      Sport  2,5x  ⭐ 2500                  £149.99  rosso
      Turbo  3,0x  ⭐ 3000 o Anno 3 · Unit 3 completa (Hikers' Camp)   £249.99  nero e giallo (quello di prima)
+   💷 5 dic 2026, coi soldi veri: skate £60, City £179.99, Sport £299.99,
+   Turbo £499.99; e la soglia ora serve per COMPRARLI (cornerPick), non per
+   usarli: chi li ha, li usa.
    ⚠️ Il Turbo tiene id "scooter" e code 2: chi l'aveva gia' comprato (in
    et_progress.__rides.scooter) se lo ritrova, e i compagni con una versione
    precedente continuano a vederlo. */
 const _SC_BAR={ y:1.02, z:0.35, half:0.21 };     // manubrio, in metri dai piedi
 const RIDES=[
-  { id:"skate",   code:1, ic:"\u{1F6F9}", en:"Skateboard", it:"lo skate", sub:"fast as running", alt:{ it:"oppure finisci l'Anno 1", en:"or finish Year 1" }, shop:"skateboard", price:2000,
+  { id:"skate",   code:1, ic:"\u{1F6F9}", en:"Skateboard", it:"lo skate", sub:"fast as running", alt:{ it:"oppure finisci l'Anno 1", en:"or finish Year 1" }, shop:"skateboard", price:6000,
     mult:RUN_MULT, lift:0.11, acc:0.07, coast:0.955, yaw:0, ramps:true,
     req:{ quest:"u8", stars:1000 } },
   { id:"scooter_city",  code:3, kind:"scooter", ic:"\u{1F6F4}", en:"City scooter",  it:"il monopattino City",  sub:"fast", alt:{ it:"oppure finisci l'Anno 2", en:"or finish Year 2" },
-    shop:"city scooter", price:9999, col:{ body:"#c9d1d8", acc:"#4fa3d9" },
+    shop:"city scooter", price:17999, col:{ body:"#c9d1d8", acc:"#4fa3d9" },
     mult:2.1, lift:0.14, acc:0.05, coast:0.965, yaw:0, req:{ quest:"u2_8", stars:2000 }, bar:_SC_BAR },
   { id:"scooter_sport", code:4, kind:"scooter", ic:"\u{1F6F4}", en:"Sport scooter", it:"il monopattino Sport", sub:"very fast", alt:null,
-    shop:"sport scooter", price:14999, col:{ body:"#2b3036", acc:"#d8453a" },
+    shop:"sport scooter", price:29999, col:{ body:"#2b3036", acc:"#d8453a" },
     mult:2.5, lift:0.14, acc:0.05, coast:0.965, yaw:0, req:{ stars:2500 }, bar:_SC_BAR },
   { id:"scooter", code:2, kind:"scooter", ic:"\u{1F6F4}", en:"Turbo scooter", it:"il monopattino Turbo", sub:"super fast", alt:{ it:"oppure completa la Unit 3 dell'Anno 3", en:"or complete Year 3 \u00b7 Unit 3" },
-    shop:"turbo scooter", price:24999, col:{ body:"#2b3036", acc:"#e8b04b" }, turbo:true,
+    shop:"turbo scooter", price:49999, col:{ body:"#2b3036", acc:"#e8b04b" }, turbo:true,
     mult:3.0, lift:0.14, acc:0.05, coast:0.965, yaw:0, req:{ quest:"u3_3", stars:3000 }, bar:_SC_BAR },   // Giacomo: «3000 stelle ma con Unit 3 completa anno 3»
 ];
 const RIDE={ on:null, v:0, dir:null, coast:false, mesh:{}, pose:null, obs:null,
@@ -59639,17 +59929,21 @@ function rideDef(id){ return RIDES.find(r=>r.id===id)||null; }
 function rideDefCode(c){ return RIDES.find(r=>r.code===c)||null; }
 function rideReq(R){ try{ return lookReq(R.req); }catch(e){ return { open:false, label:"" }; } }
 function rideOpen(R){ if(odOn()) return R.id==="skate" && odAtt("skate"); return !!rideReq(R).open; }   // v642: Open Day · 3 dic: solo lo skate, solo nell'attivita' Skatepark
-/* comprato al Corner Shop? (il docente li ha tutti: vede e prova tutto) */
+/* comprato al Corner Shop? 💷 5 dic 2026: il docente NON li ha piu' tutti
+   (Giacomo: «non hanno piu' tutto gratis»): li compra come un alunno, col
+   portafoglio che si ricarica. Continua a vederli tutti in vendita. */
 function rideOwned(R){
   if(odOn()) return R.id==="skate" && odAtt("skate");              // v642: Open Day · 3 dic: solo nell'attivita' Skatepark
-  try{ if(lookProf()) return true; }catch(e){}
   try{ const p=Sync.get("et_progress",{})||{}; return !!(p.__rides && p.__rides[R.id]); }catch(e){ return false; } }
 function rideSetOwned(R){
   const p=Sync.get("et_progress",{})||{};
   p.__rides=Object.assign({},p.__rides||{}); p.__rides[R.id]=true;
   Sync.set("et_progress",p);                     // ⚠️ dentro et_progress: sale nel cloud (SYNC_MAX, fondiMax = OR)
 }
-function rideUsable(R){ return rideOwned(R) && rideOpen(R); }
+/* 💷 5 dic 2026: «quello che hai, lo tieni» — la soglia serve a comprarlo,
+   non a usarlo (prima un mezzo comprato restava fermo finche' non c'erano
+   le stelle). rideOwned gestisce gia' l'Open Day. */
+function rideUsable(R){ return rideOwned(R); }
 function rideUnlocked(){ let prof=false; try{ prof=lookProf(); }catch(e){}
   return RIDES.filter(R=>rideUsable(R) && (prof || !(RIDE.racked && RIDE.racked.R===R)) && (prof || !(R.id==="skate" && SKH.st==="ground"))); }   // 🛹 1 dic: quello posato si riprende dov'e'   // 🅿️ quello parcheggiato si riprende dov'e' (il docente lo richiama)
 function rideStarsMsg(R){
@@ -61484,7 +61778,7 @@ function rideStandBuild(){
     guiLabel(anchorMesh(I.root, X, 1.75, Z), "\u{1F6F4} Scooters", S.map(R=>R.en.split(" ")[0]+" "+gbp(R.price)).join(" \u00b7 "), true, UNIT4.area); }catch(e){}
   /* lo skateboard dello scaffale: stesso cartellino, cosi' si sa che e' «quello» */
   try{ const sk=(UNIT4.items||[]).find(e=>e.en==="skateboard"), R0=rideDef("skate");
-    if(sk) guiLabel(anchorMesh(I.root, C.x+8.25, 1.5, C.z-2.45), "\u{1F6F9} Skateboard · "+gbp(R0.price), "⭐ "+R0.req.stars+" to ride", true, UNIT4.area); }catch(e){}
+    if(sk) guiLabel(anchorMesh(I.root, C.x+8.25, 1.5, C.z-2.45), "\u{1F6F9} Skateboard · "+gbp(R0.price), "⭐ "+R0.req.stars+" to buy it", true, UNIT4.area); }catch(e){}
   RIDE.stand={ root, items };
   rideStandItem();
 }
@@ -61497,13 +61791,13 @@ function rideStandItem(){
     const o=addInteract({ id:"corner_"+R.id, area:UNIT4.area, radius:1.6, enabled:false,
       pos:()=>e.pos, meshes:it.sc.getChildMeshes(),
       prompt:()=>CORNER.mode==="basket"?'The <b>'+R.shop+'</b> is too big for the basket: <b>take the trolley</b>!'
-                                       :'Press <b>P</b> to put the <b>'+R.shop+'</b> in your trolley · '+gbp(R.price)+' · '+R.sub+' \u00b7 \u2B50 '+R.req.stars+' to ride',
+                                       :'Press <b>P</b> to put the <b>'+R.shop+'</b> in your trolley · '+gbp(R.price)+' · '+R.sub+' \u00b7 \u2B50 '+R.req.stars+' to buy it',
       interact:()=>{ if(!CORNER.on) return;
         if(CORNER.mode==="basket"){ toast("\u{1F6D2} It's too big for the basket! Take the trolley.",3800); return; }
         if(CORNER.items.length>=8){ toast("\u{1F6D2} Your trolley is full! Go to Sam."); return; }
-        CORNER.items.push(e);
+        cornerPick(e, ()=>{ CORNER.items.push(e);              // 💷 solo a soglia raggiunta
         try{ const cp=cartAdd(CORNER.basket,{ en:e.en, mesh:e.mesh, grande:true }); if(cp) [cp].concat(cp.getChildMeshes()).forEach(m=>{ m.alwaysSelectAsActiveMesh=true; }); }catch(err){}
-        toast("\u{1F6D2} "+R.shop+" — in your trolley"); cornerTick(); try{ rideShopNote(R.shop); }catch(err){} } });
+        toast("\u{1F6D2} "+R.shop+" — in your trolley"); cornerTick(); try{ rideShopNote(R.shop); }catch(err){} }); } });
     RIDE.standItem.push(o); CORNER.inters.push(o); });
   try{ cornerTick(); }catch(err){}
 }
@@ -64538,6 +64832,15 @@ function buildMoney(){
   if(top || prof) h+=row("\u{1F4B3}","Top-ups","ricariche del docente",'<b style="color:#2c7a4b">+'+gbp(top)+'</b>');
   h+=row("\u2b06\uFE0F","Money out","uscite: quello che hai comprato",'<b style="color:#b3402f">\u2212'+gbp(out)+'</b>');
   h+=row("\u{1F4B7}","Balance","saldo = partenza + entrate \u2212 uscite",'<b>'+gbp(bal)+'</b>');
+  /* 💷 5 dic 2026 (Giacomo: «le altre cose del Corner Shop diventano "My
+     things"»): quello che hai comprato e non si indossa */
+  const mine=[];
+  try{ RIDES.forEach(function(R){ if(rideOwned(R)) mine.push([R.ic,R.en,"si usa in citt\u00e0"]); }); }catch(e){}
+  try{ const T=(Owned.st().thing)||{}; Object.keys(T).sort().forEach(function(k){
+    mine.push(["\u{1F6CD}\uFE0F",k.charAt(0).toUpperCase()+k.slice(1),"dal Corner Shop"]); }); }catch(e){}
+  h+='<div class="dy-sec">My things \u00b7 <span style="font-weight:400">le cose che hai comprato</span></div>';
+  if(!mine.length) h+='<div class="dy-note">Ancora niente. I vestiti comprati li trovi nella \u{1F48E} Teca e nell\u2019armadio di casa.</div>';
+  mine.forEach(function(m){ h+=row(m[0],_escHtml(m[1]),m[2],"\u2714\uFE0F"); });
   const L=Wallet.log();
   h+='<div class="dy-sec">Last payments \u00b7 <span style="font-weight:400">ultimi movimenti</span></div>';
   if(!L.length) h+='<div class="dy-note">Ancora nessun movimento. Guadagna qualche \u2b50 e guarda il saldo crescere!</div>';
@@ -89130,16 +89433,16 @@ function _tecaParts(ids){
     /* 🛹🛴 skate e monopattino: quante stelle servono, e se sono gia' tuoi.
        Si comprano al Corner Shop (rideStand), si usano fuori col tasto R. */
     h+='<div class="dy-sec">\u{1F6F9} Skateboard &amp; \u{1F6F4} scooters</div><div class="gem-fits">';
-    RIDES.forEach(function(R){ const own=rideOwned(R), r=rideReq(R), open=!!r.open, use=own&&open, on=(RIDE.on===R);
+    RIDES.forEach(function(R){ const own=rideOwned(R), r=rideReq(R), open=!!r.open, use=own, on=(RIDE.on===R);
       /* il campione col colore del modello (Giacomo: «nella teca non vedo i 3
          diversi scooter»: con la stessa icona grigia sembravano uguali) */
       const cl=R.col?R.col:{ acc:"#e0673a", body:"#232629" };
       h+=_tcCard('data-ride="'+R.id+'"',on,!use,_tcSw(cl.acc,cl.body,R.ic),R.en,
         on?"you're riding it":(use?"yours \u00b7 tap to ride"
-          :((own?"yours":"\u{1F6D2} Corner Shop "+gbp(R.price))+(open?"":" \u00b7 \u{1F512} \u2B50 "+R.req.stars+" to ride"+(R.alt?", "+R.alt.en:"")))),
+          :("\u{1F3F7}\uFE0F "+gbp(R.price)+" \u00b7 Corner Shop"+(open?"":" \u00b7 \u{1F512} \u2B50 "+R.req.stars+" to buy it"+(R.alt?", "+R.alt.en:"")))),
         R.sub); });
     h+='</div><div class="dy-note">Buy them at the <b>Corner Shop</b> \u{1F6D2}: take a <b>trolley</b>, put it in, '
-      +'and pay at <b>Sam</b>\'s till. To <b>ride</b> them you need the \u2B50 stars (or finish the year). '
+      +'and pay at <b>Sam</b>\'s till. To <b>buy</b> them you need the \u2B50 stars (or finish the year). '
       +'Ride them outside: press <b>R</b>.</div>';
     /* v509 (Giacomo, 21 nov: «tra i veicoli in teca fai apparire le auto
        automatiche, e cambiamo i nomi: la piu' veloce diventa The Beast,
