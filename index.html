@@ -3681,7 +3681,7 @@ const UNIT_JOBS={ id:"u3_1", area:"jobcentre", areaName:"the Job Centre Tower",
   ceilHex:"#eef1f4", ceilEm:"#a6abb0", ceilDeco:jobsCeilDeco,               // 1 dic: soffitto (era 3.2, senza)
   enterToast:"\u{1F4BC} Sei entrato alla Job Centre Tower",
   onEnter:()=>{ setTimeout(buildJobsNPCs,0);
-    setTimeout(()=>{ try{ jbRestoreBoards(); jbLiftDraw(); }catch(e){} },60); },
+    setTimeout(()=>{ try{ jbRestoreBoards(); jbLiftDraw(); }catch(e){} try{ jobsBoardRefresh(); }catch(e){} },60); },   // 💼 FASE 5
   steps:[
   { id:"lex",   strand:"lessico",    type:"jobBoard", count:6,
     intro:"\u00c8 il giorno della <b>Summer Job Fair</b>. Sulla bacheca ci sono otto annunci: c'\u00e8 il "
@@ -57394,6 +57394,14 @@ function tryEnterUnit(u){
                        :"\u{1F487} The Style Salon is open: talk to Tess at the reception for a new look! · Parla con Tess per un nuovo taglio (la quest si apre più avanti)";
     setTimeout(()=>{ try{ toast(m,5600); }catch(e){} },900);
     return; }
+  /* 💼 5 dic 2026 · FASE 5 (Giacomo: «per lavorare prima si va al Job
+     Centre, aperto a tutti gli anni per questo»). Con la quest ancora
+     chiusa si entra lo stesso, solo per cercare lavoro da Ms. Okoro. La
+     chiusura notturna resta. All'Open Day il lavoro non c'e': la porta
+     torna quella di prima (Giacomo: «all'open day non si fa questo»). */
+  if(!Gate.unlocked(u.id) && u===UNIT_JOBS && jobsOn()){
+    if(!townOpen()){ shopClosed(u); return; }
+    jobsEnterForWork(u); return; }
   if(!Gate.unlocked(u.id)){ gateDenied(u.id); return; }
   /* Chiusura notturna (deciso con Giacomo): dopo le 22 tutto chiuso tranne
      Home — è casa tua, resta sempre aperta. Un solo punto di passaggio
@@ -57427,6 +57435,9 @@ function tryEnterUnit(u){
      entra senza avviare la quest, come quando la quest e' chiusa, e Tess
      prenota). Prima lo chiedeva Tess, dentro. */
   if(u===UNIT_STYLE){ salonDoorAsk(u); return; }
+  /* 💼 5 dic 2026 · FASE 5: con la quest aperta, alla porta del Job Centre
+     si sceglie come al salone: la quest, oppure cercare lavoro. */
+  if(u===UNIT_JOBS && jobsOn()){ jobsDoorAsk(u); return; }
   enterUnit(u);
 }
 function salonDoorAsk(u){
@@ -72046,6 +72057,9 @@ UNIT_JOBS.props=[
   /* ---- SUD: i due tabelloni ---- */
   { prop:"jCareer", x:-3.40, z:8.42, yaw:Math.PI, solid:false },
   { prop:"jPlan",   x: 3.40, z:8.42, yaw:Math.PI, solid:false },
+  /* 💼 FASE 5: la bacheca dei lavori veri, nell'unico tratto di muro sud
+     ancora libero (x 4.6..6.1; il SHIFT PLAN arriva a 4.3) */
+  { prop:"jOpenJobs", x: 5.35, z:8.42, yaw:Math.PI, solid:false },
   { prop:"plant",   x:-6.00, z:7.60 },
   { prop:"plant",   x:-4.60, z:7.60 },
 ];
@@ -72093,6 +72107,23 @@ function buildJobsNPCs(){
     meshes:(JB_LIFT_NODE?JB_LIFT_NODE.getChildMeshes():[]),
     prompt:'Press <b>P</b>: call the <b>elevator</b>',
     interact:jbLiftTalk });
+  /* 💼 FASE 5: la bacheca OPEN JOBS (spenta all'Open Day, jobsBoardRefresh) */
+  /* raggio stretto: l'annuncio del fotografo della quest (muro est, z 6.85)
+     e' a poco piu' di un metro, e quando si e' li' deve vincere lui */
+  JOB_UI.inter=addInteract({ id:"jb_openjobs", area:UNIT_JOBS.area, radius:1.3,
+    pos:()=>new BABYLON.Vector3(C.x+5.35, 0, C.z+7.90),
+    prompt:'Press <b>P</b>: look at the <b>open jobs</b>',
+    interact:()=>jobsBoardOpen(null) });
+  /* ⚠️ Nei passi della quest che si giocano sugli annunci (lessico e
+     final) la bacheca tace: con l'isteresi della freccia, chi ci passa
+     davanti andando al fotografo restava agganciato a lei e P apriva i
+     lavori invece di scegliere l'annuncio. La lista resta raggiungibile
+     da Ms. Okoro («Can I see the jobs, please?»). */
+  Object.defineProperty(JOB_UI.inter,"enabled",{ configurable:true, set:function(){},
+    get:function(){ if(!jobsOn()) return false;
+      try{ if(Quest.unit===UNIT_JOBS && Quest.step && /^(lex|final)$/.test(Quest.step.id)) return false; }catch(e){}
+      return true; } });
+  jobsBoardRefresh();
 }
 
 
@@ -72669,6 +72700,15 @@ function jbStepLine(){
 }
 function jbTalkOkoro(npc){
   npc=npc||JB_NPC.okoro;
+  /* 💼 5 dic 2026 · FASE 5: Ms. Okoro cerca lavoro a chi lo chiede. Fuori
+     dall'Open Day, prima si sceglie: lavoro, quest (se e' in corso),
+     due chiacchiere. «Let's go on with the quest» porta esattamente dove
+     portava prima il tocco diretto (jbOkoroQuest). */
+  if(jobsOn() && !npc.__quest){ jobsOkoroMenu(npc); return; }
+  npc.__quest=false;
+  jbOkoroQuest(npc);
+}
+function jbOkoroQuest(npc){
   if(Quest.unit===UNIT_JOBS && Quest.step){
     if(Quest.step.id==="final"){ jbCareerStart(npc); return; }
   }
@@ -72696,6 +72736,164 @@ function jbTalkVega(npc){
     text:"Anybody can be a firefighter. Next month we're going to train twenty new people \u2014 "
         +"eleven of them are women.",
     italian:"", buttons:[{label:"Ok", cls:"primary", act:()=>{}}] });
+}
+
+/* =====================================================================
+   \ud83d\udcbc SOLDI \u00b7 FASE 5 \u2014 IL LAVORO \u00b7 passo 5a-1: il Job Centre per tutti
+   (5 dic 2026, Giacomo: \u00abper lavorare prima si va al Job Centre (Ms.
+   Okoro), aperto a tutti gli anni per questo [...] Ci si iscrive nelle
+   liste; una bacheca mostra i lavori aperti per il proprio anno\u00bb).
+   \u00b7 ALLA PORTA (tryEnterUnit): chi non ha la quest aperta entra senza
+     quest, solo per il lavoro; chi ce l'ha sceglie, come al salone:
+     \u00abThe quest\u00bb / \u00abI'm looking for a job\u00bb (jobsDoorAsk).
+   \u00b7 MS. OKORO: prima della quest c'e' un menu (jobsOkoroMenu): lavoro,
+     quest se e' in corso, due chiacchiere.
+   \u00b7 LA BACHECA \u00abOPEN JOBS\u00bb (angolo sud-est della hall, accanto alla
+     porta, x 5.35 sul muro sud: misurato col flood-fill di blocked(), e'
+     l'unico tratto di muro libero). Mostra i lavori dell'ANNO dello
+     studente: per ora e' aperto solo il commesso da Shoes & Accessories,
+     gli altri sono \u00abComing soon\u00bb. La paga e il conto dell'ora li
+     scrivono le costanti qui sotto (servono dal passo 5c).
+   \u00b7 ALL'OPEN DAY IL LAVORO NON C'E' (Giacomo: \u00aball'open day non si fa
+     questo, non fare niente\u00bb): niente scelta alla porta, niente menu,
+     bacheca spenta. Tutto passa da jobsOn().
+   \u26a0\ufe0f MAI dati personali veri (indirizzo, telefono, scuola): sono
+   minorenni. Il colloquio (5a-2) chiede solo cose del personaggio.
+   ===================================================================== */
+const JOB_PAY_H=600;            // paga oraria in pence (\u00a36.00)
+const JOB_CLIENTI_ORA=3;        // 1 ora = 3 clienti serviti (20 minuti l'uno): \u00a32 a cliente
+const JOB_ORE_GIORNO=1;         // tetto: ore al giorno (2 = sei clienti)
+/* i lavori della bacheca. yrs = per quali anni compare; open = si fa gia'.
+   Gli altri sono le proposte da fare dopo (Giacomo, 5 dic), nell'ordine
+   deciso: caf\u00e9, Market, ODEON, diner, poi guida e receptionist. */
+const JOBS=[
+  { id:"shoes",  emo:"\u{1F45F}", en:"Shop assistant",       it:"commesso/a",            where:"Shoes & Accessories", yrs:[1,2,3], open:true,
+    duty:"Help the customers, find the shoes, say the prices and give the change." },
+  { id:"cafe",   emo:"\u2615",    en:"Barista",              it:"barista",               where:"the caf\u00e9",       yrs:[1,2,3] },
+  { id:"market", emo:"\u{1F6D2}", en:"Cashier",              it:"cassiere/a",            where:"The Market",          yrs:[1,2,3] },
+  { id:"cinema", emo:"\u{1F3AC}", en:"Box office assistant", it:"cassa del cinema",      where:"the ODEON",           yrs:[2,3] },
+  { id:"diner",  emo:"\u{1F354}", en:"Waiter",               it:"cameriere/a",           where:"the Sunny Side Diner",yrs:[2,3] },
+  { id:"guide",  emo:"\u{1F5FA}\ufe0f", en:"Tour guide",     it:"guida turistica",       where:"City Life Plaza",     yrs:[3] },
+  { id:"recep",  emo:"\u{1F3E5}", en:"Receptionist",         it:"receptionist",          where:"the City Hospital",   yrs:[3] },
+];
+function jobsOn(){ return !moneyOff(); }
+function jobsForYear(){ let y=1; try{ y=studentYear(); }catch(e){} return JOBS.filter(j=>j.yrs.indexOf(y)>=0); }
+function jobPayLabel(){ return gbp(JOB_PAY_H)+" an hour + tips"; }
+const JOB_UI={ board:null, inter:null, pick:null };
+/* alla porta: si entra SENZA quest e senza il blocco \u00abfinisci prima la
+   quest\u00bb (terzo argomento, come \u00abJust relax at home\u00bb): cercare lavoro non
+   apre una quest, quindi non ne interrompe nessuna */
+function jobsEnterForWork(u){
+  enterUnit(u,true,true);
+  setTimeout(()=>{ try{ toast("\u{1F4BC} Looking for a job? Talk to Ms. Okoro at the reception! \u00b7 Parla con Ms. Okoro alla reception per trovare un lavoro",5600); }catch(e){} },900);
+}
+function jobsDoorAsk(u){
+  QModal.open({ title:"\u{1F4BC} Job Centre", sub:"What are you here for?",
+    html:"<div style='line-height:1.55;text-align:center'>Sei venuto per la <b>quest</b> o per <b>cercare un lavoro</b> (da Ms. Okoro)?</div>",
+    buttons:[ { label:"\u{1F4D2} The quest", cls:"primary", act:()=>enterUnit(u) },
+              { label:"\u{1F4BC} I'm looking for a job", act:()=>jobsEnterForWork(u) },
+              { label:"Not now", cls:"ghost" } ] });
+}
+/* il menu di Ms. Okoro (fuori dall'Open Day) */
+function jobsOkoroMenu(npc){
+  const first=!npc.metPlayer; npc.metPlayer=true;
+  const inQuest=Quest.unit===UNIT_JOBS && !!Quest.step;
+  const ch=[{ label:"\u{1F4BC} I'm looking for a job.", act:()=>jobsOkoroJob(npc) }];
+  if(inQuest) ch.push({ label:"\u{1F4CB} Let's go on with the quest.", act:()=>{ npc.__quest=true; jbTalkOkoro(npc); } });
+  else if(ambientReady(npc,UNIT_JOBS)) ch.push({ label:"\u{1F4AC} Let's talk!", act:()=>openAmbient(npc,UNIT_JOBS.id,"\u{1F4BC}","Career adviser") });
+  ch.push({ label:"Bye!", cls:"ghost", act:()=>{} });
+  DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Career adviser",
+    text:(first?"Hello! I'm Ms. Okoro. ":"Hello again! ")+"How can I help you?",
+    italian:"Ms. Okoro aiuta a trovare un lavoretto: si guadagnano sterline da spendere in citt\u00e0.", choices:ch });
+}
+function jobsOkoroJob(npc){
+  if(JOB_UI.pick) return jobApply(JOB_UI.pick,npc);
+  DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Career adviser",
+    text:"Great! Have a look at the OPEN JOBS board, next to the door. Choose a job, and then I'm going to ask you some questions.",
+    italian:"La bacheca OPEN JOBS \u00e8 accanto alla porta. Scegli un lavoro: poi Ms. Okoro ti fa il colloquio, in inglese.",
+    choices:[ { label:"\u{1F4CB} Can I see the jobs, please?", act:()=>jobsBoardOpen(npc) },
+              { label:"OK, thank you!", cls:"ghost", act:()=>jobsNavBoard() } ] });
+}
+function _jobsC(){ const I=INTERIORS[UNIT_JOBS.area]; return I?I.center:null; }
+function jobsNavBoard(){ const C=_jobsC(); if(!C) return;
+  NAV.target=new BABYLON.Vector3(C.x+5.35,0,C.z+7.55); NAV.label="the OPEN JOBS board"; }
+function jobsNavOkoro(){ const C=_jobsC(); if(!C) return;
+  NAV.target=new BABYLON.Vector3(C.x-4.40,0,C.z-5.70); NAV.label="Ms. Okoro"; }
+/* la bacheca: la stessa lista sul cartellone e nella finestra */
+function jobsBoardOpen(npc){
+  if(!jobsOn()) return;
+  let y=1; try{ y=studentYear(); }catch(e){}
+  const L=jobsForYear();
+  const row=j=>"<div style='display:flex;align-items:center;gap:10px;padding:7px 8px;margin:5px 0;border-radius:10px;background:"
+    +(j.open?"#fffaf0;border:2px solid #e0b64a":"#f1f1f1;border:1px dashed #c4c4c4;opacity:.7")+"'>"
+    +"<div style='font-size:26px;width:34px;text-align:center'>"+j.emo+"</div>"
+    +"<div style='flex:1;line-height:1.3'><b>"+_escHtml(j.en)+"</b> \u00b7 "+_escHtml(j.where)
+    +"<br><span style='font-size:12px;color:#6b7780'>"+_escHtml(j.open?(j.duty||""):("("+j.it+")"))+"</span></div>"
+    +"<div style='font-size:12px;font-weight:700;white-space:nowrap;color:"+(j.open?"#2f7a3a":"#8a8a8a")+"'>"
+    +(j.open?jobPayLabel():"COMING SOON")+"</div></div>";
+  const html="<div style='text-align:left'>"+L.map(row).join("")
+    +"<div style='font-size:12.5px;line-height:1.5;color:#55606a;margin-top:8px'>\u{1F4B7} Paga "+gbp(JOB_PAY_H)+" all'ora. "
+    +"Un'ora di lavoro = "+JOB_CLIENTI_ORA+" clienti serviti (20 minuti l'uno): ogni cliente servito fa guadagnare subito "
+    +gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+", pi\u00f9 la mancia se lo servi bene. Al massimo "
+    +(JOB_ORE_GIORNO===1?"1 ora":JOB_ORE_GIORNO+" ore")+" al giorno.</div></div>";
+  const bt=L.filter(j=>j.open).map(j=>({ label:"\u{1F4DD} I'd like to apply: "+j.en.toLowerCase(), cls:"primary", act:()=>jobApply(j,npc) }));
+  bt.push({ label:"Close", cls:"ghost" });
+  QModal.open({ title:"\u{1F4BC} OPEN JOBS", sub:"Jobs for Year "+y, html, buttons:bt });
+}
+/* candidarsi: il colloquio lo fa Ms. Okoro. Dalla bacheca si va da lei;
+   da lei si comincia subito. */
+function jobApply(j,npc){
+  JOB_UI.pick=j;
+  if(!npc){ jobsNavOkoro();
+    toast("\u{1F4BC} "+j.en+": go to Ms. Okoro for the interview! \u00b7 Vai da Ms. Okoro per il colloquio",5200); return; }
+  jobInterview(j,npc);
+}
+/* il colloquio arriva col passo 5a-2: per ora Ms. Okoro prende nota */
+function jobInterview(j,npc){
+  DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Career adviser",
+    text:"A "+j.en.toLowerCase()+" at "+j.where+"? Great choice! The interviews start very soon. Come back in a few days!",
+    italian:"I colloqui cominciano tra poco: torna fra qualche giorno.",
+    buttons:[{ label:"OK, thank you!", cls:"primary", act:()=>{} }] });
+}
+/* il cartellone sul muro (disegnato con l'anno di chi gioca) */
+function jobsBoardDraw(){
+  const B=JOB_UI.board; if(!B || !B.dt) return;
+  const c=B.dt.getContext(), W=480, H=370;
+  c.fillStyle="#c9a36b"; c.fillRect(0,0,W,H);
+  for(let i=0;i<260;i++){ c.fillStyle=(i%2)?"rgba(120,80,40,.10)":"rgba(255,240,200,.10)";
+    c.fillRect((i*137)%W,(i*71)%H,3,3); }                                   // la grana del sughero
+  c.fillStyle="#2f3f52"; c.fillRect(0,0,W,56);
+  c.fillStyle="#f2c93e"; c.textAlign="center"; c.textBaseline="middle"; c.font="bold 32px sans-serif";
+  c.fillText("\u{1F4BC} OPEN JOBS", W/2, 29);
+  const L=jobsForYear(), rh=Math.min(84,(H-70)/Math.max(1,L.length));          // in prima sono tre: righe piu' alte
+  L.forEach((j,i)=>{ const y=64+i*rh, hh=rh-6;
+    c.fillStyle=j.open?"#fffaf0":"#ece6da"; c.fillRect(14,y,W-28,hh);
+    c.fillStyle="#d0453a"; c.beginPath(); c.arc(26,y+8,5,0,Math.PI*2); c.fill();   // la puntina
+    c.textAlign="left"; c.textBaseline="middle";
+    c.font=Math.round(hh*0.55)+"px sans-serif"; c.fillStyle="#222"; c.fillText(j.emo,34,y+hh/2+1);
+    c.font="bold "+Math.round(Math.min(22,hh*0.40))+"px sans-serif"; c.fillStyle=j.open?"#1f2d3a":"#7c7c7c";
+    c.fillText(j.en,34+hh*0.75,y+hh*0.34);
+    c.font=Math.round(Math.min(16,hh*0.30))+"px sans-serif"; c.fillStyle=j.open?"#55606a":"#9a9a9a";
+    c.fillText("at "+j.where,34+hh*0.75,y+hh*0.72);
+    c.textAlign="right"; c.font="bold "+Math.round(Math.min(17,hh*0.32))+"px sans-serif";
+    c.fillStyle=j.open?"#2f7a3a":"#9a9a9a"; c.fillText(j.open?gbp(JOB_PAY_H)+"/hour":"SOON",W-24,y+hh/2); });
+  B.dt.update();
+}
+LEXPROPS.jOpenJobs=function(id,o){ o=o||{};
+  const r=new BABYLON.TransformNode(id,scene);
+  const w=o.w||1.50, h=o.h||1.16, py=(o.py!=null?o.py:1.85);
+  lpBox(r,w+0.10,h+0.10,0.05,"#6b4a2c",0,py,-0.035);                       // la cornice di legno
+  const dt=new BABYLON.DynamicTexture("jbopen"+(_lpN++),{width:480,height:370},scene,true);
+  jbPlane(r,w,h,py,dt,"#3a352c");
+  JOB_UI.board={ node:r, dt };
+  jobsBoardDraw();
+  return r; };
+/* a ogni ingresso: l'anno puo' essere cambiato (simulazione del docente),
+   e all'Open Day la bacheca sparisce */
+function jobsBoardRefresh(){
+  const on=jobsOn();
+  try{ if(JOB_UI.board && JOB_UI.board.node) JOB_UI.board.node.setEnabled(on); }catch(e){}
+  if(on) try{ jobsBoardDraw(); }catch(e){}
 }
 
 /* =====================================================================
