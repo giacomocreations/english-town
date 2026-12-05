@@ -29166,7 +29166,7 @@ const LISTINO={
           workbag:9000, aviator:9500, leatherbag:9999, medallion:12000, designer:14999, earthmedal:15000,
           royal:19999, designerbag:24999 },
 };
-const LISTINO_SALON={ cut:1500, col:2500, both:3500 };
+const LISTINO_SALON={ cut:1500, col:2500, both:3500, ext:4500, extcol:5500 };   // ✂️ 5 dic: le extension (da corti a lunghi)
 function itemPrice(kind,id){
   if(kind==="cut") return LISTINO_SALON.cut;
   if(kind==="hair") return LISTINO_SALON.col;
@@ -51674,7 +51674,8 @@ LEXPROPS.sMirror=function(id,o){ o=o||{};
   const r=new BABYLON.TransformNode(id,scene);
   const w=o.w||0.92, h=o.h||1.22, py=(o.py!=null?o.py:1.80);
   lpBox(r,w+0.10,h+0.10,0.06,o.frame||"#c9a24a",0,py,-0.040);
-  if(o.live){
+  if(o.real){ lpBox(r,w,h,0.03,"#cfe0e6",0,py,0.000,"#2a3a40"); salonRealMirror(r,w,h,py); }
+  else if(o.live){
     const dt=new BABYLON.DynamicTexture("salmt"+(_lpN++),{width:280,height:372},scene,true);
     SALON_MIRROR_DT=dt; salonMirrorDraw(SALON_LOOK);
     salonPlane(r,w,h,py,dt,"#4a4a4a");
@@ -51686,6 +51687,48 @@ LEXPROPS.sMirror=function(id,o){ o=o||{};
     lpCyl(r,0.10,0.06,"#fff3cf",-w*0.62,yy,-0.01,Math.PI/2,0,"#8a7a4a");
     lpCyl(r,0.10,0.06,"#fff3cf", w*0.62,yy,-0.01,Math.PI/2,0,"#8a7a4a"); }
   return r; };
+/* ✂️ 5 dic 2026 (Giacomo: «c'e' anche uno specchio davanti: lo possiamo
+   rendere vero, copiare lo stesso codice che abbiamo nella casa»): lo
+   specchio della poltrona del taglio riflette davvero, come homeMirror
+   (MirrorTexture 1024, 4 campioni tranne in qualita' Low, il trucco del
+   layerMask per vedere anche la testa in prima persona, la lista di cosa
+   riflettere rinfrescata ogni mezzo secondo: tu, Yara, il cappello posato
+   e il salone davanti allo specchio entro 6 m). Il piano del salone si
+   calcola dalla posizione VERA nel mondo (i prop si spostano dopo essere
+   costruiti), e solo quando sei nel salone. */
+function salonRealMirror(r,w,h,py){
+  const pl=BABYLON.MeshBuilder.CreatePlane("salonMirror",{width:w,height:h},scene);
+  pl.parent=r; pl.position.set(0,py,0.017); pl.rotation.y=Math.PI; pl.isPickable=false;
+  const lowQ=(typeof qLevel!=="undefined" && qLevel==="basso");
+  const mt=new BABYLON.MirrorTexture("salonMirrorTex",1024,scene,true);
+  try{ if(!lowQ) mt.samples=4; }catch(e){}
+  mt.mirrorPlane=new BABYLON.Plane(0,0,-1,0); mt.level=0.95; mt.renderList=[];
+  const m=new BABYLON.StandardMaterial("salonMirrorM",scene);
+  m.diffuseColor=new BABYLON.Color3(0.04,0.05,0.06); m.specularColor=new BABYLON.Color3(0.25,0.25,0.25);
+  m.emissiveColor=new BABYLON.Color3(0.03,0.035,0.04); m.reflectionTexture=mt;
+  pl.material=m; SALON_MIRROR_REAL=pl;
+  let savedMask=null;
+  mt.onBeforeRenderObservable.add(()=>{ const cam=scene.activeCamera; if(!cam) return;
+    savedMask=cam.layerMask; cam.layerMask=savedMask|(typeof POV_HEAD_BIT!=="undefined"?POV_HEAD_BIT:0); });
+  mt.onAfterRenderObservable.add(()=>{ const cam=scene.activeCamera; if(cam && savedMask!=null) cam.layerMask=savedMask; savedMask=null; });
+  let last=0;
+  scene.onBeforeRenderObservable.add(()=>{
+    if(typeof area==="undefined" || area!==UNIT_STYLE.area || pl.isDisposed()) return;
+    const now=performance.now(); if(now-last<500) return; last=now;
+    pl.computeWorldMatrix(true);
+    const c=pl.getAbsolutePosition().clone(), fw=BABYLON.Vector3.TransformNormal(new BABYLON.Vector3(0,0,-1),pl.getWorldMatrix()).normalize();
+    mt.mirrorPlane=BABYLON.Plane.FromPositionAndNormal(c,fw.negate());
+    const L=[], inFront=x=>{ try{ const bs=x.getBoundingInfo().boundingSphere, q=bs.centerWorld;
+        return BABYLON.Vector3.Dot(q.subtract(c),fw)+bs.radiusWorld>=0 && BABYLON.Vector3.Distance(q,c)-bs.radiusWorld<6; }catch(e){ return false; } };
+    try{ if(typeof avatarRoot!=="undefined" && avatarRoot) avatarRoot.getChildMeshes(false).forEach(x=>{ if(x.isEnabled()) L.push(x); }); }catch(e){}
+    try{ if(typeof YARA!=="undefined" && YARA && YARA.carrier) YARA.carrier.getChildMeshes(false).forEach(x=>{ if(x.isEnabled() && inFront(x)) L.push(x); }); }catch(e){}
+    try{ if(SALON_SIT.hatMesh) SALON_SIT.hatMesh.getChildMeshes(false).forEach(x=>L.push(x)); }catch(e){}
+    try{ const I=INTERIORS[UNIT_STYLE.area]; if(I && I.root) I.root.getChildMeshes(false).forEach(x=>{ if(x===pl || !x.isEnabled() || !x.getBoundingInfo) return; if(inFront(x)) L.push(x); }); }catch(e){}
+    mt.renderList=L;
+  });
+  return pl;
+}
+let SALON_MIRROR_REAL=null;
 /* mobile della postazione: piano + cassettiera + phon e spazzola appoggiati */
 /* v296: marmo bianco venato (piani della postazione e della reception) */
 function _salMarble(w){ return _ecoTexMat("marble",256,256,(c,W,H)=>{ c.fillStyle="#f1ede6"; c.fillRect(0,0,W,H);
@@ -51730,8 +51773,15 @@ LEXPROPS.sChair=function(id,o){ o=o||{};
   hm7Cyl(r,0.03,0.03,0.12,chrome,0,1.15,-0.22,8);
   [-0.30,0.30].forEach(x=>{ hm7Box(r,0.09,0.09,0.46,lea2,x,0.64,0.02); hm7Box(r,0.09,0.02,0.10,chrome,x,0.69,0.25);
     hm7Box(r,0.03,0.12,0.03,chrome,x,0.56,0.18); });
-  hm7Box(r,0.44,0.03,0.22,chrome,0,0.24,0.30);
-  hm7Box(r,0.04,0.24,0.04,chrome,0,0.36,0.22).rotation.x=-0.6;
+  /* ✂️ 5 dic 2026 (Giacomo: «misura la sedia»): seduti davvero (vedi
+     salonSitDown) le caviglie cadono a 38-48 cm davanti al centro della
+     seduta, a 33 cm d'altezza (gli stinchi scendono dritti: la seduta e' a
+     0,61 e i piedi non arrivano a terra). Il poggiapiedi stava a 19-41 cm,
+     sotto le ginocchia: i piedi restavano sospesi davanti. Ora e' piu'
+     avanti e piu' profondo (25-59 cm), a 24,5 cm (la suola seduta, misurata: 24,4), e lo regge un braccio
+     orizzontale dalla colonna (l'asta inclinata passava fra le gambe). */
+  hm7Box(r,0.44,0.03,0.34,chrome,0,0.23,0.42);
+  hm7Box(r,0.05,0.03,0.30,chrome,0,0.205,0.15);
   return etMergeByMat(r); };
 /* lavatesta: colonna, vasca, rubinetto */
 LEXPROPS.sBasin=function(id,o){ o=o||{};
@@ -51940,7 +51990,7 @@ UNIT_STYLE.props=[
   { prop:"sVanity", w:1.70, x:-4.72, z:-3.40, yaw: Math.PI/2 },
   { prop:"sVanity", w:1.70, x:-4.72, z: 0.00, yaw: Math.PI/2 },
   { prop:"sVanity", w:1.70, x:-4.72, z: 3.40, yaw: Math.PI/2 },
-  { prop:"sMirror", x:-4.94, z:-3.40, yaw: Math.PI/2, solid:false },
+  { prop:"sMirror", x:-4.94, z:-3.40, yaw: Math.PI/2, solid:false, real:true },   // ✂️ 5 dic: lo specchio vero della poltrona del taglio
   { prop:"sMirror", x:-4.94, z: 0.00, yaw: Math.PI/2, solid:false, live:true },
   { prop:"sMirror", x:-4.94, z: 3.40, yaw: Math.PI/2, solid:false },
   { prop:"sChair",  x:-3.45, z:-3.40, yaw:-Math.PI/2, hex:"#2f3a44" },
@@ -52090,6 +52140,21 @@ function talkToTess(npc){
    parrucchiere vero (pricePick, cash or card, scontrino). Il taglio e il
    colore diventano tuoi. Open Day: gratis, e non restano (come i vestiti).
    ===================================================================== */
+/* ✂️ 5 dic 2026 (Giacomo: «se uno ha i capelli corti, tra i tagli non
+   possono esserci capelli lunghi, a meno che non li metta finti: sarebbe
+   impossibile, a meno che non vengano fatte le extension»). Ogni taglio ha
+   una LUNGHEZZA (0 rasati, 1 corti, 2 medi, 3 lunghi): accorciare e' un
+   taglio normale, allungare si puo' solo con le extension, che costano di
+   piu' (£45, £55 col colore). Coda e chignon vogliono capelli lunghi: da
+   corti sono extension anche loro. */
+const CUT_LEN={ buzz:0, short:1, fade:1, bob:2, medium:2, curly:2, long:3, ponytail:3, bun:3 };
+function salonExt(rig,c){ if(!c) return false; let cur=2;
+  try{ cur=CUT_LEN[lookCut(rig,Look.state().cut).id]; }catch(e){} if(cur==null) cur=2;
+  const want=CUT_LEN[c.id]; return want!=null && want>cur; }
+function salonPrice(cut,col){ const P=LISTINO_SALON, x=cut&&cut.__ext;
+  return x?(col?P.extcol:P.ext):((cut&&col)?P.both:(cut?P.cut:P.col)); }
+function salonCutLabel(c){ const n=c.en.toLowerCase();
+  return "I'd like "+(/hair$/i.test(c.en)?"":(/^[aeiou]/i.test(c.en)?"an ":"a "))+n+(c.__ext?" with extensions":"")+", please."; }
 function salonForSale(){
   const rig=Look.rig(), L=Look.state(), od=moneyOff();
   const cuts=lookCutsFor(rig).filter(c=>{ const k=rig+":"+c.id; if(c.def) return false;
@@ -52103,7 +52168,9 @@ function salonForSale(){
   try{ const c=lookCutsFor(rig).find(c=>!c.def && !Owned.unlocked("cut",rig+":"+c.id)); if(c) next="✂️ "+c.en+": "+Owned.lockLabel("cut",rig+":"+c.id); }catch(e){}
   try{ const h=LOOK_HAIR.filter(h=>h.cost>0 && !Owned.unlocked("hair",h.id)).sort((a,b)=>a.cost-b.cost)[0];
     if(h) next+=(next?" · ":"")+"🎨 "+h.en+": "+Owned.lockLabel("hair",h.id); }catch(e){}
-  return { cuts, cols, next };
+  /* le extension: una copia del taglio col segno, per non toccare LOOK_CUTS */
+  const cuts2=cuts.map(c=>salonExt(rig,c)?Object.assign({},c,{ __ext:true }):c);
+  return { cuts:cuts2, cols, next };
 }
 function salonDesk(npc){
   const first=!npc.metPlayer; npc.metPlayer=true;
@@ -52120,19 +52187,23 @@ function salonService(npc){
   if(S.cuts.length) ch.push({ label:"\u2702\uFE0F A haircut, please. ("+gbp(P.cut)+")", act:()=>salonPickCut(npc,S,false) });
   if(S.cols.length) ch.push({ label:"\u{1F3A8} A new colour, please. ("+gbp(P.col)+")", act:()=>salonPickCol(npc,S,null) });
   if(S.cuts.length && S.cols.length) ch.push({ label:"\u2702\uFE0F\u{1F3A8} A haircut and a new colour, please. ("+gbp(P.both)+")", act:()=>salonPickCut(npc,S,true) });
+  const anyExt=S.cuts.some(c=>c.__ext);
   if(!ch.length) return DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Sorry, there's nothing new for you yet. Come back soon!",
     italian:"Per ora non c'è niente di nuovo in vendita per te: i tagli e i colori che hai già li scegli gratis dalla \u{1F48E} Teca."
       +(S.next?" Il prossimo: "+S.next+".":""), buttons:[{ label:"OK, thanks!", cls:"primary", act:()=>{} }] });
   ch.push({ label:"Sorry, not today.", cls:"ghost", act:()=>{} });
   DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Style Salon \u00b7 price list", text:"Of course! What would you like?",
-    italian:"Taglio "+gbp(P.cut)+", colore "+gbp(P.col)+", taglio e colore "+gbp(P.both)+". Hai "+gbp(moneyBal())+".", choices:ch });
+    italian:"Taglio "+gbp(P.cut)+", colore "+gbp(P.col)+", taglio e colore "+gbp(P.both)+"."
+      +(anyExt?" Per allungare i capelli ci vogliono le extension: "+gbp(P.ext)+" ("+gbp(P.extcol)+" col colore).":"")+" Hai "+gbp(moneyBal())+".", choices:ch });
 }
 function salonPickCut(npc,S,both){
-  const ch=S.cuts.map(c=>({ label:(c.ic?c.ic+" ":"")+"I'd like "+(/hair$/i.test(c.en)?"":(/^[aeiou]/i.test(c.en)?"an ":"a "))+c.en.toLowerCase()+", please.", act:()=>{
+  const P=LISTINO_SALON;
+  const ch=S.cuts.map(c=>({ label:(c.ic?c.ic+" ":"")+salonCutLabel(c)+(c.__ext?" ("+gbp(both?P.extcol:P.ext)+")":""), act:()=>{
     if(both) salonPickCol(npc,S,c); else salonCheck(npc,c,null); } }));
   ch.push({ label:"Sorry, not today.", cls:"ghost", act:()=>{} });
   DialogueBox.open({ npc, icon:"\u2702\uFE0F", sub:"Style Salon \u00b7 haircut", text:"Which haircut would you like?",
-    italian:"Scegli il taglio: ci sono quelli in vendita per te (quelli che hai già sono nella Teca).", choices:ch });
+    italian:"Scegli il taglio: ci sono quelli in vendita per te (quelli che hai già sono nella Teca)."
+      +(S.cuts.some(c=>c.__ext)?" I capelli corti non diventano lunghi in un'ora: per i tagli più lunghi Yara mette le extension (capelli finti attaccati ai tuoi), e costano di più.":""), choices:ch });
 }
 function salonPickCol(npc,S,cut){
   const ch=S.cols.map(h=>({ label:"\u{1F3A8} I'd like "+h.en.toLowerCase()+", please.", act:()=>salonCheck(npc,cut,h) }));
@@ -52141,62 +52212,253 @@ function salonPickCol(npc,S,cut){
     italian:"Scegli il colore.", choices:ch });
 }
 function salonCheck(npc,cut,col){
-  const P=LISTINO_SALON, tot=(cut&&col)?P.both:(cut?P.cut:P.col);
+  const tot=salonPrice(cut,col);
   if(!moneyCan(tot)) return DialogueBox.open({ npc, icon:"\u{1F4B7}", sub:"Receptionist", text:"Sorry, you haven't got enough money. That's "+priceWords(tot)+".",
     italian:"Costa "+gbp(tot)+", hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
-  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Lovely! Please sit down. Yara is coming.",
-    italian:"Siediti: arriva Yara. Si paga alla fine, qui alla reception.",
-    buttons:[{ label:"Thank you!", cls:"primary", act:()=>salonDo(npc,cut,col,tot) }] });
+  SALON_SIT.book={ npc, cut, col, tot, rig:Look.rig() }; salonChairInter().enabled=true;
+  try{ const C=_salonC(); NAV.target=new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); NAV.label="the chair"; }catch(e){}
+  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Lovely! Please sit down in the chair next to the hairdryer. Yara is coming.",
+    italian:"Vai alla poltrona vicino al casco (in fondo a sinistra) e premi P per sederti: arriva Yara. Si paga alla fine, qui da me.",
+    buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
 }
 /* ✂️ 5 dic 2026 (Giacomo: «come nella realta' il parrucchiere ti parla:
    le domande che fa l'NPC in base al livello dell'alunno, che ne so, 3
-   domande e poi il taglio e' pronto»; poi: «no, guarda gli NPC, non il
-   computer»). Mentre Yara taglia fa TRE domande della chiacchierata degli
-   NPC, la stessa di sempre: pickAmbientFor(Yara) pesca dai suoi topic le
-   unit che lo studente ha finito (+ il ripasso generale di 2ª e 3ª), quindi
-   il livello e' il suo. Stessa finestra, stessa valutazione (submitAmbient:
-   fuori tema, recast, ricchezza, follow-up «because…») e stesse ⭐ con i
-   loro tetti. Dopo la terza risposta il taglio e' pronto. */
-function salonChat(yara,i,n,done){
-  if(i>=n) return done();
-  const item=pickAmbientFor(yara,UNIT_STYLE.id); if(!item) return done();
-  _AMB.npc=yara; _AMB.topic=item.u; _AMB.chatty=isChatty(yara); _AMB.home=UNIT_STYLE.id;
-  _AMB.item=item; _AMB.followed=false; _AMB.noBye=true;
-  const pre=i===0?"OK, let's start! ":["Lovely! ","Oh, nice! ","Ha ha, cool! "][(Math.random()*3)|0];
-  DialogueBox.open({ npc:yara, icon:"✂️", sub:"Yara is cutting your hair ("+(i+1)+"/"+n+")",
-    text:pre+item.q, italian:"Yara fa due chiacchiere mentre lavora. "+item.it,
-    html:'<textarea id="uAmbientTA" rows="3" style="width:100%;box-sizing:border-box;font:inherit;'
-      +'padding:8px;border-radius:10px;border:1px solid #ccd6da;resize:vertical;" '
-      +'placeholder="Write your answer in English..."></textarea>'
-      +'<div id="uAmbientFb" style="margin-top:10px;"></div>',
-    buttons:[{ label:"\u2714 Send it", cls:"primary", keepOpen:true, act:()=>{
-      const ta=document.getElementById("uAmbientTA");
-      if(ta && ta.__passed && !ta.__followPending){ DialogueBox.close(); salonChat(yara,i+1,n,done); return; }
-      submitAmbient(); } }] });
+   domande e poi il taglio e' pronto»; poi «rimetti le domande da
+   parrucchiere»). Mentre Yara taglia fa TRE domande da parrucchiere,
+   pescate a caso fra quelle dell'anno dello studente (1ª present simple /
+   have got / can / present continuous; 2ª past simple / going to /
+   comparativi; 3ª present perfect / will / if / used to). Passano da
+   shopLine come in tutti i negozi: in 1ª frasi pronte (una sbagliata), in
+   2ª e 3ª si scrive o si dice.
+   ⚠️ MAI dati personali veri (indirizzo, telefono, scuola): sono
+   minorenni. Solo gusti, abitudini e la giornata. */
+const SALON_TALK={
+  1:[ { q:"Do you like music?", right:["Yes, I do.","No, I don't."], wrong:["Yes, I like.","No, I not."],
+        ok:v=>/^(yes,? i do|no,? i don'?t)\b[.!]?/.test(v) && !/^yes,? i like\.?$/.test(v) || /\bi (like|love) \w+/.test(v), ph:"Yes, I ...", model:"Yes, I do.", hint:"Yes, I <b>do</b>. / No, I <b>don't</b>." },
+      { q:"Have you got a pet?", right:["Yes, I have.","No, I haven't."], wrong:["Yes, I've.","No, I haven't got."],
+        ok:v=>/^(yes,? i have|no,? i haven'?t)[.!]?$/.test(v) || /\b(i'?ve got|i have got|i haven'?t got) (a|an|any|two|three|\d)\b/.test(v), ph:"Yes, I ...", model:"Yes, I have.", hint:"Yes, I <b>have</b>. / No, I <b>haven't</b>." },
+      { q:"Can you swim?", right:["Yes, I can.","No, I can't."], wrong:["Yes, I do.","Yes, I can it."],
+        ok:v=>/^(yes,? i can|no,? i can'?t)[.!]?$/.test(v) || /\bi (can|can'?t|cannot) swim\b/.test(v), ph:"Yes, I ...", model:"Yes, I can.", hint:"Yes, I <b>can</b>. / No, I <b>can't</b>." },
+      { q:"What's your favourite colour?", right:["My favourite colour is blue.","It's green."], wrong:["My favourite colour are blue.","Is green."],
+        ok:v=>/\b(it'?s|it is|colou?r is)\b/.test(v), ph:"My favourite colour ...", model:"My favourite colour is blue.", hint:"My favourite colour <b>is</b> blue." },
+      { q:"What are you wearing today?", right:["I'm wearing a T-shirt.","I'm wearing jeans and trainers."], wrong:["I wearing a T-shirt.","I wear now a T-shirt."],
+        ok:v=>/\b(i'?m|i am) wearing\b/.test(v), ph:"I'm wearing ...", model:"I'm wearing a T-shirt.", hint:"<b>I'm wearing</b> a T-shirt." } ],
+  2:[ { q:"What did you do last weekend?", right:["I played football.","I went to the park."], wrong:["I play football yesterday.","I goed to the park."],
+        ok:v=>/\bi (\w+ed|went|saw|had|did|met|made|ate|bought|read|swam|rode|took|got|was|stayed|slept)\b/.test(v) && !/\bgoed\b/.test(v), ph:"I ...", model:"I went to the park.", hint:"Past simple: I <b>played</b> / I <b>went</b>…" },
+      { q:"Are you going to do anything nice this weekend?", right:["Yes, I'm going to see a film.","I'm going to visit my grandparents."], wrong:["Yes, I going to see a film.","I'm going see a film."],
+        ok:v=>/\b(i'?m|i am) going to \w+/.test(v) || /^no\b/.test(v), ph:"I'm going to ...", model:"I'm going to see a film.", hint:"<b>I'm going to</b> + verbo." },
+      { q:"Is your hair longer or shorter now?", right:["It's shorter now.","It's much shorter!"], wrong:["It's more short now.","It's shortest now."],
+        ok:v=>/\b(shorter|longer)\b/.test(v) && !/\bmore (short|long)\b/.test(v), ph:"It's ...", model:"It's shorter now.", hint:"short → <b>shorter</b> (non «more short»)." },
+      { q:"Did you watch anything good on TV yesterday?", right:["Yes, I did.","No, I didn't."], wrong:["Yes, I watched.","No, I don't."],
+        ok:v=>/^(yes,? i did|no,? i didn'?t)\b/.test(v) || /\bi (watched|saw) \w+/.test(v), ph:"Yes, I ...", model:"Yes, I did.", hint:"Did you…? → Yes, I <b>did</b>. / No, I <b>didn't</b>." },
+      { q:"What's the best season, in your opinion?", right:["Summer is the best season.","I think spring is the best."], wrong:["Summer is the most good season.","Summer is the better."],
+        ok:v=>/\bthe best\b/.test(v), ph:"... is the best season.", model:"Summer is the best season.", hint:"good → better → <b>the best</b>." } ],
+  3:[ { q:"Have you ever had a haircut like this before?", right:["No, I haven't.","Yes, I have."], wrong:["No, I didn't.","Yes, I had."],
+        ok:v=>/\b(yes,? i have|no,? i haven'?t|i'?ve never|i have never|i'?ve had|i have had)\b/.test(v), ph:"No, I ...", model:"No, I haven't.", hint:"Have you ever…? → Yes, I <b>have</b>. / No, I <b>haven't</b>." },
+      { q:"What will you do after the salon?", right:["I'll go home.","I think I'll go to the park."], wrong:["I will to go home.","I go will home."],
+        ok:v=>/\b(i'?ll|i will) (?!to\b)\w+/.test(v), ph:"I'll ...", model:"I'll go home.", hint:"<b>I'll</b> + verbo (senza «to»)." },
+      { q:"What will you do if it rains tomorrow?", right:["If it rains, I'll stay at home.","I'll watch a film."], wrong:["If it will rain, I stay at home.","If it rains, I would stay at home."],
+        ok:v=>/\b(i'?ll|i will) \w+/.test(v) && !/\bif it will\b/.test(v), ph:"If it rains, I'll ...", model:"If it rains, I'll stay at home.", hint:"If + present, <b>I'll</b> + verbo." },
+      { q:"Did you use to have long hair when you were little?", right:["Yes, I used to have long hair.","No, I didn't use to."], wrong:["Yes, I use to have long hair.","No, I didn't used to."],
+        ok:v=>/\b(i used to|didn'?t use to|did not use to)\b/.test(v) && !/\bdidn'?t used\b/.test(v), ph:"Yes, I used to ...", model:"Yes, I used to have long hair.", hint:"<b>used to</b> / didn't <b>use to</b>." },
+      { q:"How long have you lived in QuestTown?", right:["I've lived here for two years.","I've lived here since September."], wrong:["I live here since two years.","I've lived here from two years."],
+        ok:v=>/\b(i'?ve|i have) (lived|been)\b/.test(v) && !/\bfrom\b/.test(v), ph:"I've lived here ...", model:"I've lived here for two years.", hint:"<b>I've lived</b> here <b>for</b> / <b>since</b>…" } ] };
+const SALON_NICE=["Lovely!","Oh, nice!","Really? That's great!","Ha ha, cool!"];
+/* =====================================================================
+   ✂️ LA POLTRONA (5 dic 2026, Giacomo: «dopo che ha prenotato il taglio si
+   deve sedere sulla sedia del parrucchiere, niente dissolvenza. Yara si
+   avvicina, l'avatar si siede e Yara fa le domande mentre lavora. Se ha il
+   cappello si toglie e rimane sulla sedia all'angolo. Quando ha finito si
+   alza, riprende il cappello e se lo rimette. Lo specchio davanti lo
+   rendiamo vero, come quello di casa»; «misura la sedia»).
+   · LA POLTRONA: quella vicino al casco (nord, x -3.45 z -3.40, guarda
+     lo specchio a ovest). Quella rossa in mezzo no: il suo specchio serve
+     alla quest. Misure del disegno (LEXPROPS.sChair): seduta a 0,61 m
+     (le sedie di casa ~0,46), braccioli a 0,64, 0,51 fra i braccioli,
+     poggiapiedi a 0,26 m davanti. Ma la seduta e il poggiapiedi si
+     MISURANO col raggio dall'alto (_salonTopY), come _homeSeatY: i piedi
+     vanno sul poggiapiedi, non per terra (la seduta e' alta).
+   · Ci si siede come in casa (homeSit): l'anca sulla seduta, e se le
+     ginocchia restano dentro il cuscino ci si sposta in avanti.
+   · YARA cammina dalla sua postazione a dietro la poltrona (npcWalkSeq),
+     si gira verso la testa e lavora: braccia avanti (la posa del vassoio,
+     carryPoseFor) e piccoli passi da un lato all'altro. Finito, torna.
+   · IL CAPPELLO (tutto lo slot testa: cappelli, berretti, fascia,
+     cuffie) si toglie prima di sedersi e resta sulla sedia del casco,
+     nell'angolo (costruito come la borsa posata, accBagDown); alzandosi
+     torna in testa.
+   ===================================================================== */
+const SALON_CHAIR={ x:-3.45, z:-3.40, fx:-1, fz:0 }, SALON_DRYER={ x:-4.10, z:-5.50, yaw:0.55 };
+const SALON_SIT={ on:false, book:null, hat:null, hatMesh:null, inter:null, home:null, work:null, f:null, S:null };
+function _salonC(){ const I=INTERIORS[UNIT_STYLE.area]; return I&&I.center; }
+function _salonMine(m){ try{ if(typeof avatarMeshes!=="undefined" && avatarMeshes.includes(m)) return true;
+    if(SALON_SIT.hatMesh && m.isDescendantOf && m.isDescendantOf(SALON_SIT.hatMesh)) return true;
+    if(typeof YARA!=="undefined" && YARA && YARA.carrier && m.isDescendantOf && m.isDescendantOf(YARA.carrier)) return true; }catch(e){} return false; }
+/* il punto piu' alto fra y0 e y1 sotto (x,z): seduta, poggiapiedi, sedia del casco */
+function _salonTopY(x,z,y0,y1){ let best=null;
+  try{ const hits=scene.multiPickWithRay(new BABYLON.Ray(new BABYLON.Vector3(x,1.3,z),new BABYLON.Vector3(0,-1,0),1.3),
+      m=>m.isEnabled() && m.isVisible && !m.__ground && !_salonMine(m));
+    (hits||[]).forEach(h=>{ const y=h.pickedPoint.y; if(y>=y0 && y<=y1 && (best===null || y>best)) best=y; }); }catch(e){}
+  return best; }
+/* dove finisce la seduta davanti (come _homeSeatEdge) */
+function _salonSeatEdge(x,z,f,seatY){ const on=(px,pz)=>{ const y=_salonTopY(px,pz,seatY-0.08,seatY+0.08); return y!==null; };
+  if(!on(x,z)) return null; for(let d=0.02; d<=0.8; d+=0.02) if(!on(x+f.x*d,z+f.z*d)) return d-0.01; return null; }
+/* la P sulla poltrona: compare solo col taglio prenotato */
+function salonChairInter(){
+  if(SALON_SIT.inter) return SALON_SIT.inter;
+  SALON_SIT.inter=addInteract({ id:"salon_chair", area:UNIT_STYLE.area, radius:1.6, enabled:false, solo:true,   // col taglio prenotato la P e' la poltrona (non «chair 1/2» con Yara)
+    pos:()=>{ const C=_salonC(); return new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); },
+    /* seduti la P riapre Yara: chi chiude la finestra a meta' taglio non
+       resta bloccato sulla poltrona (da seduti non si cammina) */
+    prompt:()=>SALON_SIT.on?(SALON_SIT.resume?'✂️ Press <b>P</b> to <b>talk to Yara</b>':''):'✂️ Press <b>P</b> to <b>sit down</b> for your haircut',
+    interact:()=>{ if(SALON_SIT.on){ if(SALON_SIT.resume) SALON_SIT.resume(); return; } if(SALON_SIT.book) salonSitDown(); } });
+  return SALON_SIT.inter; }
+/* il cappello posato: lo stesso oggetto di ACC_BUILD, senza scheletro, sulla
+   seduta della sedia del casco (misurata) */
+function salonHatDown(id,colId){
+  salonHatGone();
+  const H=(avatarMeshes||[]).find(m=>/Casual_Head/.test(m.name)&&m.skeleton), a=lookAcc(id); if(!H||!a||!ACC_BUILD[id]) return;
+  const M0=H.__accM||(H.__accM=_accMeasure(avatarMeshes)); if(!M0) return;
+  const env=(H.__cut&&H.__cut.env)||null, M=env?Object.assign({},M0,env):Object.assign({},M0);
+  if(/^(headband|cap|beanie|bucket|headphones|headset)$/.test(id)){ const V3=BABYLON.Vector3, hs=(M0.SPL||[]).slice(), cm=(H.__cut&&H.__cut.meshes)||[];
+    if(cm.length) cm.forEach(m=>{ const p=m.getVerticesData(BABYLON.VertexBuffer.PositionKind)||[];
+      for(let i=0;i<p.length;i+=6){ const d=new V3(p[i],p[i+1],p[i+2]).subtract(M0.E); hs.push({ x:V3.Dot(d,M0.R)/M0.s, y:V3.Dot(d,M0.U)/M0.s, z:V3.Dot(d,M0.F)/M0.s }); } });
+    else (M0.HRL||[]).forEach(l=>hs.push(l));
+    M.HS=hs; }
+  const g=new BABYLON.TransformNode("salonHatG",scene);
+  try{ ACC_BUILD[id](g,M,accColor(a,colId)); _accMerge(g); }catch(e){ console.warn("[salon] cappello",e); g.dispose(false,false); return; }
+  /* il fondo del cappello sulla seduta, centrato */
+  let x0=1e9,x1=-1e9,y0=1e9,z0=1e9,z1=-1e9;
+  g.getChildMeshes(false).forEach(m=>{ m.isPickable=false; m.computeWorldMatrix(true); m.refreshBoundingInfo(); const b=m.getBoundingInfo().boundingBox;
+    x0=Math.min(x0,b.minimumWorld.x); x1=Math.max(x1,b.maximumWorld.x); y0=Math.min(y0,b.minimumWorld.y); z0=Math.min(z0,b.minimumWorld.z); z1=Math.max(z1,b.maximumWorld.z); });
+  const C=_salonC(), dx=C.x+SALON_DRYER.x, dz=C.z+SALON_DRYER.z, top=_salonTopY(dx,dz,0.3,0.8);
+  const root=new BABYLON.TransformNode("salonHat",scene);
+  g.parent=root; g.position.set(-(x0+x1)/2,-y0,-(z0+z1)/2);
+  root.position.set(dx,(top!==null?top:0.52)+0.003,dz); root.rotation.y=SALON_DRYER.yaw+0.4;
+  SALON_SIT.hatMesh=root;
+  try{ _octDirty(); }catch(e){} }
+function salonHatGone(){ if(SALON_SIT.hatMesh){ try{ SALON_SIT.hatMesh.dispose(false,false); }catch(e){} SALON_SIT.hatMesh=null; } }
+/* Yara: dalla sua postazione a dietro la poltrona, e ritorno.
+   ⚠️ Proprio dietro lo schienale c'e' l'ingombro della poltrona (solids):
+   npcWalkSeq la ferma li' davanti e non arriva mai. Cammina fino al punto
+   LIBERO piu' vicino e gli ultimi centimetri li fa salonYaraWork (scivola
+   in mezzo secondo). Se per qualunque motivo si incastra, dopo 9 s si va
+   avanti lo stesso: il taglio non resta mai in sospeso. */
+function salonYaraGo(x,z,done){ const Y=(typeof YARA!=="undefined")?YARA:null; if(!Y||!Y.carrier){ if(done) done(); return; }
+  let tx=x, tz=z;
+  if(blocked(x,z,0,true)){ let best=null;
+    for(let r=0.15;r<=1.2 && !best;r+=0.15) for(let a=0;a<12;a++){ const xx=x+Math.cos(a*Math.PI/6)*r, zz=z+Math.sin(a*Math.PI/6)*r;
+      if(!blocked(xx,zz,0,true)){ const d=Math.hypot(xx-Y.carrier.position.x,zz-Y.carrier.position.z); if(!best||d<best.d) best={x:xx,z:zz,d}; } }
+    if(best){ tx=best.x; tz=best.z; } }
+  let fin=false; const end=()=>{ if(fin) return; fin=true; clearTimeout(T); if(done) done(); };
+  const T=setTimeout(()=>{ try{ Y.__noPin=false; Y.play("Idle"); }catch(e){} end(); },9000);
+  try{ npcWalkSeq(Y,[()=>new BABYLON.Vector3(tx,0,tz)],0.15,end,UNIT_STYLE.area,()=>{ fin=true; clearTimeout(T); }); }catch(e){ end(); } }
+function salonYaraFace(x,z){ const Y=YARA; if(!Y||!Y.carrier) return; const p=Y.carrier.position;
+  Y.carrier.rotation.y=Math.atan2(x-p.x,z-p.z)+(typeof NPC_FACE_OFFSET!=="undefined"?NPC_FACE_OFFSET:0); }
+function salonYaraWork(on){
+  const Y=(typeof YARA!=="undefined")?YARA:null; if(!Y||!Y.carrier) return;
+  const W=SALON_SIT.work;
+  if(W){ try{ scene.onBeforeRenderObservable.remove(W.ob); }catch(e){} try{ scene.onAfterAnimationsObservable.remove(W.oa); }catch(e){} SALON_SIT.work=null; Y.__carryPins=null; }
+  if(!on) return;
+  const S=SALON_SIT.S, f=SALON_SIT.f, back=new BABYLON.Vector3(S.x-f.x*0.72,0,S.z-f.z*0.72), side=new BABYLON.Vector3(-f.z,0,f.x);
+  salonYaraFace(S.x,S.z);
+  let pins=null;
+  try{ const ry=Y.carrier.rotation.y-(typeof NPC_FACE_OFFSET!=="undefined"?NPC_FACE_OFFSET:0);
+    Y.carrier.computeWorldMatrix(true); _sitRefresh(Y.carrier);
+    const cp=carryPoseFor(Y.holder,new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry)),0.15); pins=cp&&cp.pins; }catch(e){ console.warn("[salon] posa",e); }
+  Y.__carryPins=pins;
+  const t0=performance.now(), gy=Y.carrier.position.y, p0=Y.carrier.position.clone();
+  const ob=scene.onBeforeRenderObservable.add(()=>{ if(area!==UNIT_STYLE.area) return;
+    const t=(performance.now()-t0)/1000, k=Math.sin(t*0.55)*0.26;            // un passo da un lato, poi dall'altro
+    const a=Math.min(1,t/0.6), tx=back.x+side.x*k, tz=back.z+side.z*k;      // il primo mezzo secondo: scivola dal punto libero a dietro la poltrona
+    Y.carrier.position.set(p0.x+(tx-p0.x)*a,gy,p0.z+(tz-p0.z)*a); salonYaraFace(S.x,S.z);
+    if(pins) _applyPins(pins); });
+  const oa=scene.onAfterAnimationsObservable.add(()=>{ if(pins && area===UNIT_STYLE.area) _applyPins(pins); });
+  SALON_SIT.work={ ob, oa }; }
+/* sedersi: cappello sulla sedia del casco, l'anca sulla seduta, i piedi sul poggiapiedi */
+function salonSitDown(){
+  const C=_salonC(); if(!C || SALON_SIT.on) return;
+  try{ if(RIDE.on && rideSitPark()===false) return; }catch(e){}
+  SALON_SIT.resume=null;
+  const f=new BABYLON.Vector3(SALON_CHAIR.fx,0,SALON_CHAIR.fz).normalize(), S=new BABYLON.Vector3(C.x+SALON_CHAIR.x,0,C.z+SALON_CHAIR.z);
+  SALON_SIT.f=f; SALON_SIT.S=S;
+  /* il cappello (o le cuffie) va sulla sedia del casco */
+  try{ const L=Look.state(); if(L.hat){ SALON_SIT.hat={ id:L.hat, c:L.hatc||"" }; salonHatDown(L.hat,L.hatc||""); Look.setAcc("head",""); applyLook(); } }catch(e){ console.warn("[salon] via il cappello",e); }
+  const seatY=_salonTopY(S.x+f.x*0.08,S.z+f.z*0.08,0.4,0.85)||0.605;
+  const footY=_salonTopY(S.x+f.x*0.30,S.z+f.z*0.30,0.12,0.40);
+  moveTarget=null; pendingInteract=null; try{ tapMark.setEnabled(false); }catch(e){}
+  player.position.set(S.x,0,S.z); player.rotation.y=Math.atan2(f.x,f.z); player.computeWorldMatrix(true);
+  try{ playAvatarAnim(IDLE_ANIM); }catch(e){}
+  /* gli stinchi scendono dritti (la seduta e' alta: da terra mancherebbero
+     ~30 cm), come in homeSit col pavimento a 0,02: la suola arriva sul
+     poggiapiedi da sola (misurato: caviglia a 0,33, poggiapiedi a 0,255) */
+  const off=playerSit(f,seatY,0.02);
+  if(off){ player.position.x=S.x-f.x*0.05-off.x; player.position.z=S.z-f.z*0.05-off.z; }
+  try{ const edge=_salonSeatEdge(S.x,S.z,f,seatY);
+    if(edge!==null){ let kmin=1e9; ["L","R"].forEach(sd=>{ const T=SIT_THIGH[sd]; if(!T) return;
+        const kd=BABYLON.Vector3.Dot(T.knee.subtract(new BABYLON.Vector3(S.x,T.knee.y,S.z)),f)+BABYLON.Vector3.Dot(player.position.subtract(new BABYLON.Vector3(S.x,0,S.z)),f);
+        kmin=Math.min(kmin,kd); });
+      const need=edge+0.07-kmin; if(kmin<1e8 && need>0){ const k=Math.min(0.3,need); player.position.x+=f.x*k; player.position.z+=f.z*k; } } }catch(e){}
+  SALON_SIT.on=true; SALON_SIT.seatY=seatY; SALON_SIT.footY=footY;
+  try{ camera.alpha=-player.rotation.y-Math.PI/2; camera.beta=1.25; }catch(e){}        // dietro di te: davanti c'e' lo specchio
+  /* Yara arriva */
+  const Y=(typeof YARA!=="undefined")?YARA:null;
+  if(Y && Y.carrier && !SALON_SIT.home) SALON_SIT.home={ x:Y.carrier.position.x, z:Y.carrier.position.z, ry:Y.carrier.rotation.y };
+  salonYaraGo(S.x-f.x*0.72,S.z-f.z*0.72,()=>{ if(!SALON_SIT.on) return; salonYaraWork(true); salonChatStart(); });
 }
-function salonDo(npc,cut,col,tot){
-  const rig=Look.rig(), yara=(typeof YARA!=="undefined" && YARA)?YARA:npc;
-  try{ _fade(true); }catch(e){}
-  setTimeout(()=>{ try{ _fade(false); }catch(e){}
-    salonChat(yara,0,3,()=>{
-      try{ _fade(true); }catch(e){}
-      setTimeout(()=>{
-        try{ if(cut) Look.setCut(cut.id); if(col) Look.setHair(col.id); applyLook(); }catch(e){ console.warn("[salon] look",e); }
-        try{ _fade(false); }catch(e){}
-        DialogueBox.open({ npc:yara, icon:"\u{1F487}", sub:"Hairstylist", text:"All done! Here you are! Do you like it?",
-          italian:"Ecco fatto! Ti piace? (Ora si paga alla reception, da Tess.)",
-          choices:[ { label:"\u{1F60D} I love it! How much is it?", act:()=>salonPay(npc,cut,col,tot,rig) },
-                    { label:"\u{1F642} Yes, it's great! How much is it?", act:()=>salonPay(npc,cut,col,tot,rig) } ] });
-      },900); });
-  },900);
+/* alzarsi: accanto alla poltrona, il cappello torna in testa, Yara torna al suo posto */
+function salonStand(silent){
+  if(!SALON_SIT.on) return;
+  SALON_SIT.on=false; SALON_SIT.resume=null; salonYaraWork(false);
+  try{ SALON_SIT.inter.enabled=false; }catch(e){}
+  try{ playerStand(); }catch(e){}
+  const S=SALON_SIT.S, f=SALON_SIT.f;
+  try{ player.position.set(S.x-f.x*0.15,0,S.z+0.85); player.rotation.y=Math.atan2(0,1); }catch(e){}
+  if(SALON_SIT.hat){ const h=SALON_SIT.hat; SALON_SIT.hat=null; salonHatGone();
+    try{ Look.setAcc("head",h.id); applyLook(); }catch(e){} }
+  const H=SALON_SIT.home; SALON_SIT.home=null;
+  if(H) salonYaraGo(H.x,H.z,()=>{ try{ YARA.carrier.rotation.y=H.ry; }catch(e){} });
+  if(silent){ const B=SALON_SIT.book; SALON_SIT.book=null; try{ DialogueBox.close(); }catch(e){}
+    /* ci si e' alzati (uscendo) col taglio gia' fatto: resta tuo, come in salonPay */
+    if(B && B.done && !moneyOff()){ try{ if(B.cut) Owned.give("cut",B.rig+":"+B.cut.id); if(B.col) Owned.give("hair",B.col.id); }catch(e){} } }
 }
+function salonDo(npc,cut,col,tot){ salonChairInter(); }      // (vecchio nome, non piu' usato)
+function salonChatStart(){
+  const B=SALON_SIT.book; if(!B) return;
+  const yara=(typeof YARA!=="undefined" && YARA)?YARA:B.npc;
+  let anno=1; try{ anno=Math.max(1,Math.min(3,studentYear()||1)); }catch(e){}
+  const Q=shuffle(SALON_TALK[anno].slice()).slice(0,3);
+  const step=(i,pre)=>{
+    if(!SALON_SIT.on) return;
+    if(i>=Q.length) return finish();
+    SALON_SIT.resume=()=>step(i,pre);
+    const T=Q[i];
+    shopLine({ npc:yara, icon:"✂️", sub:"Yara is cutting your hair ("+(i+1)+"/"+Q.length+")",
+      text:(pre?pre+" ":(i===0?"OK, let's start! ":""))+T.q,
+      italian:"Yara fa due chiacchiere mentre lavora: rispondile in inglese.",
+      right:T.right, wrong:T.wrong, ok:T.ok, ph:T.ph, model:T.model, hint:T.hint,
+      next:(v,e)=>{ step(i+1, SALON_NICE[(Math.random()*SALON_NICE.length)|0]); } }); };
+  const finish=()=>{
+    if(!SALON_SIT.on) return;
+    SALON_SIT.resume=finish; B.done=true;
+    try{ if(B.cut) Look.setCut(B.cut.id); if(B.col) Look.setHair(B.col.id); applyLook(); }catch(e){ console.warn("[salon] look",e); }
+    salonYaraWork(false); salonYaraFace(SALON_SIT.S.x,SALON_SIT.S.z);
+    DialogueBox.open({ npc:yara, icon:"\u{1F487}", sub:"Hairstylist", text:"All done! Look in the mirror. Do you like it?",
+      italian:"Ecco fatto: guardati allo specchio! Ti piace? (Poi si paga da Tess.)",
+      choices:[ { label:"\u{1F60D} I love it! How much is it?", act:()=>salonDone() },
+                { label:"\u{1F642} Yes, it's great! How much is it?", act:()=>salonDone() } ] }); };
+  step(0,"");
+}
+function salonDone(){ const B=SALON_SIT.book; SALON_SIT.book=null; salonStand(false);
+  if(B) setTimeout(()=>salonPay(B.npc,B.cut,B.col,B.tot,B.rig),500); }
 function salonPay(npc,cut,col,tot,rig){
   /* il lavoro e' fatto: da qui il look resta tuo anche se la finestra si chiude */
   if(!moneyOff()){ try{ if(cut) Owned.give("cut",rig+":"+cut.id); if(col) Owned.give("hair",col.id); }catch(e){} }
   pricePick({ npc, icon:"\u{1F4B7}", sub:"Style Salon", said:"That's "+priceWords(tot)+", please.", price:tot, next:()=>{
     moneyAskHow({ npc, sub:"Style Salon" }, cash=>moneyPay({ npc, icon:"\u{1F4B3}", sub:"Style Salon", tot, cash, what:"Style Salon", force:true, done:res=>{
-      const R=[]; if(cut&&col) R.push(["Cut & colour",tot]); else if(cut) R.push(["Haircut",tot]); else R.push(["Colour",tot]);
-      const det=[cut?cut.en:"",col?col.en:""].filter(Boolean).join(" \u00b7 ");
+      const R=[]; if(cut&&cut.__ext) R.push([col?"Extensions & colour":"Extensions",tot]);
+      else if(cut&&col) R.push(["Cut & colour",tot]); else if(cut) R.push(["Haircut",tot]); else R.push(["Colour",tot]);
+      const det=[cut?cut.en+(cut.__ext?" (extensions)":""):"",col?col.en:""].filter(Boolean).join(" \u00b7 ");
       QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html:shopReceiptHtml("STYLE SALON",det,R,tot,res)
           +'<div style="text-align:center;margin-top:10px;font-size:13px;color:#6b7780">\u{1F487} '+(moneyOff()?"Il nuovo look \u00e8 per oggi.":"\u00c8 tuo: lo ritrovi nella \u{1F48E} Teca.")+'</div>',
         buttons:[{ label:"Thank you! Goodbye!", cls:"primary" }] }); } })); } });
@@ -63578,6 +63840,7 @@ const Needs={
     try{ if(GT.seat || GT.barSeat) return true; }catch(e){}                             // 🌿 v621 (v626: anche lo sgabello del bar)
     try{ if(SUBSIT.on) return true; }catch(e){}
     try{ if(LESSON.seated) return true; }catch(e){}
+    try{ if(SALON_SIT.on) return true; }catch(e){}
     try{ if(SHOW.seated) return true; }catch(e){}
     return false;
   },
@@ -64123,6 +64386,7 @@ try{ document.addEventListener("visibilitychange", ()=>{ if(document.hidden) try
 
 function move(nx,nz,spd){
   if(typeof DINER!=="undefined" && DINER.seat) return false;   // v288: seduti al diner non si cammina (E per alzarsi)
+  if(typeof SALON_SIT!=="undefined" && SALON_SIT.on) return false;   // ✂️ 5 dic: sulla poltrona del parrucchiere si sta fermi (Yara lavora)
   if(typeof GT!=="undefined" && GT.seat) return false;          // 🌿 v631: anche al Green Table (P per alzarsi): niente «camminare seduti»
   if(typeof BSIT!=="undefined" && BSIT.b) benchStand(true);     // v291: dalla panchina il primo passo ti rimette in piedi
   if(typeof HSIT!=="undefined" && HSIT.on) homeStand(true);    // 🏠 1 dic: divano, poltrona, sedie di casa
@@ -65151,6 +65415,7 @@ function standUpAll(){
   try{ if(typeof HSIT!=="undefined" && HSIT.on) homeStand(true); }catch(e){}         // 🏠 1 dic
   try{ if(typeof SUBSIT!=="undefined" && SUBSIT.on) subBenchStand(true); }catch(e){}
   try{ if(typeof LESSON!=="undefined" && LESSON.seated) lessonStand(true); }catch(e){}   // v306
+  try{ if(typeof SALON_SIT!=="undefined" && SALON_SIT.on) salonStand(true); }catch(e){}   // ✂️ 5 dic: la poltrona del parrucchiere
   try{ if(typeof SIT!=="undefined" && SIT.on) playerStand(); }catch(e){} }
 /* IL TAXI TI LASCIA DOVE COMPARE IL «PRESS E» (Giacomo, 1 ott: al campo
    sportivo si sbucava a 9 m dal cartello e il messaggio per cominciare la
