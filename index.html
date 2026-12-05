@@ -26245,7 +26245,8 @@ function homeTvAsk(){
 function _homeTvStory(){
   const L=PARK_STORIES.filter(s=>{ try{ return gemUnitOpen(s.u); }catch(e){ return true; } });
   const pool=L.length?L:PARK_STORIES.filter(s=>s.u==="u0");
-  let C=pool.filter(s=>HOME_LIFE.seen.indexOf(s.id||s.t)<0); if(!C.length){ HOME_LIFE.seen=[]; C=pool.slice(); }
+  let C=pool.filter(s=>HOME_LIFE.seen.indexOf(s.id||s.t)<0); if(!C.length){ const ult=HOME_LIFE.seen[HOME_LIFE.seen.length-1];
+    HOME_LIFE.seen=[]; C=pool.filter(s=>(s.id||s.t)!==ult); if(!C.length) C=pool.slice(); }   // 5 dic: mai la stessa due volte di fila
   const s=C[Math.floor(Math.random()*C.length)]; HOME_LIFE.seen.push(s.id||s.t); if(HOME_LIFE.seen.length>12) HOME_LIFE.seen.shift();
   return s; }
 function _homeTvMesh(){
@@ -26280,6 +26281,17 @@ function homeTvPlay(any){
   if(!any && !HOME_LIFE.tvFree && (!HSIT.on || HSIT.kind!=="tv")) return;
   if(any) HOME_LIFE.tvFree=true;                 // acceso da Homey: «Another programme» vale anche lontano dal divano
   try{ SFX.relax(null); }catch(e){}               // 4 dic: la TV al posto delle onde/dei grilli di Homey
+  /* 5 dic (Giacomo: «la seconda volta che ascolti appaiono le domande, ma
+     quando rispondi l'audio continua e puoi rispondere in successione, non
+     ti legge la domanda»). Ogni lettura controllava «e' ancora il mio
+     programma?» confrontando la STORIA (HOME_LIFE.tv!==s). Con poche storie
+     aperte il secondo programma puo' essere la stessa storia del primo: la
+     lettura vecchia non si fermava e andava avanti insieme alla nuova
+     (domande in anticipo, voce che copre la domanda). Ora ogni programma ha
+     il suo numero (HOME_LIFE.tvRun): appena ne parte un altro, o si spegne
+     la TV, tutto quello del programma vecchio si ferma. */
+  const run=HOME_LIFE.tvRun=(HOME_LIFE.tvRun||0)+1;
+  try{ TTS.stop(); }catch(e){}
   const s=_homeTvStory(), pl=_homeTvMesh(); pl.setEnabled(true); HOME_LIFE.tv=s;
   clearInterval(HOME_LIFE.tvTimer);
   /* 3 dic (Giacomo: «prima dell'inizio del programma TV metti un suono, che
@@ -26289,11 +26301,11 @@ function homeTvPlay(any){
   try{ SFX.tvJingle(); }catch(e){}
   HOME_LIFE.tvTimer=setInterval(()=>{ if(!HOME_LIFE.tv){ clearInterval(HOME_LIFE.tvTimer); return; } _homeTvDraw(HOME_LIFE.tv,!!(TTS._busy)); },140);
   const listen=async()=>{ await new Promise(r=>setTimeout(r,1900));                // la sigla, poi si parla
-    for(const fr of s.p){ if(HOME_LIFE.tv!==s) return; await TTS.say(fr,{ gender:(s.p.indexOf(fr)%2)?"m":"f" }); } };
+    for(const fr of s.p){ if(HOME_LIFE.tvRun!==run) return; await TTS.say(fr,{ gender:(s.p.indexOf(fr)%2)?"m":"f" }); } };
   DialogueBox.open({ icon:"\u{1F4FA}", name:"QuestTown TV", sub:s.t, autoSpeak:false, text:"Listen to the programme!", walk:true,
     italian:"Ascolta: alla fine ci sono "+s.q.length+" domande. (Il testo non si vede: è un ascolto.)",
     buttons:[{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] });
-  listen().then(()=>{ if(HOME_LIFE.tv!==s) return; setTimeout(()=>homeTvQuiz(s),500); }); }
+  listen().then(()=>{ if(HOME_LIFE.tvRun!==run) return; setTimeout(()=>{ if(HOME_LIFE.tvRun===run) homeTvQuiz(s,run); },500); }); }
 /* 4 dic (Giacomo: «il TV program fa solo una domanda, mettine almeno 3,
    e dà stelle con le risposte esatte; come per Mr. Oakley si può rivedere
    il programma se non ci si ricorda»). Tutte le domande della storia (3),
@@ -26301,8 +26313,9 @@ function homeTvPlay(any){
    domanda al giorno, tetto 12 al giorno). «🔁 Watch the programme again»
    rilegge tutto il programma, quante volte si vuole, con le risposte
    sempre cliccabili (la voce si ferma rispondendo o col bottone). */
-function homeTvQuiz(s){
+function homeTvQuiz(s,run){
   const n=s.p.length, Q=s.q.slice(), R={ ok:0, stars:0 };
+  const mio=()=>HOME_LIFE.tvRun===run && HOME_LIFE.tv===s;     // 5 dic: e' ancora questo programma?
   const LIS={ on:false, seq:0 };
   const lisStop=()=>{ if(!LIS.on) return; LIS.on=false; LIS.seq++; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} };
   const lisBtn=()=>{
@@ -26313,7 +26326,7 @@ function homeTvQuiz(s){
       if(LIS.on){ lisStop(); lab(0); return; }
       LIS.on=true; const my=++LIS.seq; let i=0;
       const next=()=>{
-        if(my!==LIS.seq || !LIS.on || HOME_LIFE.tv!==s) return;
+        if(my!==LIS.seq || !LIS.on || !mio()){ if(!mio()) LIS.on=false; return; }
         if(i>=n || !b.isConnected){ LIS.on=false; if(b.isConnected) lab(0); return; }
         lab(i);
         const k=i++, pr=TTS.say(s.p[k],{ gender:(k%2)?"m":"f" });
@@ -26331,7 +26344,8 @@ function homeTvQuiz(s){
         +'<div style="text-align:center;font-size:13px;color:#6b6358">+'+R.stars+' stars</div>'),
       buttons:[{ label:"\u{1F4FA} Another programme", cls:"primary", act:()=>setTimeout(homeTvPlay,200) },{ label:"\u{1F4F4} Switch off", cls:"ghost", act:()=>homeTvOff() }] }); };
   const ask=(k,tries)=>{
-    if(HOME_LIFE.tv!==s){ lisStop(); return; }
+    if(!mio()){ lisStop(); return; }
+    lisStop();                                   // 5 dic: la domanda nuova si legge sempre, senza il programma sotto
     if(k>=Q.length){ fine(); return; }
     const q=Q[k], opts=_qqShuffle(q.slice(1));
     DialogueBox.open({ icon:"\u{1F4FA}", name:"QuestTown TV", sub:s.t+" — question "+(k+1)+"/"+Q.length, text:q[0],
@@ -26350,6 +26364,7 @@ function homeTvQuiz(s){
     lisBtn(); };
   ask(0,0); }
 function homeTvOff(){
+  HOME_LIFE.tvRun=(HOME_LIFE.tvRun||0)+1;        // 5 dic: ferma letture e domande del programma acceso
   HOME_LIFE.tv=null; HOME_LIFE.tvFree=false; clearInterval(HOME_LIFE.tvTimer);
   try{ speechSynthesis.cancel(); }catch(e){}
   if(HOME_LIFE.tvPlane) HOME_LIFE.tvPlane.setEnabled(false); }
