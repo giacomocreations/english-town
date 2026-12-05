@@ -28986,13 +28986,15 @@ const Stars=(function(){
   }
   /* v256 — SPESA AL MARKET: contatore con DATA PROPRIA (dayShopDate): il
      reset non dipende da quale altra funzione ha gia' aggiornato s.day oggi. */
-  function awardShopping(firstTry){
+  /* 5c-2 (5 dic 2026): why = un'altra etichetta (il cliente servito al
+     lavoro conta come una spesa, stessi tetti) e niente avviso «spese» */
+  function awardShopping(firstTry,why){
     const s=ledger(), t=_today();
     if(s.dayShopDate!==t){ s.dayShopDate=t; s.dayShop=0; }
     if(s.dayShop>=STAR_RULES.shopDaily){ _save(s);
-      toast("\u{1F6D2} Per oggi hai gi\u00e0 fatto abbastanza spese \u2014 torna domani!"); return 0; }
+      if(!why) toast("\u{1F6D2} Per oggi hai gi\u00e0 fatto abbastanza spese \u2014 torna domani!"); return 0; }
     const give=firstTry?STAR_RULES.shopFirst:STAR_RULES.shopRetry;
-    s.dayShop+=1; s.tot+=give; _save(s); flash(give,"spesa completa"); return give;
+    s.dayShop+=1; s.tot+=give; _save(s); flash(give,why||"spesa completa"); return give;
   }
   /* v312 — CRISTALLI: tetto giornaliero con data propria, come la spesa.
      Niente toast quando il tetto e' pieno: lo dice la scheda del cristallo
@@ -73259,6 +73261,7 @@ function talkToHart(npc){
   if(CSHOP.stage==="fitting"){ DialogueBox.open({ npc, icon, sub:CS_HART.sub, text:"The fitting room is over there, in the corner!",
       italian:"Il camerino \u00e8 la cabina con la tenda, nell'angolo vicino agli stivali: entra e premi P.", buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); return; }
   /* 5c-1: durante il turno Mrs. Hart e' la collega, non la commessa */
+  if(SHIFT.on && SHIFT.cust && SHIFT.cust.st==="fetch"){ jobCustHelp(); return; }   // 5c-2: «dove sono?» lo sa lei
   if(SHIFT.on || SHIFT.card){ DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Your shift",
       text:SHIFT.card?"Clock in at the time clock first, please!":"You're doing great! Stay at the till: the customers come to you.",
       italian:SHIFT.card?"Prima timbra l'entrata al marcatempo (TIME CLOCK), sul muro accanto al bancone.":"Resta alla cassa, dietro il bancone: i clienti vengono da te. Per finire, timbra l'uscita al marcatempo.",
@@ -73300,7 +73303,8 @@ function hgResolve(ref){ const cats=hgCats();
   for(const c of cats){ const it=c.items.find(i=>i.id===ref.id); if(it) return { c, it }; }
   return null; }
 function hgOn(){ let od=false; try{ od=odOn(); }catch(e){}
-  return !od && !SHIFT.on && !SHIFT.card && !(CSHOP.stage && CSHOP.S===CS_HART); }
+  if(SHIFT.on) return !!(SHIFT.cust && SHIFT.cust.st==="fetch");     // 5c-2: al lavoro la merce si prende per il cliente
+  return !od && !SHIFT.card && !(CSHOP.stage && CSHOP.S===CS_HART); }
 function hgInit(){
   const A=SHOES_DEF.area;
   /* se l'interno e' stato ricostruito, via le interazioni vecchie */
@@ -73314,7 +73318,8 @@ function hgInit(){
       const w=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(sp.x,sp.y,sp.z),M);
       const en=()=>{ const q=hgResolve(sp.ref); return q ? q.it.en : ""; };
       const o=addInteract({ id:"hg_"+r.name+"_"+k, area:A, radius:1.25, prio:1, pos:w, meshes:[], tap3d:true, tapH:sp.hh,
-        prompt:()=>{ const e=en(); return e ? 'Press <b>P</b>: I like the <b>'+e.toLowerCase()+'</b>!' : ""; },
+        prompt:()=>{ const e=en(); if(!e) return "";
+          return SHIFT.on ? 'Press <b>P</b>: take the <b>'+e.toLowerCase()+'</b>' : 'Press <b>P</b>: I like the <b>'+e.toLowerCase()+'</b>!'; },
         interact:()=>hgPick(sp.ref) });
       Object.defineProperty(o,"enabled",{ get:hgOn, set:()=>{}, configurable:true });
       Object.defineProperty(o,"label",{ get:()=>en()||"item", configurable:true });
@@ -73329,6 +73334,7 @@ function hgInit(){
 function hgPick(ref){
   if(!hgOn()) return;
   const q=hgResolve(ref); if(!q) return;
+  if(SHIFT.on){ jobTake(q); return; }                                   // 5c-2: lo prendi per il cliente
   if(CSHOP.stage){ toast("\u{1F45F} Finish with "+_csS().who+" first! \u00b7 Prima finisci l'acquisto che hai in corso."); return; }
   CS_HART.pick={ en:q.it.en, c:q.c, it:q.it };
   toast("\u2713 You like the "+q.it.en.toLowerCase()+"! Now go to Mrs. Hart \u{1F469} \u00b7 Ora vai da Mrs. Hart, al bancone.",5000);
@@ -73725,12 +73731,12 @@ const SHOES_DEF={ area:"shoeshop", size:6, sizeX:7, areaName:"Shoes & Accessorie
      kind "job": se il tablet si spegne a meta' turno non si perde niente).
      Uscendo a meta' il turno finisce e arriva la busta paga di quello che
      hai fatto; senza clienti serviti il turno non conta.
-   · I CLIENTI arrivano nel 5c-2 (jobServed() e' il gancio). Finche'
-     JOB_SHIFT_LIVE e' false il turno lo vede SOLO il docente: agli alunni
-     un turno senza clienti non avrebbe senso.
+   · I CLIENTI: vedi 5c-2 piu' sotto (jobServed() e' il gancio). Con
+     JOB_SHIFT_LIVE false il turno lo vedrebbe SOLO il docente.
    ===================================================================== */
-const JOB_SHIFT_LIVE=false;
-const SHIFT={ on:false, card:false, job:"shoes", inAt:0, served:0, pay:0, tips:0, hud:null, clock:null, walk:false };
+const JOB_SHIFT_LIVE=true;          // 5c-2: ci sono i clienti, il turno e' per tutti (chi e' nelle liste)
+const SHIFT={ on:false, card:false, job:"shoes", inAt:0, served:0, pay:0, tips:0, hud:null, clock:null, walk:false,
+  cust:null, custT:null, asked:[], people:[] };   // 5c-2: il cliente di adesso
 const SHOES_TILL={ x:6.0, z:1.8 }, SHOES_CLOCK={ x:6.92, z:-0.8 }, HART_ASIDE={ x:3.0, z:-0.6 };
 function jobToday(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function jobShiftsToday(){ return Number((jobState().day||{})[jobToday()])||0; }
@@ -73846,8 +73852,15 @@ function jobHud(){
   if(!here || !(SHIFT.on||SHIFT.card)){ el.style.display="none"; return; }
   el.style.display="block";
   if(SHIFT.card){ el.innerHTML="\u{1F4C7} Clock in at the <b>time clock</b> · timbra al marcatempo"; return; }
-  el.innerHTML="\u{1F45F} <b>On shift</b> · customers "+SHIFT.served+"/"+JOB_CLIENTI_ORA+" · <b>"+gbp(SHIFT.pay+SHIFT.tips)+"</b>"
-    +(jobAtTill()?" · wait for the customers":" · go to the <b>till</b>, behind the counter");
+  const cu=SHIFT.cust, till=jobAtTill();
+  /* 5c-2: che cosa fare col cliente di adesso */
+  const what=!cu ? (till?" · wait for the customers":" · go to the <b>till</b>, behind the counter")
+    : cu.st==="in" ? " · \u{1F6CE}\uFE0F a customer is coming"
+    : cu.st==="fetch" ? " · \u{1F50E} find: <b>"+_escHtml(cu.it.en.toLowerCase())+"</b>"
+    : cu.st==="out" ? " · \u{1F44B} goodbye!"
+    : (cu.st==="back"||cu.st==="price") ? " · \u{1F6CD}\uFE0F "+_escHtml(cu.it.en)+" \u{1F3F7}\uFE0F <b>"+gbp(cu.price)+"</b>"+(till?"":" → back to the <b>till</b>")
+    : (till?" · \u{1F64B} serve the customer":" · \u{1F64B} a customer is waiting: go to the <b>till</b>");
+  el.innerHTML="\u{1F45F} <b>On shift</b> · customers "+SHIFT.served+"/"+JOB_CLIENTI_ORA+" · <b>"+gbp(SHIFT.pay+SHIFT.tips)+"</b>"+what;
 }
 /* 3 · IL GANCIO DEI CLIENTI (5c-2): un cliente servito = £2 subito */
 function jobServed(tip){
@@ -73870,6 +73883,7 @@ function jobShiftEnd(why){
   if(!SHIFT.on && !SHIFT.card) return;
   const wasOn=SHIFT.on, tin=SHIFT.inAt, tout=Date.now(), n=SHIFT.served, pay=SHIFT.pay, tips=SHIFT.tips;
   SHIFT.on=false; SHIFT.card=false; _jobNavOff(); jobHud();
+  try{ jobCustEnd(); }catch(e){}                                      // 5c-2: il cliente al bancone se ne va
   hartStepAside(false);
   if(!wasOn) return;
   if(!n){ QModal.open({ title:"\u{1F552} Shift over", sub:"Shoes & Accessories",
@@ -73900,6 +73914,257 @@ setInterval(()=>{ try{
   if((SHIFT.on||SHIFT.card) && area!==SHOES_DEF.area) jobShiftEnd("left");
   else if(SHIFT.on||SHIFT.card) jobHud();
 }catch(e){} },700);
+
+/* =====================================================================
+   👟 FASE 5c-2 · I CLIENTI (5 dic 2026, Giacomo: «si per le tue richieste
+   di prima (vanno bene anche i 2 minuti)»)
+   ---------------------------------------------------------------------
+   Durante il turno, alla cassa, arrivano i clienti NPC, uno alla volta:
+     1 entra dalla porta, guarda in giro, viene al bancone (lato clienti);
+     2 «Hello! Can I help you?» (lo dici tu);
+     3 «Yes, please. I'm looking for some red trainers.» -> «Just a moment, please.»;
+     4 vai allo SCAFFALE GIUSTO e prendi il capo (la merce che si tocca:
+       durante il turno dice «Press P: take the red trainers»); il capo
+       sbagliato non vale; dopo 25 s Mrs. Hart ti aiuta (e la freccia);
+       preso il capo vedi il cartellino del prezzo;
+     5 alla cassa: «How much are they?» -> «They're forty-two pounds fifty.»
+       (they/it, e i numeri che si confondono: forty/fourteen);
+     6 «OK, I'll take them.» -> «Cash or card?»; carta: il POS fa bip;
+       contanti: «Here's fifty pounds.» e scegli (Anno 1) o scrivi (Anni
+       2-3) il resto giusto;
+     7 «Thank you! Goodbye!» -> il cliente esce.
+   PAGA: £2 a cliente (jobServed) + la MANCIA: £1 se lo servi in meno di 2
+   minuti dal saluto al «Goodbye», se no 50p. STELLE: come una spesa
+   (Stars.awardShopping, stessi tetti del giorno).
+   Anno 1 a tessere, Anni 2-3 si scrive (shopLine fa gia' cosi'); le
+   richieste in piu' degli anni 2-3 (taglia, «in black?», sconto, cambio) e
+   il cliente scontento arrivano nel 5c-3.
+   ROBUSTO: ogni passo e' uno stato (cust.st). Se il dialogo si chiude a
+   meta', alla cassa il passo riparte da solo dopo un attimo (o con P sul
+   cliente): il turno non si blocca mai.
+   ===================================================================== */
+const JOB_CUST_FIRST=3000, JOB_CUST_GAP=5000, JOB_TIP_FAST=120000, JOB_HELP_AFTER=25000;
+const JOB_CUST_SPOT={ x:3.85, z:1.8 }, JOB_CUST_BROWSE=[{ x:1.4, z:0.4 },{ x:-0.9, z:0.6 },{ x:1.8, z:-1.0 }];
+const JOB_CUSTOMERS=[ { name:"Mr. Patel", model:"npcMan2" }, { name:"Mrs. Brown", model:"npcWoman" },
+  { name:"Lily", model:"npcWomanB" }, { name:"Tom", model:"avatar" }, { name:"Emma", model:"avatarW" },
+  { name:"Mr. Clark", model:"npcSuit" } ];
+/* che cosa chiedono: Anno 1 colore + capo e gli accessori di base; Anni 2-3 anche giacche, borse, gli altri occhiali e cappelli */
+const JOB_ASK_Y1=/^(fit:|shoes:|acc:(cap|beanie|scarf|shades)$)/;
+const JOB_ASK_Y23=/^(fit:|shoes:|coat:|acc:(cap|beanie|scarf|shades|headband|bucket|aviator|designer|glasses|canvasbag|leatherbag|designerbag|workbag)$)/;
+/* dove sta la merce: l'aiuto di Mrs. Hart */
+const JOB_WHERE={
+  hoodie:["The hoodies are on the rail, in the middle of the shop.","Le felpe sono sulla stanga in mezzo al negozio."],
+  jacket:["The jackets are on the rail near the fitting room.","Le giacche sono sulla stanga vicino al camerino."],
+  trainers:["The trainers are on the big shoe wall, at the back.","Le scarpe da ginnastica sono sulla grande parete delle scarpe, in fondo."],
+  boots:["The boots are on the shelves on the left wall.","Gli stivali sono sugli scaffali della parete a sinistra (entrando)."],
+  hat:["The hats are on the hat stand and on the wall at the back.","I cappelli sono sull'attaccapanni e sulla parete in fondo."],
+  glasses:["The sunglasses are on the stand and on the wall at the back.","Gli occhiali sono sulla colonnina e sulla parete in fondo."],
+  scarf:["The scarves are on the long cupboard at the back.","Le sciarpe sono piegate sul mobile lungo, in fondo."],
+  bag:["The bags are on the wall at the back.","Le borse sono appese alla parete in fondo."] };
+function _jobC(){ return INTERIORS[SHOES_DEF.area].center; }
+function _jobV(p){ const C=_jobC(); return new BABYLON.Vector3(C.x+p.x,0,C.z+p.z); }
+function jobPhrase(c,it){ const n=it.en.toLowerCase(); return (c.pl?"some ":(/^[aeiou]/.test(n)?"an ":"a "))+n; }
+/* il prezzo detto o scritto: «forty-two pounds fifty», «£42.50», «42.50» */
+function jobPriceMatch(v,p){ const w=_mktNorm(priceWords(p)), L=Math.floor(p/100), P=p%100;
+  if(v.indexOf(w)>=0) return true;
+  const dg=P ? L+" "+String(P).padStart(2,"0") : String(L);
+  return new RegExp("(^|[^0-9])"+dg+"($|[^0-9])").test(v) || (!P && new RegExp("£"+L+"($|[^0-9])").test(v)); }
+/* il prossimo cliente: si chiama dal giro ogni 0,7 s, solo alla cassa */
+function jobCustSchedule(delay){
+  if(!SHIFT.on || SHIFT.cust || SHIFT.custT || SHIFT.served>=JOB_CLIENTI_ORA) return;
+  SHIFT.custT=setTimeout(()=>{ SHIFT.custT=null; jobCustSpawn(); },delay);
+}
+function jobCustPick(){
+  let cats=[]; try{ cats=clothesCats(); }catch(e){}
+  const re=yrEnglish()?JOB_ASK_Y23:JOB_ASK_Y1, L=[];
+  cats.forEach(c=>c.items.forEach(it=>{ if(re.test(it.id)) L.push({ c, it }); }));
+  const prev=SHIFT.asked||[], fresh=L.filter(q=>prev.indexOf(q.it.id)<0);
+  const q=(fresh.length?fresh:L)[Math.floor(Math.random()*(fresh.length?fresh:L).length)];
+  if(q) (SHIFT.asked=prev.concat([q.it.id])).splice(0,Math.max(0,prev.length-5));
+  return q||null;
+}
+function jobCustSpawn(){
+  if(!SHIFT.on || SHIFT.cust || typeof area==="undefined" || area!==SHOES_DEF.area) return;
+  const q=jobCustPick(); if(!q) return;
+  const used=SHIFT.people||[], free=JOB_CUSTOMERS.filter(d=>used.indexOf(d.name)<0);
+  const def=(free.length?free:JOB_CUSTOMERS)[Math.floor(Math.random()*(free.length?free:JOB_CUSTOMERS).length)];
+  SHIFT.people=used.concat([def.name]);
+  const C=_jobC(), EX=(SHOES_DEF.exitX!=null?SHOES_DEF.exitX:0);
+  const cust={ def, c:q.c, it:q.it, st:"in", t0:0, errs:0, helped:false, fetchT:0, idle:0,
+    price:clothesPrice(q.c,q.it), cash:Math.random()<0.5, n:null, door:{ x:EX, z:5.0 } };
+  if(window.__jobCash!=null) cust.cash=!!window.__jobCash;                     // i test scelgono come paga
+  const n=spawnNPC({ id:"cust_"+Date.now(), name:def.name, sub:"Customer", area:SHOES_DEF.area,
+    x:C.x+cust.door.x, z:C.z+cust.door.z, face:Math.PI, model:def.model, height:1.70,
+    interact:()=>jobCustTalk(true) });
+  if(!n) return;
+  cust.n=n; SHIFT.cust=cust;
+  if(n.inter) n.inter.prompt=()=>(/^(wait|greet|ask|back|price|how|card|change|bye)$/.test(cust.st)?'Press <b>P</b> to <b>serve</b> '+def.name:"");
+  try{ SFX.bell(); }catch(e){}
+  toast("\u{1F6CE}️ A customer is coming in! · Entra un cliente.",3000);
+  const B=JOB_CUST_BROWSE[Math.floor(Math.random()*JOB_CUST_BROWSE.length)];
+  jobCustWalk(B,()=>setTimeout(()=>{ if(SHIFT.cust!==cust) return;
+    jobCustWalk(JOB_CUST_SPOT,()=>{ if(SHIFT.cust!==cust) return;
+      try{ n.carrier.rotation.y=Math.PI/2+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=true; }catch(e){}
+      cust.st="wait"; jobHud();
+      toast("\u{1F64B} A customer is waiting at the counter! · Un cliente ti aspetta al bancone.",3500); }); },2200));
+  jobHud();
+}
+/* camminare con il percorso A*; se si incastra, dopo 20 s ci arriva e basta */
+function jobCustWalk(P,done){
+  const cust=SHIFT.cust; if(!cust || !cust.n) return; const n=cust.n; let fin=false;
+  const ok=()=>{ if(fin) return; fin=true; done(); };
+  const T=setTimeout(()=>{ if(fin || SHIFT.cust!==cust) return; try{ const v=_jobV(P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(e){} ok(); },20000);
+  try{ npcWalkSeq(n,[()=>_jobV(P)],0.3,()=>{ clearTimeout(T); ok(); },SHOES_DEF.area,()=>{ clearTimeout(T); jobCustGone(); },{ path:true, detour:true, speed:1.3 }); }
+  catch(e){ clearTimeout(T); ok(); }
+}
+function jobCustGone(){
+  const cust=SHIFT.cust; if(!cust) return; SHIFT.cust=null;
+  try{ if(NAV.label===cust.navL){ NAV.target=null; NAV.label=""; } }catch(e){}
+  try{ cust.n && cust.n.dispose(); }catch(e){}
+  jobHud();
+}
+/* chiamata da jobShiftEnd: il cliente che esce lo si lascia uscire */
+function jobCustEnd(){ if(SHIFT.custT){ clearTimeout(SHIFT.custT); SHIFT.custT=null; }
+  if(SHIFT.cust && SHIFT.cust.st!=="out") jobCustGone(); SHIFT.asked=[]; SHIFT.people=[]; }
+/* il passo in corso, di nuovo (P sul cliente, o da solo alla cassa) */
+function jobCustTalk(byKey){
+  const cust=SHIFT.cust; if(!cust || !SHIFT.on) return;
+  const st=cust.st;
+  if(st==="in" || st==="out") return;
+  if(st==="fetch"){ DialogueBox.open({ npc:cust.n, icon:"\u{1F64B}", sub:"Your customer",
+      text:"I'm looking for "+jobPhrase(cust.c,cust.it)+".",
+      italian:"Il cliente aspetta: trova la merce sugli scaffali e premi P per prenderla.",
+      buttons:[{ label:"Just a moment, please.", cls:"primary", act:()=>{} }] }); return; }
+  if(!jobAtTill()){ if(byKey) toast("\u{1F45F} Go to the till, behind the counter! · Vai alla cassa, dietro il bancone.",3000); return; }
+  ({ wait:jobCustGreet, greet:jobCustGreet, ask:jobCustAsk, back:jobCustPrice, price:jobCustPrice,
+     how:jobCustHow, card:jobCustPay, change:jobCustPay, bye:jobCustBye })[st]();
+}
+const _JOB_SUB="Your customer", _JOB_IC="\u{1F64B}";
+/* 2 · il saluto */
+function jobCustGreet(){
+  const cust=SHIFT.cust; cust.st="greet"; if(!cust.t0) cust.t0=Date.now();   // i 2 minuti della mancia partono dal saluto
+  shopLine({ npc:cust.n, icon:_JOB_IC, sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Greet the customer.",
+    italian:"Tocca a te: saluta il cliente e chiedigli se puoi aiutarlo.",
+    right:["Hello! Can I help you?"], wrong:["Hello! Can you help me?","Hello! Do you help me?"],
+    ok:v=>/can i help|how can i help|do you need (any )?help|what can i do for you/.test(v), ph:"Hello! ...",
+    model:"Hello! Can I help you?", hint:"Hello! <b>Can I help</b> you?",
+    next:(v,e)=>{ cust.errs+=e||0; jobCustAsk(); } });
+}
+/* 3 · che cosa cerca */
+function jobCustAsk(){
+  const cust=SHIFT.cust; cust.st="ask"; const ph=jobPhrase(cust.c,cust.it);
+  shopLine({ npc:cust.n, icon:_JOB_IC, sub:_JOB_SUB, text:"Yes, please. I'm looking for "+ph+".",
+    italian:"Il cliente cerca: «"+ph+"». Rispondi gentilmente, poi vai a prenderlo sugli scaffali.",
+    right:["Just a moment, please."], wrong:["Wait me a moment, please.","Just moment, please."],
+    ok:v=>/(a|one) (moment|minute|second)|of course|sure|certainly|no problem/.test(v), ph:"Just ...",
+    model:"Just a moment, please.", hint:"<b>Just a moment</b>, please.",
+    next:(v,e)=>{ cust.errs+=e||0; cust.st="fetch"; cust.fetchT=Date.now(); _jobNavOff(); jobHud();
+      try{ DialogueBox.close(); }catch(err){}                         // scritto (Anni 2-3): la finestra resta aperta finche' non la si chiude
+      toast("\u{1F50E} Find "+ph+" on the shelves! · Trova la merce sugli scaffali e premi P.",4500); } });
+}
+/* 4 · la merce presa dallo scaffale (hgPick, durante il turno) */
+function jobTake(q){
+  const cust=SHIFT.cust; if(!cust || cust.st!=="fetch" || !q) return;
+  if(q.it.id!==cust.it.id){ cust.errs++; try{ SFX.wrong(); }catch(e){}
+    toast("✖ That's the "+q.it.en.toLowerCase()+". The customer wants "+jobPhrase(cust.c,cust.it)+". · Non è quello: guarda bene nome e colore.",5000);
+    return; }
+  cust.st="back";
+  try{ if(NAV.label===cust.navL){ NAV.target=null; NAV.label=""; } }catch(e){}
+  try{ SFX.correct(); }catch(e){}
+  toast("✓ "+cust.it.en+" · \u{1F3F7}️ "+gbp(cust.price)+" → back to the till! · Torna alla cassa.",5000);
+  _jobNav(SHOES_TILL.x,SHOES_TILL.z,"The till"); jobHud();
+}
+/* l'aiuto di Mrs. Hart (dopo 25 s, o se le parli): dove sta, e la freccia */
+function jobCustHelp(){
+  const cust=SHIFT.cust; if(!cust || cust.st!=="fetch") return; cust.helped=true;
+  const W=JOB_WHERE[cust.c.id]||JOB_WHERE.hoodie;
+  let best=null, bd=1e9; interactables.forEach(o=>{ if(!/^hg_/.test(o.id) || o.label!==cust.it.en) return;
+    const d=Math.hypot(o.pos.x-player.position.x,o.pos.z-player.position.z); if(d<bd){ bd=d; best=o; } });
+  if(best){ cust.navL=cust.it.en; NAV.target=new BABYLON.Vector3(best.pos.x,0,best.pos.z); NAV.label=cust.navL; }
+  try{ if(SHOES_NPC) SHOES_NPC.say(W[0]); }catch(e){}
+  toast("\u{1F469} Mrs. Hart: "+W[0]+" · "+W[1],7000);
+}
+/* 5 · il prezzo, dal cartellino */
+function jobCustPrice(){
+  const cust=SHIFT.cust, P=cust.c.pl, p=cust.price; cust.st="price";
+  const pr=P?"They're ":"It's ", say=pr+priceWords(p)+".";
+  const alt=priceOptions(p).find(v=>v!==p)||p+100;
+  shopLine({ npc:cust.n, icon:"\u{1F3F7}️", sub:_JOB_SUB, text:"Great! How much "+(P?"are they":"is it")+"?",
+    italian:"Leggi il cartellino ("+gbp(p)+") e di' il prezzo in inglese. Attento: «"+(P?"they're":"it's")+"».",
+    right:[say], wrong:[(P?"It's ":"They're ")+priceWords(p)+".", pr+priceWords(alt)+"."],
+    ok:v=>(P?/they'?re|they are/:/it'?s|it is/).test(v) && jobPriceMatch(v,p), ph:pr+"...",
+    model:say, hint:"<b>"+pr.trim()+"</b> "+priceWords(p)+".",
+    next:(v,e)=>{ cust.errs+=e||0; jobCustHow(); } });
+}
+/* 6 · «I'll take them» -> «Cash or card?» */
+function jobCustHow(){
+  const cust=SHIFT.cust; cust.st="how"; const O=cust.c.pl?"them":"it";
+  shopLine({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:"OK, I'll take "+O+".",
+    italian:"Chiedi al cliente come vuole pagare: in contanti o con la carta.",
+    right:["Cash or card?"], wrong:["Money or card?","Cash or paper?"],
+    ok:v=>/cash or card|card or cash|how (would you like to|do you want to|are you going to) pay|how are you paying/.test(v),
+    ph:"... or ...?", model:"Cash or card?", hint:"<b>Cash</b> or <b>card</b>?",
+    next:(v,e)=>{ cust.errs+=e||0; cust.st=cust.cash?"change":"card"; jobCustPay(); } });
+}
+/* il pagamento: carta (il POS) o contanti (il resto) */
+function jobCustNote(p){ const N=[500,1000,2000,5000,10000]; let i=N.findIndex(v=>v>=p);
+  if(i<0) return Math.ceil(p/10000)*10000; if(N[i]-p<100 && i<N.length-1) i++; return N[i]; }
+function jobCustPay(){
+  const cust=SHIFT.cust, p=cust.price;
+  if(cust.st==="card"){
+    DialogueBox.open({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:"Card, please.",
+      italian:"Il cliente paga con la carta: usa il POS, la macchinetta delle carte.",
+      buttons:[{ label:"\u{1F4B3} Card machine: "+gbp(p), cls:"primary", act:()=>{
+        try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2600); jobCustBye(); } }] });
+    return; }
+  const note=jobCustNote(p), ch=note-p, said="Cash, please. Here's "+priceWords(note)+".";
+  const conto="Il cliente ti dà "+gbp(note)+", il prezzo è "+gbp(p)+": quanto resto gli dai? ("+gbp(note)+" − "+gbp(p)+")";
+  if(yrEnglish()){
+    mktTyped({ npc:cust.n, icon:"\u{1F4B7}", sub:_JOB_SUB, text:said, italian:conto, ph:"Here's your change: ...",
+      model:"Here's your change: "+priceWords(ch)+".", hint:"Here's your change: <b>"+gbp(ch)+"</b> ("+gbp(note)+" − "+gbp(p)+").",
+      ok:v=>jobPriceMatch(v,ch), next:e=>{ cust.errs+=e?1:0; jobCustBye(); } });
+    return; }
+  let tries=0; const alts=[ch+100, ch-100, ch+50, ch-50, ch+10].filter(v=>v>0 && v!==ch);
+  const opts=shuffle([ch].concat(shuffle(alts).slice(0,2)));
+  const ask=()=>DialogueBox.open({ npc:cust.n, icon:"\u{1F4B7}", sub:_JOB_SUB, text:said, italian:conto,
+    choices:opts.map(v=>({ label:"Here's your change: "+gbp(v)+".", act:()=>{
+      if(v===ch){ try{ SFX.correct(); }catch(e){} jobCustBye(); return; }
+      tries++; cust.errs++;
+      if(tries>=2){ toast("\u{1F50E} "+gbp(note)+" − "+gbp(p)+" = "+gbp(ch)+" — "+priceWords(ch)+".",5000); jobCustBye(); return; }
+      toast("❌ Count again! · Rifai il conto: "+gbp(note)+" − "+gbp(p),4000); ask(); } })) });
+  ask();
+}
+/* 7 · i saluti, la mancia, il cliente esce */
+function jobCustBye(){
+  const cust=SHIFT.cust; cust.st="bye";
+  shopLine({ npc:cust.n, icon:_JOB_IC, sub:_JOB_SUB, text:"Thank you very much!",
+    italian:"Saluta il cliente.", right:["Thank you! Goodbye!"], wrong:["Thank you! Good night!"],
+    ok:v=>/bye|have a (nice|good|great) day|see you/.test(v), ph:"Thank you! ...",
+    model:"Thank you! Goodbye!", hint:"Thank you! <b>Goodbye!</b>",
+    next:(v,e)=>{ cust.errs+=e||0; jobCustDone(); } });
+}
+function jobCustDone(){
+  const cust=SHIFT.cust; if(!cust) return; cust.st="out";
+  try{ DialogueBox.close(); }catch(e){}                                  // scritto: si chiude l'ultima finestra
+  const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST, tip=fast?100:50;
+  try{ cust.n.say("Thanks, bye!"); }catch(e){}
+  try{ Stars.awardShopping(cust.errs===0,"cliente servito"); refreshStarHud(true); }catch(e){}
+  const pay=Math.round(JOB_PAY_H/JOB_CLIENTI_ORA);
+  jobServed(tip); _jobNavOff();
+  toast("\u{1F4B7} +"+gbp(pay)+" · tip "+gbp(tip)+(fast?" ⚡ fast service!":"")+" · "+(fast?"servito in meno di 2 minuti":"mancia piccola: oltre i 2 minuti"),5000);
+  jobCustWalk(cust.door,()=>{ if(SHIFT.cust===cust) jobCustGone(); });
+  jobHud();
+}
+/* il giro: arriva il prossimo cliente, i passi che ripartono, l'aiuto dopo 25 s */
+setInterval(()=>{ try{
+  if(typeof area==="undefined" || !SHIFT.on || area!==SHOES_DEF.area) return;
+  const cust=SHIFT.cust;
+  if(!cust){ if(jobAtTill()) jobCustSchedule(SHIFT.served?JOB_CUST_GAP:JOB_CUST_FIRST); return; }
+  if(cust.st==="fetch" && !cust.helped && Date.now()-cust.fetchT>JOB_HELP_AFTER) jobCustHelp();
+  const open=(typeof _dlgOpen==="function" && _dlgOpen()) || (typeof QModal!=="undefined" && QModal.isOpen && QModal.isOpen());
+  if(!open && jobAtTill() && /^(wait|greet|ask|back|price|how|card|change|bye)$/.test(cust.st)){ cust.idle++; if(cust.idle>=2){ cust.idle=0; jobCustTalk(false); } }
+  else cust.idle=0;
+}catch(e){ console.warn("[clienti]",e); } },700);
 
 /* =====================================================================
    LESSICO — «jobBoard»: il nome del mestiere non e' scritto da nessuna
