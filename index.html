@@ -52064,6 +52064,8 @@ function talkToTess(npc){
     if(Quest.step.id==="gram"){ runSalonBook(npc); return; }
     if(Quest.step.id==="write"){ openWritePad(Quest.step); return; }
   }
+  /* 💷 5 dic 2026: fuori dalla quest Tess prenota (e fa pagare) il taglio */
+  if(!(Quest.unit===UNIT_STYLE && Quest.step)){ salonDesk(npc); return; }
   if(ambientReady(npc,UNIT_STYLE)){ openAmbient(npc,UNIT_STYLE.id,"\u{1F4C5}","Receptionist"); return; }
   if(!npc.metPlayer){ npc.metPlayer=true;
     DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist",
@@ -52076,6 +52078,98 @@ function talkToTess(npc){
     text:(Quest.unit===UNIT_STYLE)?L.en:"We're open from nine to seven!",
     italian:(Quest.unit===UNIT_STYLE)?L.it:"",
     buttons:[{label:"Ok!", cls:"primary", act:()=>{}}] });
+}
+/* =====================================================================
+   💷 SOLDI · FASE 4 — LO STYLE SALON (5 dic 2026, Giacomo: «Style Salon:
+   taglio £15, colore £25, taglio+colore £35»; «sì a tutto, vai»).
+   Fuori dalla quest, Tess alla reception: «I'd like a new look, please» ->
+   taglio, colore o tutti e due -> si sceglie («I'd like a bob, please»)
+   fra quelli IN VENDITA PER TE (soglia raggiunta, non ancora tuoi: quelli
+   tuoi si mettono gratis dalla Teca) -> i soldi si guardano PRIMA ->
+   Yara lavora (dissolvenza) -> si paga DOPO, alla reception, come dal
+   parrucchiere vero (pricePick, cash or card, scontrino). Il taglio e il
+   colore diventano tuoi. Open Day: gratis, e non restano (come i vestiti).
+   ===================================================================== */
+function salonForSale(){
+  const rig=Look.rig(), L=Look.state(), od=moneyOff();
+  const cuts=lookCutsFor(rig).filter(c=>{ const k=rig+":"+c.id; if(c.def) return false;
+    if(od) return Owned.unlocked("cut",k) && L.cut!==c.id;
+    return Owned.unlocked("cut",k) && !Owned.has("cut",k); });
+  const cols=LOOK_HAIR.filter(h=>{ if(!(h.cost>0)) return false;
+    if(od) return Owned.unlocked("hair",h.id) && L.hair!==h.id;
+    return Owned.unlocked("hair",h.id) && !Owned.has("hair",h.id); });
+  /* la soglia piu' vicina, per dire «quando» */
+  let next="";
+  try{ const c=lookCutsFor(rig).find(c=>!c.def && !Owned.unlocked("cut",rig+":"+c.id)); if(c) next="✂️ "+c.en+": "+Owned.lockLabel("cut",rig+":"+c.id); }catch(e){}
+  try{ const h=LOOK_HAIR.filter(h=>h.cost>0 && !Owned.unlocked("hair",h.id)).sort((a,b)=>a.cost-b.cost)[0];
+    if(h) next+=(next?" · ":"")+"🎨 "+h.en+": "+Owned.lockLabel("hair",h.id); }catch(e){}
+  return { cuts, cols, next };
+}
+function salonDesk(npc){
+  const first=!npc.metPlayer; npc.metPlayer=true;
+  const ch=[{ label:"\u2702\uFE0F I'd like a new look, please.", act:()=>salonService(npc) }];
+  if(ambientReady(npc,UNIT_STYLE)) ch.push({ label:"\u{1F4AC} Let's talk!", act:()=>openAmbient(npc,UNIT_STYLE.id,"\u{1F4C5}","Receptionist") });
+  ch.push({ label:"No, thanks. Bye!", cls:"ghost", act:()=>{} });
+  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist",
+    text:(first?"Hello! I'm Tess. ":todG().en+" ")+"Welcome to the Style Salon. Can I help you?",
+    italian:"Tess, alla reception: qui si prenota (e si paga) un nuovo taglio o un nuovo colore.", choices:ch });
+}
+function salonService(npc){
+  const S=salonForSale(), P=LISTINO_SALON;
+  const ch=[];
+  if(S.cuts.length) ch.push({ label:"\u2702\uFE0F A haircut, please. ("+gbp(P.cut)+")", act:()=>salonPickCut(npc,S,false) });
+  if(S.cols.length) ch.push({ label:"\u{1F3A8} A new colour, please. ("+gbp(P.col)+")", act:()=>salonPickCol(npc,S,null) });
+  if(S.cuts.length && S.cols.length) ch.push({ label:"\u2702\uFE0F\u{1F3A8} A haircut and a new colour, please. ("+gbp(P.both)+")", act:()=>salonPickCut(npc,S,true) });
+  if(!ch.length) return DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Sorry, there's nothing new for you yet. Come back soon!",
+    italian:"Per ora non c'è niente di nuovo in vendita per te: i tagli e i colori che hai già li scegli gratis dalla \u{1F48E} Teca."
+      +(S.next?" Il prossimo: "+S.next+".":""), buttons:[{ label:"OK, thanks!", cls:"primary", act:()=>{} }] });
+  ch.push({ label:"Sorry, not today.", cls:"ghost", act:()=>{} });
+  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Style Salon \u00b7 price list", text:"Of course! What would you like?",
+    italian:"Taglio "+gbp(P.cut)+", colore "+gbp(P.col)+", taglio e colore "+gbp(P.both)+". Hai "+gbp(moneyBal())+".", choices:ch });
+}
+function salonPickCut(npc,S,both){
+  const ch=S.cuts.map(c=>({ label:(c.ic?c.ic+" ":"")+"I'd like "+(/hair$/i.test(c.en)?"":(/^[aeiou]/i.test(c.en)?"an ":"a "))+c.en.toLowerCase()+", please.", act:()=>{
+    if(both) salonPickCol(npc,S,c); else salonCheck(npc,c,null); } }));
+  ch.push({ label:"Sorry, not today.", cls:"ghost", act:()=>{} });
+  DialogueBox.open({ npc, icon:"\u2702\uFE0F", sub:"Style Salon \u00b7 haircut", text:"Which haircut would you like?",
+    italian:"Scegli il taglio: ci sono quelli in vendita per te (quelli che hai già sono nella Teca).", choices:ch });
+}
+function salonPickCol(npc,S,cut){
+  const ch=S.cols.map(h=>({ label:"\u{1F3A8} I'd like "+h.en.toLowerCase()+", please.", act:()=>salonCheck(npc,cut,h) }));
+  ch.push({ label:"Sorry, not today.", cls:"ghost", act:()=>{} });
+  DialogueBox.open({ npc, icon:"\u{1F3A8}", sub:"Style Salon \u00b7 colour", text:"What colour would you like?",
+    italian:"Scegli il colore.", choices:ch });
+}
+function salonCheck(npc,cut,col){
+  const P=LISTINO_SALON, tot=(cut&&col)?P.both:(cut?P.cut:P.col);
+  if(!moneyCan(tot)) return DialogueBox.open({ npc, icon:"\u{1F4B7}", sub:"Receptionist", text:"Sorry, you haven't got enough money. That's "+priceWords(tot)+".",
+    italian:"Costa "+gbp(tot)+", hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
+  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Lovely! Please sit down. Yara is coming.",
+    italian:"Siediti: arriva Yara. Si paga alla fine, qui alla reception.",
+    buttons:[{ label:"Thank you!", cls:"primary", act:()=>salonDo(npc,cut,col,tot) }] });
+}
+function salonDo(npc,cut,col,tot){
+  const rig=Look.rig(), yara=(typeof YARA!=="undefined" && YARA)?YARA:npc;
+  try{ _fade(true); }catch(e){}
+  setTimeout(()=>{
+    try{ if(cut) Look.setCut(cut.id); if(col) Look.setHair(col.id); applyLook(); }catch(e){ console.warn("[salon] look",e); }
+    try{ _fade(false); }catch(e){}
+    DialogueBox.open({ npc:yara, icon:"\u{1F487}", sub:"Hairstylist", text:"Here you are! Do you like it?",
+      italian:"Ecco fatto! Ti piace? (Ora si paga alla reception, da Tess.)",
+      choices:[ { label:"\u{1F60D} I love it! How much is it?", act:()=>salonPay(npc,cut,col,tot,rig) },
+                { label:"\u{1F642} Yes, it's great! How much is it?", act:()=>salonPay(npc,cut,col,tot,rig) } ] });
+  },900);
+}
+function salonPay(npc,cut,col,tot,rig){
+  /* il lavoro e' fatto: da qui il look resta tuo anche se la finestra si chiude */
+  if(!moneyOff()){ try{ if(cut) Owned.give("cut",rig+":"+cut.id); if(col) Owned.give("hair",col.id); }catch(e){} }
+  pricePick({ npc, icon:"\u{1F4B7}", sub:"Style Salon", said:"That's "+priceWords(tot)+", please.", price:tot, next:()=>{
+    moneyAskHow({ npc, sub:"Style Salon" }, cash=>moneyPay({ npc, icon:"\u{1F4B3}", sub:"Style Salon", tot, cash, what:"Style Salon", force:true, done:res=>{
+      const R=[]; if(cut&&col) R.push(["Cut & colour",tot]); else if(cut) R.push(["Haircut",tot]); else R.push(["Colour",tot]);
+      const det=[cut?cut.en:"",col?col.en:""].filter(Boolean).join(" \u00b7 ");
+      QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html:shopReceiptHtml("STYLE SALON",det,R,tot,res)
+          +'<div style="text-align:center;margin-top:10px;font-size:13px;color:#6b7780">\u{1F487} '+(moneyOff()?"Il nuovo look \u00e8 per oggi.":"\u00c8 tuo: lo ritrovi nella \u{1F48E} Teca.")+'</div>',
+        buttons:[{ label:"Thank you! Goodbye!", cls:"primary" }] }); } })); } });
 }
 function talkToOmar(npc){
   if(Quest.unit===UNIT_STYLE && Quest.step && Quest.step.id==="func"){ runDescribeToFind(npc); return; }
@@ -56824,6 +56918,14 @@ function tryEnterUnit(u){
   /* 🧊 2 dic: anche il Market, per fare la spesa (serve per cucinare a casa) */
   if(!Gate.unlocked(u.id) && u===UNIT6 && townOpen()){ enterUnit(u,true);
     setTimeout(()=>{ try{ toast("\u{1F6D2} The Market is open: take a trolley at the entrance and do your shopping! · Prendi un carrello e fai la spesa (la quest si apre più avanti)",5600); }catch(e){} },900);
+    return; }
+  /* 💷 5 dic 2026 (Giacomo: «sì a tutto»): anche Clothes Shop e Style
+     Salon si aprono per comprare (vestiti da Nina, taglio e colore da Tess),
+     come Corner Shop e Market. La quest resta chiusa finche' non la apre il prof. */
+  if(!Gate.unlocked(u.id) && (u===UNIT8 || u===UNIT_STYLE) && townOpen()){ enterUnit(u,true);
+    const m=(u===UNIT8)?"\u{1F457} The Clothes Shop is open: talk to Nina to buy something! · Parla con Nina per comprare (la quest si apre più avanti)"
+                       :"\u{1F487} The Style Salon is open: talk to Tess at the reception for a new look! · Parla con Tess per un nuovo taglio (la quest si apre più avanti)";
+    setTimeout(()=>{ try{ toast(m,5600); }catch(e){} },900);
     return; }
   if(!Gate.unlocked(u.id)){ gateDenied(u.id); return; }
   /* Chiusura notturna (deciso con Giacomo): dopo le 22 tutto chiuso tranne
