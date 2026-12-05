@@ -55864,6 +55864,7 @@ scene.onBeforeRenderObservable.add(()=>{
    dal glow, spie che lampeggiano, pezzi animati o semitrasparenti), le
    ombre di contatto e tutto cio' che ha uno scheletro. */
 function etMergeByMat(root){ if(!root) return root;
+  if(root.__spots && typeof saSeal==="function"){ try{ saSeal(root); }catch(e){} }    // 👆 la merce di Mrs. Hart: quale materiale e' di quale capo
   const par=root.parent, pos=root.position.clone(), rot=root.rotation.clone(), scl=root.scaling.clone(), rq=root.rotationQuaternion;
   root.parent=null; root.position.set(0,0,0); root.rotation.set(0,0,0); root.scaling.set(1,1,1); root.rotationQuaternion=null;
   root.computeWorldMatrix(true);
@@ -63723,6 +63724,7 @@ scene.onPointerObservable.add(pi=>{
     if(w && Math.hypot(player.position.x-w.x, player.position.z-w.z) < dI.radius){ moveTarget=null; pendingInteract=null; dI.interact(); return; }
     if(w){ moveTarget=w.clone(); pendingInteract=dI; } return; }
   let cur=pick.pickedMesh, inter=null; while(cur){ if(cur.__inter){ inter=cur.__inter; break; } cur=cur.parent; }
+  if(!inter && pick.pickedMesh.__hgPick) inter=pick.pickedMesh.__hgPick(pick.pickedPoint)||null;   // 👆 la merce di Mrs. Hart: il capo che si tocca
   /* v699 (Giacomo: «si possa entrare ed uscire anche cliccando sulla porta
      del Clothes Shop, come in tutti i building»). Le porte (fuori: il
      pannello della porta-quest; dentro: la porta d'uscita, che non e'
@@ -63736,10 +63738,18 @@ scene.onPointerObservable.add(pi=>{
      ripiano. Se il punto toccato sta SOPRA il pavimento (un mobile, non la
      strada) e a meno di 60 cm c'e' un oggetto interattivo, vale come clic su
      di lui. Un clic per terra resta «cammina li'». */
-  if(!inter && pick.pickedPoint.y>0.3){ let bd=0.6;
+  /* 👆 5 dic 2026 (Giacomo: «le scarpe cliccandoci non corrispondono (i
+     colori)»): sugli scaffali di Mrs. Hart i ripiani stanno uno sopra
+     l'altro, stessa x e z: in pianta il piu' vicino era a caso fra le
+     scarpe in colonna. Gli oggetti con tap3d (la merce, vedi hgInit) si
+     misurano in 3D, anche l'altezza, e valgono anche sul ripiano basso
+     (sotto i 30 cm): li' il clic su una scarpa non e' un clic per terra. */
+  if(!inter){ let bd=0.6, b3=0.45; const pp=pick.pickedPoint;
     for(const o of interactables){ if(!o || !o.enabled || o.area!==area) continue;
       const w=typeof o.pos==="function"?o.pos():o.pos; if(!w) continue;
-      const d=Math.hypot(w.x-pick.pickedPoint.x, w.z-pick.pickedPoint.z);
+      if(o.tap3d){ const dy=Math.max(0,Math.abs(w.y-pp.y)-(o.tapH||0)), d=Math.hypot(w.x-pp.x, dy, w.z-pp.z); if(d<b3){ b3=d; bd=0; inter=o; } continue; }
+      if(pp.y<=0.3 || bd===0) continue;
+      const d=Math.hypot(w.x-pp.x, w.z-pp.z);
       if(d<bd){ bd=d; inter=o; } } }
   if(inter&&inter.enabled&&inter.area===area){ const w=typeof inter.pos==="function"?inter.pos():inter.pos;
     interSelId=interKeyOf(inter); _promptHtml="";       // il tap sceglie ANCHE il bersaglio
@@ -73303,12 +73313,19 @@ function hgInit(){
     r.__spots.forEach((sp,k)=>{
       const w=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(sp.x,sp.y,sp.z),M);
       const en=()=>{ const q=hgResolve(sp.ref); return q ? q.it.en : ""; };
-      const o=addInteract({ id:"hg_"+r.name+"_"+k, area:A, radius:1.25, prio:1, pos:w, meshes:[],
+      const o=addInteract({ id:"hg_"+r.name+"_"+k, area:A, radius:1.25, prio:1, pos:w, meshes:[], tap3d:true, tapH:sp.hh,
         prompt:()=>{ const e=en(); return e ? 'Press <b>P</b>: I like the <b>'+e.toLowerCase()+'</b>!' : ""; },
         interact:()=>hgPick(sp.ref) });
       Object.defineProperty(o,"enabled",{ get:hgOn, set:()=>{}, configurable:true });
       Object.defineProperty(o,"label",{ get:()=>en()||"item", configurable:true });
-      r.__inters.push(o); }); }); }
+      r.__inters.push(o); });
+    /* il materiale toccato: se e' di un solo capo, vale quel capo (il piu' vicino al dito fra i suoi esemplari) */
+    const key=sp=>sp.ref.id!=null?sp.ref.id:"bot:"+sp.ref.bot, byMat=new Map();
+    r.__spots.forEach(sp=>(sp.mats||[]).forEach(mt=>{ if(!byMat.has(mt)) byMat.set(mt,new Set()); byMat.get(mt).add(key(sp)); }));
+    r.getChildMeshes(false).forEach(m=>{ const ks=m.material && byMat.get(m.material); if(!ks || ks.size!==1) return;
+      const K=[...ks][0];
+      m.__hgPick=pp=>{ let best=null, bd=1e9; r.__spots.forEach((sp,k)=>{ const o=r.__inters[k]; if(key(sp)!==K || !o || !o.enabled) return;
+        const d=BABYLON.Vector3.Distance(o.pos,pp); if(d<bd){ bd=d; best=o; } }); return best; }; }); }); }
 function hgPick(ref){
   if(!hgOn()) return;
   const q=hgResolve(ref); if(!q) return;
@@ -73398,10 +73415,60 @@ function shoesRealMirror(r,w,h,py,A){
    interazioni. ref = { id:"fit:red" } oppure { bot:k } (le pile del tavolo:
    pantaloni, shorts e gonne cambiano con l'avatar, si risolvono al tocco). */
 const SA_SPOTS=[];
-function saSpot(r,x,y,z,ref){ if(!r.__spots){ r.__spots=[]; SA_SPOTS.push(r); } r.__spots.push({ x, y, z, ref }); }
+function saSpot(r,x,y,z,ref,hh,ms){ if(!r.__spots){ r.__spots=[]; SA_SPOTS.push(r); } r.__spots.push({ x, y, z, ref, hh:hh||0, ms:ms||[] }); }   // hh = mezza altezza dell'oggetto (il clic vale da y-hh a y+hh)
+/* 👆 (5 dic, Giacomo: «le scarpe cliccandoci non corrispondono (i
+   colori)»). Il clic piu' sicuro e' QUELLO CHE SI TOCCA: le mesh si fondono
+   per materiale, e un materiale che appartiene a UN SOLO capo dell'arredo
+   (il rosso delle scarpe rosse, il viola della felpa viola) dice da solo
+   che capo e'. saMk segna le mesh costruite per un capo; saSeal (chiamata
+   da etMergeByMat, prima di fondere) tiene di ogni capo solo i materiali
+   che nessun'altra parte dell'arredo usa (le suole, le grucce, i ripiani
+   restano fuori: li' vale la distanza, vedi il tap). */
+function saMk(r){ const b=new Set(r.getChildMeshes(false)); return ()=>r.getChildMeshes(false).filter(m=>!b.has(m)); }
+function saSeal(r){ const own=new Set(); r.__spots.forEach(sp=>(sp.ms||[]).forEach(m=>own.add(m)));
+  const bg=new Set(); r.getChildMeshes(false).forEach(m=>{ if(!own.has(m) && m.material) bg.add(m.material); });
+  r.__spots.forEach(sp=>{ sp.mats=new Set((sp.ms||[]).map(m=>m.material).filter(mt=>mt && !bg.has(mt))); sp.ms=null; }); }
 /* le liste della Teca: [colore, modello, id del capo] */
 function saTecaShoes(boots){ return LOOK_SHOES.filter(k=>boots?k.kind==="boots":k.kind!=="boots").map(k=>[k.hex, boots?(k.boot||"buckle"):null, "shoes:"+k.id]); }
 function saTecaAcc(re){ return LOOK_ACC.filter(x=>re.test(x.slot+":"+x.en)).map(x=>[x.col, null, "acc:"+x.id]); }
+/* 👓 5 dic 2026 (Giacomo: «anche gli occhiali esposti non sono quelli
+   della teca»). In vetrina gli OGGETTI VERI della Teca: lo stesso
+   ACC_BUILD che li mette in testa all'avatar (come il cappello posato
+   allo Style Salon, salonHatDown), costruito una volta per modello sulle
+   misure della testa dell'avatar e poi clonato (stesso materiale: poi
+   etMergeByMat li fonde, 1 mesh per materiale). Occhiali: l'origine e' il
+   centro davanti alle lenti; cappelli: il centro del fondo. Senza avatar
+   (non dovrebbe succedere: si entra in negozio camminando) restano quelli
+   disegnati di prima. */
+const SA_ACC={};
+function saAccModel(id){
+  if(SA_ACC[id]!==undefined) return SA_ACC[id];
+  let out=null;
+  try{
+    const H=(avatarMeshes||[]).find(m=>/Casual_Head/.test(m.name)&&m.skeleton), a=lookAcc(id);
+    if(!H || !a || !ACC_BUILD[id]) return null;                       // non ancora: si riprova la prossima volta
+    const M0=H.__accM||(H.__accM=_accMeasure(avatarMeshes)); if(!M0) return null;
+    const M=Object.assign({},M0), face=a.slot==="face";
+    if(!face){ const hs=(M0.SPL||[]).slice(); (M0.HRL||[]).forEach(l=>hs.push(l)); M.HS=hs; }
+    const g=new BABYLON.TransformNode("saAccSrc_"+id,scene);
+    ACC_BUILD[id](g,M,accColor(a,"")); _accMerge(g);
+    let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,z0=1e9,z1=-1e9; const ms=g.getChildMeshes(false);
+    ms.forEach(m=>{ m.computeWorldMatrix(true); m.refreshBoundingInfo(); const b=m.getBoundingInfo().boundingBox;
+      x0=Math.min(x0,b.minimumWorld.x); x1=Math.max(x1,b.maximumWorld.x); y0=Math.min(y0,b.minimumWorld.y);
+      y1=Math.max(y1,b.maximumWorld.y); z0=Math.min(z0,b.minimumWorld.z); z1=Math.max(z1,b.maximumWorld.z); });
+    g.position.set(-(x0+x1)/2, face?-(y0+y1)/2:-y0, face?-z1:-(z0+z1)/2); g.computeWorldMatrix(true);
+    out=ms.map(m=>{ m.computeWorldMatrix(true); m.bakeTransformIntoVertices(m.getWorldMatrix()); m.parent=null;
+      m.position.set(0,0,0); m.rotationQuaternion=null; m.rotation.set(0,0,0); m.scaling.set(1,1,1);
+      m.setEnabled(false); m.isPickable=false; return m; });
+    g.dispose(true,false);
+  }catch(e){ console.warn("[vetrina] "+id,e); out=null; }
+  SA_ACC[id]=out; return out; }
+/* una copia del modello vero dentro l'arredo r; false = disegna il ripiego */
+function saAccPut(r,id,x,y,z,rx,ry){
+  const S=saAccModel(id); if(!S || !S.length) return false;
+  const n=new BABYLON.TransformNode("saAcc_"+id,scene); n.parent=r; n.position.set(x,y,z); n.rotation.set(rx||0,ry||0,0);
+  S.forEach(m=>{ const c=m.clone(m.name+"_v",n); c.setEnabled(true); c.isPickable=true; });
+  return true; }
 /* scarpe o stivali appaiati: kind "trainers" (il prop shoes del Clothes
    Shop) o "boots" (stessa scarpa + gambale; h = altezza del gambale) */
 function saPair(r,id,x,y,z,ry,hex,boot){
@@ -73430,7 +73497,8 @@ LEXPROPS.saShoeWall=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(i
       const x=-W/2+0.03+b*bw+(q+0.5)*(bw/per);
       /* 👆 5 dic: solo i modelli della Teca, nei loro colori */
       const T=o.boots?TB[(k+j)%TB.length]:TB[(k*3+j)%TB.length];
-      saPair(r,id+(o.boots?"b":"t")+k,x,y,0.02,(rnd()-0.5)*0.25,T[0],T[1]); saSpot(r,x,y+0.10,0.10,{ id:T[2] });
+      const mk=saMk(r); saPair(r,id+(o.boots?"b":"t")+k,x,y,0.02,(rnd()-0.5)*0.25,T[0],T[1]);
+      saSpot(r,x,y+(o.boots?0.24:0.10),0.10,{ id:T[2] },o.boots?0.21:0.07,mk());   // lo stivale e' alto: conta dalla suola al gambale
       if(j>0) lpBox(r,0.07,0.035,0.006,"#ffffff",x,y+0.02,D/2-0.012);    // cartellino del prezzo
       k++; } });
   return etMergeByMat(r); };
@@ -73449,27 +73517,35 @@ LEXPROPS.saAccWall=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(id
   /* 👆 5 dic: pile di sciarpe (la Scarf della Teca) e di berretti di lana (Woolly hat), alternate */
   const SCF=saTecaAcc(/^neck:.*scarf/i), BEA=saTecaAcc(/^head:woolly/i);
   for(let i=0;i<6;i++){ const x=-W/2+0.5+i*(W-1)/5, Q=((i%2)&&BEA.length?BEA:SCF)[0]||["#b3352e",null,"acc:scarf"];
+    const mk=saMk(r);
     for(let s=0;s<3;s++){ const b=lpBox(r,0.32,0.045,0.26,_hexMul(Q[0],[1,0.84,1.12][s]),x,0.90+s*0.046,0.04); b.rotation.y=(s%2?0.05:-0.04); }
-    saSpot(r,x,0.98,0.10,{ id:Q[2] }); }
+    saSpot(r,x,0.96,0.10,{ id:Q[2] },0.07,mk()); }
   const third=W/3, L0=-W/2;
   /* cappelli appesi (la cupola verso la sala) */
   const HT=saTecaAcc(/^head:.*(hat|cap|headband)/i);                     // 👆 i cappelli della Teca
   for(let row=0;row<2;row++) for(let i=0;i<3;i++){
     const xx=L0+0.35+i*((third-0.7)/2), y=1.30+row*0.52, Q=HT[(row*3+i)%HT.length];
-    lpCyl(r,0.02,0.08,"#c8a45a",xx,y+0.12,bz+0.06,Math.PI/2);
-    const h=LEXPROPS.hat(id+"h"+row+i,{ hex:Q[0], hex2:"#2b2318" }); h.parent=r;
-    h.position.set(xx,y,bz+0.05); h.rotation.x=Math.PI/2; saSpot(r,xx,y,0.10,{ id:Q[2] }); }
+    /* 👓 il cappello vero della Teca, dritto su una mensolina con la visiera
+       verso la sala (appeso per la cupola sembrava una palla) */
+    const mk=saMk(r);
+    if(saAccPut(r,Q[2].slice(4),xx,y-0.085,bz+0.20,0.12,0)){
+      lpBox(r,0.36,0.025,0.28,"#ece6da",xx,y-0.10,bz+0.16); lpBox(r,0.36,0.018,0.012,"#c8a45a",xx,y-0.104,bz+0.30); }
+    else{ lpCyl(r,0.02,0.08,"#c8a45a",xx,y+0.12,bz+0.06,Math.PI/2);
+      const h=LEXPROPS.hat(id+"h"+row+i,{ hex:Q[0], hex2:"#2b2318" }); h.parent=r;
+      h.position.set(xx,y,bz+0.05); h.rotation.x=Math.PI/2; }
+    saSpot(r,xx,y,0.20,{ id:Q[2] },0.10,mk()); }
   /* borse appese a un gancio */
   const BG=saTecaAcc(/^bag:/);                                             // 👆 le borse della Teca
   for(let row=0;row<2;row++) for(let i=0;i<3;i++){
     const xx=L0+third+0.35+i*((third-0.7)/2), y=1.18+row*0.52, hx=BG[(row*3+i)%BG.length][0];
-    saSpot(r,xx,y,0.10,{ id:BG[(row*3+i)%BG.length][2] });
+    const mk=saMk(r);
     lpCyl(r,0.02,0.10,"#c8a45a",xx,y+0.30,bz+0.06,Math.PI/2);
     lpBox(r,0.34,0.26,0.10,hx,xx,y,bz+0.08);
     lpBox(r,0.345,0.10,0.012,_hexMul(hx,0.8),xx,y+0.07,bz+0.135);       // la patta
     lpBox(r,0.04,0.03,0.01,"#c8a45a",xx,y+0.03,bz+0.143);
     const t=BABYLON.MeshBuilder.CreateTorus("sabh",{diameter:0.22,thickness:0.016,tessellation:16},scene);
-    t.material=lpMat(_hexMul(hx,0.7)); t.rotation.x=Math.PI/2; t.scaling.z=0.8; t.position.set(xx,y+0.18,bz+0.08); t.parent=r; }
+    t.material=lpMat(_hexMul(hx,0.7)); t.rotation.x=Math.PI/2; t.scaling.z=0.8; t.position.set(xx,y+0.18,bz+0.08); t.parent=r;
+    saSpot(r,xx,y+0.05,0.10,{ id:BG[(row*3+i)%BG.length][2] },0.18,mk()); }
   /* pannello degli occhiali: 4 file da 5 */
   const gx=L0+2*third+third/2, gw=third-0.3;
   lpBox(r,gw,1.05,0.03,"#f6f1e2",gx,1.58,bz+0.04);
@@ -73477,10 +73553,12 @@ LEXPROPS.saAccWall=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(id
   const FR=saTecaAcc(/^face:/);                                           // 👆 gli occhiali della Teca
   for(let row=0;row<4;row++) for(let i=0;i<5;i++){
     const x=gx-gw/2+0.16+i*((gw-0.32)/4), y=1.22+row*0.24, Q=FR[(row+i)%FR.length], fh=Q[0];
-    saSpot(r,x,y,0.10,{ id:Q[2] });
-    [-0.04,0.04].forEach(dx=>lpCyl(r,0.062,0.008,"#20262c",x+dx,y,bz+0.065,Math.PI/2));
-    lpBox(r,0.17,0.012,0.01,fh,x,y+0.025,bz+0.068);
-    lpBox(r,0.03,0.008,0.008,fh,x,y+0.01,bz+0.07); }
+    const mk=saMk(r);
+    if(!saAccPut(r,Q[2].slice(4),x,y,bz+0.10,0,0)){                        // 👓 gli occhiali veri della Teca
+      [-0.04,0.04].forEach(dx=>lpCyl(r,0.062,0.008,"#20262c",x+dx,y,bz+0.065,Math.PI/2));
+      lpBox(r,0.17,0.012,0.01,fh,x,y+0.025,bz+0.068);
+      lpBox(r,0.03,0.008,0.008,fh,x,y+0.01,bz+0.07); }
+    saSpot(r,x,y,0.10,{ id:Q[2] },0.04,mk()); }
   return etMergeByMat(r); };
 /* panca per provare le scarpe: seduta imbottita, sgabello «misura-piede»
    davanti, scatola aperta per terra */
@@ -73507,8 +73585,8 @@ LEXPROPS.saDisplay=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(id
   /* 👆 5 dic: le scarpe della Teca (le dorate in cima, se ci sono) */
   const TR=saTecaShoes(false), gold=TR.find(t=>/k6$/.test(t[2]))||TR[0], low=TR.filter(t=>t!==gold);
   [0,Math.PI/2,Math.PI,-Math.PI/2].forEach((a,i)=>{ const T=low[i%low.length]||gold;
-    saPair(r,id+"p"+i,Math.sin(a)*0.54,0.345,Math.cos(a)*0.54,a,T[0],null); saSpot(r,Math.sin(a)*0.56,0.45,Math.cos(a)*0.56,{ id:T[2] }); });
-  saPair(r,id+"top",0,0.87,0,0.5,gold[0],null); saSpot(r,0,0.95,0,{ id:gold[2] });
+    const mk=saMk(r); saPair(r,id+"p"+i,Math.sin(a)*0.54,0.345,Math.cos(a)*0.54,a,T[0],null); saSpot(r,Math.sin(a)*0.56,0.42,Math.cos(a)*0.56,{ id:T[2] },0.07,mk()); });
+  { const mk=saMk(r); saPair(r,id+"top",0,0.87,0,0.5,gold[0],null); saSpot(r,0,0.94,0,{ id:gold[2] },0.07,mk()); }
   /* cartellino NEW IN sul tamburo alto */
   const dt=new BABYLON.DynamicTexture("sadsp"+(_lpN++),{width:256,height:96},scene,false); const c=dt.getContext();
   c.fillStyle=acc; c.fillRect(0,0,256,96); c.fillStyle="#f6f1e2"; c.font="bold 52px Georgia"; c.textAlign="center"; c.textBaseline="middle";
@@ -73525,20 +73603,24 @@ LEXPROPS.saSpinner=function(id,o){ const r=new BABYLON.TransformNode(id,scene);
   const FR=saTecaAcc(/^face:/);                                           // 👆 gli occhiali della Teca
   for(let s=0;s<4;s++){ const a=s*Math.PI/2, cs=Math.cos(a), sn=Math.sin(a);
     for(let row=0;row<4;row++){ const y=0.68+row*0.22, Q=FR[(s+row)%FR.length], fh=Q[0];
-      saSpot(r,sn*0.22,y,cs*0.22,{ id:Q[2] });
-      const g=new BABYLON.TransformNode(id+"g"+s+row,scene); g.parent=r; g.position.set(sn*0.16,y,cs*0.16); g.rotation.y=a;
-      [-0.04,0.04].forEach(dx=>lpCyl(g,0.06,0.008,"#20262c",dx,0,0.0,Math.PI/2));
-      lpBox(g,0.17,0.012,0.01,fh,0,0.025,0.004); } }
+      const mk=saMk(r);
+      if(!saAccPut(r,Q[2].slice(4),sn*0.19,y,cs*0.19,0,a)){                // 👓 gli occhiali veri della Teca
+        const g=new BABYLON.TransformNode(id+"g"+s+row,scene); g.parent=r; g.position.set(sn*0.16,y,cs*0.16); g.rotation.y=a;
+        [-0.04,0.04].forEach(dx=>lpCyl(g,0.06,0.008,"#20262c",dx,0,0.0,Math.PI/2));
+        lpBox(g,0.17,0.012,0.01,fh,0,0.025,0.004); }
+      saSpot(r,sn*0.22,y,cs*0.22,{ id:Q[2] },0.04,mk()); } }
   return etMergeByMat(r); };
 /* l'attaccapanni dei cappelli: palo, quattro bracci, un cappello su ognuno */
 LEXPROPS.saHatStand=function(id,o){ const r=new BABYLON.TransformNode(id,scene);
   lpCyl(r,0.46,0.04,"#3b2c20",0,0.02,0); lpCyl(r,0.05,1.72,"#3b2c20",0,0.88,0); lpCyl(r,0.09,0.06,"#c8a45a",0,1.76,0);
   const HT=saTecaAcc(/^head:.*(hat|cap|headband)/i);                     // 👆 i cappelli della Teca
   for(let i=0;i<4;i++){ const a=i*Math.PI/2+0.4, y=1.30+(i%2)*0.28, cs=Math.cos(a), sn=Math.sin(a), Q=HT[i%HT.length];
-    saSpot(r,sn*0.25,y+0.05,cs*0.25,{ id:Q[2] });
     const arm=lpCyl(r,0.025,0.24,"#3b2c20",sn*0.12,y,cs*0.12); arm.rotation.set(Math.PI/2-0.5,a,0);
-    const h=LEXPROPS.hat(id+"h"+i,{ hex:Q[0], hex2:"#2b2318", brim:0.30, crown:0.18, crownH:0.13 }); h.parent=r;
-    h.position.set(sn*0.25,y+0.05,cs*0.25); h.rotation.set(0.25*cs,0,-0.25*sn); }
+    const mk=saMk(r);
+    if(!saAccPut(r,Q[2].slice(4),sn*0.25,y+0.05,cs*0.25,0.25,a)){          // 👓 il cappello vero della Teca, la visiera verso fuori
+      const h=LEXPROPS.hat(id+"h"+i,{ hex:Q[0], hex2:"#2b2318", brim:0.30, crown:0.18, crownH:0.13 }); h.parent=r;
+      h.position.set(sn*0.25,y+0.05,cs*0.25); h.rotation.set(0.25*cs,0,-0.25*sn); }
+    saSpot(r,sn*0.25,y+0.10,cs*0.25,{ id:Q[2] },0.10,mk()); }
   return etMergeByMat(r); };
 /* (5 dic, Giacomo: «sono i vestiti che si possono indossare da vero della
    teca giusto?») — SI': sulle grucce e sul tavolo ci sono i capi della TECA,
@@ -73557,7 +73639,7 @@ LEXPROPS.saTecaRail=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(i
     kn.material=lpMat("#c9ced3"); kn.position.set(k*(w/2-0.05),H+0.03,0); kn.parent=r; });
   lpCyl(r,0.04,w-0.06,"#c9ced3",0,H,0,0,Math.PI/2);
   const n=L.length, span=w-0.6;
-  for(let i=0;i<n;i++){ const q=L[i], x=-span/2+i*(span/(n-1)); u8Garment(r,q[0],q[1],x,H,i%2?1:-1,0); saSpot(r,x,H-0.45,0,{ id:q[2] }); }
+  for(let i=0;i<n;i++){ const q=L[i], x=-span/2+i*(span/(n-1)); const mk=saMk(r); u8Garment(r,q[0],q[1],x,H,i%2?1:-1,0); saSpot(r,x,H-0.45,0,{ id:q[2] },0.30,mk()); }
   return etMergeByMat(r); };
 /* il tavolo dei capi piegati: pile di pantaloni e gonne nei colori della Teca */
 LEXPROPS.saFoldTable=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(id,scene);
@@ -73567,10 +73649,10 @@ LEXPROPS.saFoldTable=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(
   const FIT=["#3f5f86","#1f2228","#9c2f2f","#5a6a4a","#8a7a52","#2c2632","#c9b48a","#4a4f5a","#3f5f86","#26357a"];
   const BOT=["#1f2228","#3f5f86","#5a6a4a","#9c2f2f"];
   for(let i=0;i<4;i++) for(let j=0;j<2;j++){ const x=-W/2+0.25+i*((W-0.5)/3), z=(j?0.2:-0.2), top=j===0;
-    const n=3+((i+j)%2);
+    const n=3+((i+j)%2), mk=saMk(r);
     for(let s=0;s<n;s++){ const hx=top?FIT[(i*2+s)%FIT.length]:BOT[(i+s)%BOT.length];
       const b=lpBox(r,0.34,0.05,0.28,hx,x,H+0.025+s*0.05,z); b.rotation.y=(s%2?0.05:-0.04); }
-    saSpot(r,x,H+0.12,z,{ bot:i*2+j }); }
+    saSpot(r,x,H+0.10,z,{ bot:i*2+j },0.10,mk()); }
   return etMergeByMat(r); };
 /* tappeto d'ingresso col nome */
 LEXPROPS.saRug=function(id,o){ o=o||{}; const r=new BABYLON.TransformNode(id,scene);
