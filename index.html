@@ -27738,6 +27738,7 @@ function updatePlayerFacing(stopped){
   if(typeof DINER!=="undefined" && DINER.seat) return;   // seduti si guarda il tavolo, non il cameriere
   if(typeof BSIT!=="undefined" && BSIT.b) return;         // v291: e sulla panchina si guarda davanti
   if(typeof SIT!=="undefined" && SIT.on) return;          // v618: seduti (sgabello del café compreso) il corpo non ruota: la posa e' calcolata per quella direzione
+  if(typeof POS_PL!=="undefined" && POS_PL.face!=null) return;   // 💳 6 dic: mentre porge la carta resta girato verso il lettore (il braccio e' calcolato per quella direzione)
   /* v618 (Giacomo, 24 nov: «nel cafe', quando parli con Rosa, ora non si
      gira verso di lei: deve sempre girarsi verso Rosa»). Vinceva l'NPC PIU'
      VICINO, e al bancone i clienti seduti accanto sono piu' vicini della
@@ -33026,10 +33027,13 @@ function moneyPay(o){
     if(given && change>0){ const said="Here's your change: "+priceWords(change)+".";
       DialogueBox.open({ npc:o.npc, icon:"\u{1FA99}", sub:o.sub, text:said,
         italian:"Ecco il resto: "+gbp(change)+" (hai dato "+gbp(given)+", il totale è "+gbp(tot)+").",
-        buttons:[{ label:"Thank you!", cls:"primary", act:()=>o.done(res) }] }); }
-    else o.done(res);
+        buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ posNoteAway(); o.done(res); } }] }); }   // il resto dato: la banconota va in cassa
+    else { setTimeout(posNoteAway,1200); o.done(res); }
   };
-  if(!o.cash) return pay(0);
+  /* 6 dic: prima il gesto (la carta sul lettore, la banconota sul bancone), poi il pagamento */
+  const beep=()=>{ try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2400); };
+  const give=v=>posPlayerGesture(v?"cash":"card", v?null:beep, ()=>pay(v));
+  if(!o.cash) return give(0);
   const N=moneyNotes(tot), opts=shuffle(N.giuste.concat(N.poco?[N.poco]:[]));
   let errs=0;
   const ask=()=>DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub,
@@ -33037,9 +33041,197 @@ function moneyPay(o){
     italian:"Paghi in contanti: quanto dai? Scegli soldi che bastino ("+gbp(tot)+").",
     choices:opts.map(v=>({ label:moneyNoteLabel(v), act:()=>{
       if(v<tot){ errs++; toast("❌ That's not enough! · Non basta: il totale è "+gbp(tot),3200);
-        if(errs>=2) return pay(N.giuste[0]); return ask(); }
-      pay(v); } })) });
+        if(errs>=2) return give(N.giuste[0]); return ask(); }
+      give(v); } })) });
   ask();
+}
+/* =====================================================================
+   💳 IL GESTO DEL POS (6 dic 2026, Giacomo: «Il gesto del cliente con il
+   POS: devi zoomare la mano perché non è perfetto. La carta non è in mano»;
+   «aggiungi il gesto della carta e della banconota anche all'avatar»).
+   Lo stesso gesto per i clienti del turno e per il giocatore:
+   · il braccio con la cinematica inversa del tavolo (_eatIK): la carta (o la
+     banconota) arriva ESATTAMENTE sul punto voluto, gomito in fuori e in giu'
+     (prima le due ossa si giravano verso direzioni fisse e la mano finiva
+     accanto al lettore, col palmo in piedi e le dita contro il bancone);
+   · la mano girata: dita in avanti e appena in giu', palmo verso il basso;
+   · la carta sta NELLA mano: a ogni fotogramma la si mette fra le dita, sotto
+     il palmo, con gli assi della mano vera (prima inseguiva il polso);
+   · rotazioni calcolate sulla catena che porta le dita e copiate su tutte le
+     ossa omonime (ogni pezzo dell'avatar ha il suo scheletro, _pinsOmonime).
+   ===================================================================== */
+const POS_HOVER=0.028;                       // la carta sopra lo schermo del lettore
+const POS_OFF={ card:0.030, cash:0.052 };    // presa (pollice-indice) -> centro della carta/banconota, lungo le dita
+/* il lettore di carte piu' vicino (i banconi boutiqueCounter ne hanno uno) */
+function posReaderNear(p,maxD){
+  let best=null, bd=maxD||1.2;
+  (scene.transformNodes||[]).forEach(t=>{ if(t.name!=="posReader" || (t.isDisposed && t.isDisposed())) return;
+    t.computeWorldMatrix(true); const q=t.getAbsolutePosition(), d=Math.hypot(q.x-p.x,q.z-p.z);
+    if(d<bd){ bd=d; best=q.clone();
+      /* verso l'interno del bancone: il fronte cliente e' la +x locale */
+      const ax=BABYLON.Vector3.TransformNormal(new BABYLON.Vector3(-1,0,0),t.parent.getWorldMatrix()); ax.y=0;
+      best.inw=ax.length()>1e-4?ax.normalize():null; } });
+  return best; }
+/* dove si appoggia la banconota: sul piano, verso l'interno del bancone e
+   alla DESTRA del lettore (la mano destra ci arriva senza incrociare), mai
+   oltre il bordo (prima finiva 7 cm fuori, sospesa a mezz'aria) */
+function posNoteSpot(R,from){
+  const V=BABYLON.Vector3; let f=R.inw?R.inw.clone():new V(R.x-from.x,0,R.z-from.z); if(f.length()<1e-3) f=new V(1,0,0); f.normalize();
+  const right=V.Cross(new V(0,1,0),f);
+  return new V(R.x,R.y-0.039+0.022,R.z).add(f.scale(0.07)).add(right.scale(0.15)); }
+/* le pose [{tn,a,b}] del braccio destro (a = com'era, b = col braccio teso):
+   T = dove deve stare il CENTRO dell'oggetto in mano, f = davanti (orizzontale) */
+function posReachPins(root,T,f,kind){
+  const V=BABYLON.Vector3, up=new V(0,1,0), dn=new V(0,-1,0);
+  const H=_eatHandOf(root); if(!H) return null;
+  let Lw=null, U=null;
+  for(let q=H.parent;q;q=q.parent){ if(!Lw){ if(/(^|_)LowerArm\.R$/.test(q.name)) Lw=q; } else if(/(^|_)UpperArm\.R$/.test(q.name)){ U=q; break; } }
+  if(!U || !Lw) return null;
+  const chain=[U,Lw,H], sp=_sitSpineTop(root.getDescendants(false))[0]||null;
+  const tutte=_pinsOmonime(root,chain.concat(sp?[sp]:[]).map(t=>({ tn:t, q:null }))), save=tutte.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion.clone() }));
+  let out=null;
+  try{ _sitRefresh(root); _eatChain(H);
+    const pU=U.getAbsolutePosition().clone(), pL=Lw.getAbsolutePosition().clone(), pH=H.getAbsolutePosition().clone();
+    const l1=V.Distance(pU,pL), l2=V.Distance(pL,pH);
+    const hb0=_handBasis(H), k=hb0?Math.min(0.12,Math.max(0.04,V.Dot(hb0.c.subtract(hb0.w),hb0.d))):0.07;
+    const D=f.scale(0.88).add(dn.scale(0.42)).normalize();                 // le dita: avanti e appena giu'
+    const N=dn.subtract(D.scale(V.Dot(dn,D))).normalize();                 // il palmo: verso il basso
+    let o=pU.subtract(root.getAbsolutePosition()); o.y=0; o=o.subtract(f.scale(V.Dot(o,f)));
+    if(o.length()<1e-4) o=V.Cross(up,f).scale(-1); o.normalize();
+    const pole=o.scale(0.8).add(dn.scale(0.6)).subtract(f.scale(0.15));
+    /* primo colpo: il polso dove starebbe con la mano «media»; poi si misura
+       dove finisce DAVVERO l'oggetto fra le dita e si sposta il polso dello
+       scarto (due volte bastano: l'errore resta sotto il centimetro) */
+    let W=T.subtract(D.scale(k+0.09));
+    /* troppo lontano (i ragazzi hanno il braccio corto, e il bancone e'
+       profondo): ci si sporge col busto, quanto basta e al massimo ~20 gradi */
+    let lean=false;
+    if(sp && V.Distance(pU,W)>0.95*(l1+l2)){
+      const piv=sp.getAbsolutePosition().clone(), ax=V.Cross(up,f).normalize(), v=pU.subtract(piv);
+      const rot=a=>{ const c=Math.cos(a), sn=Math.sin(a); return v.scale(c).add(V.Cross(ax,v).scale(sn)).add(ax.scale(V.Dot(ax,v)*(1-c))); };
+      const sg=V.Distance(piv.add(rot(0.1)),W)<V.Distance(piv.add(rot(-0.1)),W)?1:-1;
+      let a=0.02; for(; a<0.36; a+=0.02) if(V.Distance(piv.add(rot(sg*a)),W)<=0.95*(l1+l2)) break;
+      _sitWorldRot(sp,piv,v,rot(sg*Math.min(a,0.36))); _sitRefresh(root); lean=true; }
+    for(let it=0; it<3; it++){
+      const qU=U.getAbsolutePosition().clone(), qL=Lw.getAbsolutePosition().clone(), qH=H.getAbsolutePosition().clone();
+      const ik=_eatIK(qU,l1,l2,W,pole);
+      _sitWorldRot(U,qU,qL.subtract(qU),ik.e.subtract(qU)); _sitRefresh(root);
+      const pL2=Lw.getAbsolutePosition().clone(), pH2=H.getAbsolutePosition().clone();
+      _sitWorldRot(Lw,pL2,pH2.subtract(pL2),ik.w.subtract(pL2)); _sitRefresh(root);
+      const hb=_handBasis(H);
+      if(hb){ const pW=H.getAbsolutePosition().clone(); _sitWorldRot(H,pW,hb.d,D); _sitRefresh(root);
+        const hb2=_handBasis(H);
+        if(hb2){ const pn=_palmoVero(H,hb2), a=pn.subtract(D.scale(V.Dot(pn,D)));
+          if(a.length()>1e-3){ _sitWorldRot(H,pW,a,N); _sitRefresh(root); } } }
+      else{
+        /* mano «a manopola» (solo Palm.R): continua l'avambraccio, che scende
+           ripido, e la punta toccava il bancone. Si raddrizza il polso (quasi
+           orizzontale) e si ricorda l'asse della mano per la carta */
+        try{ const rp=_restPinsFor(root,/^(Palm|Hand|Wrist)\.R$/).filter(k=>k.tn===H); if(rp.length){ _applyPins(rp); _sitRefresh(root); } }catch(e){}   // il polso diritto (nell'Idle e' piegato in giu')
+        const pW=H.getAbsolutePosition().clone(), dd=pW.subtract(Lw.getAbsolutePosition()).normalize();
+        H.__posAxis=V.TransformNormal(dd,H.getWorldMatrix().clone().invert()).normalize();
+        _sitWorldRot(H,pW,dd,f.scale(0.95).add(dn.scale(0.22)).normalize()); _sitRefresh(root); }
+      const pp=posPropPose(H,kind); if(!pp) break;
+      const err=T.subtract(pp.p); if(err.length()<0.004) break;
+      W=W.add(err); }
+    const fatte=_pinsOmonime(root,chain.concat(lean?[sp]:[]).map(t=>({ tn:t, q:t.rotationQuaternion.clone() })));
+    out=fatte.map(k=>{ const s0=save.find(x=>x.tn===k.tn); return { tn:k.tn, a:s0?s0.q:k.tn.rotationQuaternion.clone(), b:k.q }; }); }
+  catch(e){ console.warn("[POS] braccio",e); out=null; }
+  finally{ save.forEach(k=>k.tn.rotationQuaternion.copyFrom(k.q)); _sitRefresh(root); }
+  return out;
+}
+/* l'oggetto fra le dita: preso fra la punta del pollice e quella
+   dell'indice e sporgente in avanti (prima stava sotto il palmo e, con le
+   dita grosse dei modelli, finiva DENTRO la mano: dalla foto ravvicinata
+   si vedeva appena un angolo blu). Ritorna { p, q } nel mondo, o null. */
+function posPropPose(H,kind){
+  const V=BABYLON.Vector3; _eatChain(H); const hb=_handBasis(H);
+  if(!hb){
+    /* ⚠️ alcuni clienti (npcMan2...) hanno solo «Palm.R», senza dita: la mano
+       continua l'avambraccio, il palmo guarda in giu' (prima la banconota
+       restava ferma nell'origine del mondo) */
+    let Lw=H.parent; while(Lw && !/(^|_)LowerArm\.[LR]$/.test(Lw.name||"")) Lw=Lw.parent; if(!Lw) return null;
+    const w=H.getAbsolutePosition(), d=H.__posAxis ? BABYLON.Vector3.TransformNormal(H.__posAxis,H.getWorldMatrix()) : w.subtract(Lw.getAbsolutePosition());
+    if(d.length()<1e-4) return null; d.normalize();
+    const dn=new V(0,-1,0); let pn=dn.subtract(d.scale(V.Dot(dn,d))); if(pn.length()<1e-4) return null; pn.normalize();
+    return { p:w.add(d.scale(0.13+(POS_OFF[kind]||0.03))).add(pn.scale(0.075)),   // sotto la manopola (spessa ~7 cm, lunga ~20) e fuori dalla punta: il braccio punta la carta, quindi la mano si alza
+             q:BABYLON.Quaternion.RotationQuaternionFromAxis(V.Cross(pn,d).normalize(),pn,d) }; }
+  const pn=_palmoVero(H,hb), d=hb.d.subtract(pn.scale(V.Dot(hb.d,pn))); if(d.length()<1e-4) return null; d.normalize();
+  const ds=H.getDescendants(false), g=n=>ds.find(x=>new RegExp("(^|_)"+n+"\\.[LR]$").test(x.name));
+  const I3=g("Index3"), T3=g("Thumb3");
+  let pinch=null;
+  if(I3 && T3){ I3.computeWorldMatrix(true); T3.computeWorldMatrix(true); pinch=I3.getAbsolutePosition().add(T3.getAbsolutePosition()).scale(0.5); }
+  else pinch=hb.c.add(d.scale(0.06));
+  return { p:pinch.add(d.scale(POS_OFF[kind]||0.03)).add(pn.scale(0.004)),
+           q:BABYLON.Quaternion.RotationQuaternionFromAxis(V.Cross(pn,d).normalize(),pn,d) }; }
+function posPropAt(pr,H,kind){ const r=posPropPose(H,kind); if(!r) return false;
+  pr.position.copyFrom(r.p); pr.rotationQuaternion=r.q; return true; }
+/* o = { root, T, f, kind:"card"|"cash", alive(), mid(), done(nota) }:
+   allunga il braccio (0,42 s), tiene (carta 1 s, banconota 0,7 s), ritira.
+   La banconota si appoggia sul bancone e la si passa a done (chi chiama la
+   toglie quando ha dato il resto); la carta torna via con la mano. */
+function posGesture(o){
+  const kind=o.kind==="cash"?"cash":"card", card=kind==="card";
+  let L=null; try{ L=posReachPins(o.root,o.T,o.f,kind); }catch(e){ L=null; }
+  const H=_eatHandOf(o.root);
+  const pr=BABYLON.MeshBuilder.CreateBox(card?"posCard":"posNote",card?{ width:0.054, height:0.004, depth:0.086 }:{ width:0.072, height:0.003, depth:0.14 },scene);
+  pr.material=lpMat(card?"#2f5a9e":"#b8433a"); pr.isPickable=false;
+  const T0=420, T1=card?1000:750, T2=420, t0=performance.now(); let half=false, fin=false, laid=false;
+  const back=()=>{ if(L) L.forEach(k=>{ if(k.tn.rotationQuaternion) k.tn.rotationQuaternion.copyFrom(k.a); }); };
+  const obs=scene.onBeforeRenderObservable.add(()=>{
+    if((o.alive && !o.alive()) || (o.root.isDisposed && o.root.isDisposed())){ scene.onBeforeRenderObservable.remove(obs); try{ back(); }catch(e){} try{ pr.dispose(); }catch(e){}
+      if(o.doneOnAbort && !fin){ fin=true; o.done(null); } return; }   // il giocatore: il pagamento non deve restare appeso
+    const t=performance.now()-t0, w=t<T0?t/T0:(t<T0+T1?1:Math.max(0,1-(t-T0-T1)/T2)), e=w*w*(3-2*w);
+    if(L) for(const k of L){ const q=k.tn.rotationQuaternion; if(q) BABYLON.Quaternion.SlerpToRef(k.a,k.b,e,q); }
+    if(!laid && H){ try{ o.root.computeWorldMatrix(true); posPropAt(pr,H,kind); }catch(er){} }
+    if(!card && !o.keep && !laid && t>=T0+T1*0.55){ laid=true;            // la banconota resta sul bancone
+      const ry=Math.atan2(o.f.x,o.f.z)+0.3; pr.rotationQuaternion=null; pr.rotation.set(0,ry,0);
+      pr.position.set(o.T.x,o.T.y-0.020,o.T.z); }                     // proprio nel punto scelto (posNoteSpot): mai sul bordo
+    if(!half && t>=T0+T1*0.5){ half=true; if(o.mid) try{ o.mid(); }catch(er){} }
+    if(t>=T0+T1+T2 && !fin){ fin=true; scene.onBeforeRenderObservable.remove(obs); back();
+      if(card) try{ pr.dispose(); }catch(er){}
+      if(o.done) o.done(card?null:pr); } });
+}
+/* 💳 IL GIOCATORE (6 dic): lo stesso gesto quando paga con moneyPay.
+   Davanti a un lettore vero (i banconi boutiqueCounter: Shoes & Accessories,
+   Clothes Shop) la carta va sul lettore e la banconota sul bancone accanto;
+   altrove (Market, café, diner, salone...) la mano porge la carta o la
+   banconota in avanti, verso chi e' alla cassa. Niente gesto se si e'
+   seduti, in sella, col cestino o lo skate in mano: si paga e basta. */
+const POS_PL={ note:null, face:null };
+function posPlayerBusy(){
+  try{ if(typeof avatarRoot==="undefined" || !avatarRoot) return true;
+    if(typeof SIT!=="undefined" && SIT.on) return true;
+    if(typeof RIDE!=="undefined" && RIDE.on) return true;
+    if(typeof CORNER!=="undefined" && CORNER.basket) return true;
+    if(typeof SKH!=="undefined" && SKH.st==="hand") return true;
+    return !_eatHandOf(avatarRoot); }catch(e){ return true; } }
+function posNoteAway(){ if(POS_PL.note){ try{ POS_PL.note.dispose(); }catch(e){} POS_PL.note=null; } }
+function posPlayerGesture(kind,mid,then){
+  posNoteAway();
+  if(posPlayerBusy()){ if(mid) try{ mid(); }catch(e){} then(); return; }
+  const V=BABYLON.Vector3, P=player.position;
+  /* ci si gira verso il lettore, se c'e' ed e' vicino (davanti al bancone ci
+     si gira gia' verso chi sta alla cassa: la differenza e' piccola) */
+  const R0=posReaderNear(P,1.0);
+  if(R0 && Math.hypot(R0.x-P.x,R0.z-P.z)>0.15){ player.rotation.y=Math.atan2(R0.x-P.x,R0.z-P.z); player.computeWorldMatrix(true); }
+  const ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry));
+  const H=_eatHandOf(avatarRoot); let U=null; for(let q=H.parent;q;q=q.parent) if(/(^|_)UpperArm\.R$/.test(q.name)){ U=q; break; }
+  if(!U){ if(mid) try{ mid(); }catch(e){} then(); return; }
+  _sitRefresh(avatarRoot); const S=U.getAbsolutePosition().clone();
+  /* il lettore conta se e' davanti (entro ~70 gradi) e a portata di braccio */
+  let R=posReaderNear(P,1.3), T=null, lay=false;
+  if(R){ const v=new V(R.x-S.x,0,R.z-S.z), d=v.length();
+    if(d>0.72 || (d>0.05 && V.Dot(v.scale(1/d),f)<0.34)) R=null; }
+  if(R){ if(kind==="card") T=R.add(new V(0,POS_HOVER,0));
+    else { T=posNoteSpot(R,P); lay=true; } }
+  else T=S.add(f.scale(0.40)).add(new V(0,-0.15,0));                    // porge la carta in avanti, a meta' petto (piu' giu' sembrava la mano a riposo)
+  const g=new V(T.x-S.x,0,T.z-S.z); const fd=g.length()>1e-3?g.normalize():f;
+  const of=avatarRoot, x0=P.x, z0=P.z; POS_PL.face=ry;
+  /* se ci si muove il gesto si interrompe (il braccio torna giu') e si paga lo stesso */
+  posGesture({ root:avatarRoot, T, f:fd, kind, keep:!lay, doneOnAbort:true,
+    alive:()=>typeof avatarRoot!=="undefined" && avatarRoot===of && Math.hypot(player.position.x-x0,player.position.z-z0)<0.08,
+    mid, done:pr=>{ POS_PL.face=null; if(pr){ if(lay) POS_PL.note=pr; else try{ pr.dispose(); }catch(e){} } then(); } });
 }
 /* le righe del pagamento per gli scontrini: CASH / CHANGE o CARD, BALANCE */
 function payLinesHtml(tot,res){
@@ -33208,11 +33400,14 @@ function clothesHud(){
   el.style.display="block";
   const nm=_escHtml((CSHOP.it&&CSHOP.it.en||"").toLowerCase());
   el.innerHTML=CSHOP.stage==="fitting"
-    ? "\u{1F6AA} Go into the <b>fitting room</b> and try on the <b>"+nm+"</b>"
+    ? (_csBenchMode() ? "\u{1FA91} Sit on the <b>bench</b> and try on the <b>"+nm+"</b>"           // 6 dic: le scarpe sulla panca
+                      : "\u{1F6AA} Go into the <b>fitting room</b> and try on the <b>"+nm+"</b>")
     : "\u{1F457} You're wearing the <b>"+nm+"</b> · go back to <b>"+_csS().who+"</b>";
 }
 function clothesTick(){
-  const S=_csS(); if(S.inter) S.inter.enabled=(CSHOP.stage==="fitting" && typeof area!=="undefined" && area===S.u().area);
+  const S=_csS(), inA=(typeof area!=="undefined" && area===S.u().area), bm=_csBenchMode();
+  if(S.inter) S.inter.enabled=(CSHOP.stage==="fitting" && inA && !bm);
+  try{ csBenchInit(); if(CS_BENCH.inter) CS_BENCH.inter.enabled=(S===CS_HART && inA && ((CSHOP.stage==="fitting" && bm) || CS_BENCH.on)); }catch(e){ console.warn("[panca]",e); }
   try{ clothesFitMark(CSHOP.stage==="fitting"); }catch(e){ console.warn("[camerino] segnale",e); }
   clothesHud();
 }
@@ -33224,7 +33419,9 @@ function clothesTick(){
    sopra il tetto una freccia che scende e sale; la bussola punta li'.
    Si spengono appena il capo e' addosso (stage "back") o si lascia stare. */
 function clothesFitMark(on){
-  on=!!on; const S=_csS(), FX=S.fx, FZ=S.fz;
+  on=!!on; const S=_csS(), bm=_csBenchMode(), FX=bm?CS_BENCH.x:S.fx, FZ=bm?CS_BENCH.z+CS_BENCH.fz*0.62:S.fz;
+  if(bm && CS_BENCH.on) on=false;                                      // seduti: il disco non serve piu'
+  if(S.mark && S.mark.on && on && S.mark.bm!==bm){ clothesFitMark(false); }   // dal camerino alla panca (o viceversa): si sposta
   if(on && !S.mark){ const I=INTERIORS[S.u().area]; if(!I) return; const C=I.center;
     const m=mat("cshopFitMarkM","#3a2a14","#ffce6a"); m.__pulse=BABYLON.Color3.FromHexString("#ffce6a"); m.backFaceCulling=false;
     const disc=BABYLON.MeshBuilder.CreateCylinder("cshopFitDisc",{ diameter:1.1, height:0.04, tessellation:28 },scene);
@@ -33237,13 +33434,14 @@ function clothesFitMark(on){
     S.mark={ disc, arr, m, obs, on:false };
     try{ rebuildOctree(); }catch(e){} }
   const F=S.mark; if(!F || F.on===on) return;
+  if(on){ const I=INTERIORS[S.u().area]; if(I){ F.disc.position.x=I.center.x+FX; F.disc.position.z=I.center.z+FZ; F.arr.position.x=I.center.x+FX; F.arr.position.z=I.center.z+FZ; } F.bm=bm; }
   F.on=on; F.disc.setEnabled(on); F.arr.setEnabled(on);
   const i=gatePanels.indexOf(F.m);
   if(on && i<0) gatePanels.push(F.m);
   if(!on && i>=0) gatePanels.splice(i,1);
   try{ const I=INTERIORS[S.u().area];
-    if(on && I){ NAV.target=new BABYLON.Vector3(I.center.x+FX,0,I.center.z+FZ); NAV.label="Fitting room"; }
-    else if(!on && NAV.label==="Fitting room"){ NAV.target=null; NAV.label=""; } }catch(e){}
+    if(on && I){ NAV.target=new BABYLON.Vector3(I.center.x+FX,0,I.center.z+FZ); NAV.label=bm?"Bench":"Fitting room"; }
+    else if(!on && (NAV.label==="Fitting room" || NAV.label==="Bench")){ NAV.target=null; NAV.label=""; } }catch(e){}
 }
 /* la cabina (UNIT8.props: fittingRoom a x 3.40, z 4.70, aperta verso il negozio) */
 /* v323d (Giacomo: «fai in modo che si possa entrare davvero nel camerino»).
@@ -33379,8 +33577,11 @@ function clothesTry(c,it){
   const npc=CSHOP.npc, icon="\u{1F457}", P=c.pl, O=P?"them":"it", ok="Can I try "+O+" on?";
   CSHOP.it=it; CSHOP.priceSaid=false;                // il prezzo sentito era quello del capo di prima
   const toFit=line=>{ CSHOP.stage="fitting"; clothesTick();
+    const bm=_csBenchMode();                                                   // 6 dic: scarpe e stivali si provano seduti
+    if(bm) line=line.replace(/The fitting room is over there\./,"Have a seat on the bench.").replace(/Go and try (them|it) on!/,"Have a seat on the bench and try $1 on!");
     DialogueBox.open({ npc, icon, sub:_csS().sub, text:line,
-      italian:"Entra nel camerino (la cabina con la tenda) e premi P per provar"+(P?"li":"lo")+".",
+      italian:bm ? "Siediti sulla panca (quella con lo specchietto basso) e premi P per provarle."
+                 : "Entra nel camerino (la cabina con la tenda) e premi P per provar"+(P?"li":"lo")+".",
       buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] }); };
   /* v323g (Giacomo: «Can I try them on e altre domande, anche se ho
      cliccato una volta, vengono riproposte»): dal secondo capo in poi
@@ -33434,6 +33635,65 @@ function clothesBuy(c,it){
   clothesPay(c,it,false);
 }
 /* 4 · nel camerino: il capo addosso, la foto dello specchio, «Is it OK?» */
+/* =====================================================================
+   🪑 6 dic 2026 (Giacomo: «anche la possibilità di provare le scarpe
+   seduto, anche all'avatar»). Da Mrs. Hart scarpe e stivali non si provano
+   nel camerino: ci si siede sulla panca (saBench, la stessa dei clienti del
+   turno), si premono P, dopo un attimo le scarpe nuove sono ai piedi e
+   Mrs. Hart chiede come vanno. Ci si rialza con P o camminando. Felpe,
+   giacche e pantaloni restano al camerino.
+   ===================================================================== */
+const CS_BENCH={ x:-3.30, z:-1.70, fz:1, seat:0.51, on:false, inter:null, obs:null, px:0, pz:0, ry:0, trying:false };
+function _csBenchMode(){ return _csS()===CS_HART && !!CSHOP.cat && CSHOP.cat.size==="shoes"; }
+function csBenchInit(){
+  if(CS_BENCH.inter || typeof SHOES_DEF==="undefined") return; const A=SHOES_DEF.area, I=INTERIORS[A]; if(!I) return; const C=I.center;
+  CS_BENCH.inter=addInteract({ id:"cshop_bench_shoes", area:A, radius:1.3, enabled:false,
+    pos:()=>new BABYLON.Vector3(C.x+CS_BENCH.x,0.6,C.z+CS_BENCH.z+CS_BENCH.fz*0.3), meshes:[],
+    prompt:()=>(CS_BENCH.on && !(CSHOP.stage==="fitting" && CSHOP.it && !Look.trying()))
+      ? 'Press <b>P</b> to <b>stand up</b>' : 'Press <b>P</b> to <b>sit down</b> and <b>try them on</b>',
+    interact:()=>{ if(CS_BENCH.on && !(CSHOP.stage==="fitting" && CSHOP.it && !Look.trying())) return csBenchStand(); csBenchTry(); } });
+}
+function csBenchSit(){
+  if(CS_BENCH.on) return true;
+  if(typeof avatarRoot==="undefined" || !avatarRoot) return false;
+  try{ if(typeof rideSitPark==="function" && rideSitPark()===false) return false; }catch(e){}
+  const I=INTERIORS[SHOES_DEF.area]; if(!I) return false; const C=I.center, V=BABYLON.Vector3;
+  const f=new V(0,0,CS_BENCH.fz), S=new V(C.x+CS_BENCH.x,0,C.z+CS_BENCH.z), gy=player.position.y;
+  try{ moveTarget=null; pendingInteract=null; tapMark.setEnabled(false); }catch(e){}
+  player.position.set(S.x,gy,S.z); player.rotation.y=Math.atan2(f.x,f.z); player.computeWorldMatrix(true);
+  try{ playAvatarAnim(IDLE_ANIM); }catch(e){}
+  const off=playerSit(f,gy+CS_BENCH.seat,gy,null); if(!off){ return false; }
+  player.position.x=S.x-f.x*0.05-off.x; player.position.z=S.z-f.z*0.05-off.z;
+  Object.assign(CS_BENCH,{ on:true, px:player.position.x, pz:player.position.z, ry:player.rotation.y, gy });
+  /* ci si rialza camminando (come sulle panchine del parco) o uscendo */
+  if(!CS_BENCH.obs) CS_BENCH.obs=scene.onBeforeRenderObservable.add(()=>{ if(!CS_BENCH.on) return;
+    if(area!==SHOES_DEF.area || Math.hypot(player.position.x-CS_BENCH.px,player.position.z-CS_BENCH.pz)>0.25){ csBenchStand(true); return; }
+    player.rotation.y=CS_BENCH.ry; });
+  clothesTick();
+  return true; }
+function csBenchStand(silent){
+  if(!CS_BENCH.on) return; CS_BENCH.on=false;
+  try{ playerStand(); }catch(e){}
+  const I=INTERIORS[SHOES_DEF.area];
+  if(I && area===SHOES_DEF.area){ const C=I.center, x=C.x+CS_BENCH.x, z=C.z+CS_BENCH.z+CS_BENCH.fz*0.75;
+    if(!blocked(x,z)) player.position.set(x,CS_BENCH.gy!=null?CS_BENCH.gy:player.position.y,z); }
+  if(!silent) toast("\u{1F44B} You stand up.");
+  clothesTick(); }
+/* seduti: le scarpe nuove ai piedi, poi «Are they OK?» (le stesse risposte del camerino) */
+function csBenchTry(){
+  if(CSHOP.stage!=="fitting" || !CSHOP.it || !_csBenchMode() || CS_BENCH.trying) return;
+  if(!csBenchSit()) return;
+  CS_BENCH.trying=true;
+  toast("\u{1FA91} You sit down and put on the "+(CSHOP.it.en||"").toLowerCase()+"…",2200);
+  setTimeout(()=>{ CS_BENCH.trying=false; if(!CS_BENCH.on || CSHOP.stage!=="fitting" || !CSHOP.it) return;
+    shopTryOn(CSHOP.it.tryo); clothesTick();
+    DialogueBox.open({ npc:CSHOP.npc, icon:"\u{1F45F}", sub:"On the bench", text:"Are they OK?",
+      italian:_csS().who+" ti chiede come ti stanno. Guardale ai piedi (c'è lo specchietto basso) e rispondi.",
+      choices:[
+        { label:"\u{1F60D} Yes, I love them!", act:()=>clothesBackTo() },
+        { label:"\u{1F615} No, I don't like them.", act:()=>clothesNoLike() },
+        { label:"\u{1F504} Can I see another one?", act:()=>clothesAnother() } ] }); },1100);
+}
 function clothesFitting(){
   if(CSHOP.stage!=="fitting" || !CSHOP.it) return;
   const c=CSHOP.cat, it=CSHOP.it, P=c.pl, O=P?"them":"it";
@@ -35216,6 +35476,7 @@ const LEXPROPS={
     const ts=lpBox(r,0.004,0.18,0.28,"#1c2a34",-0.135,top+0.215,0,"#5fb89a"); ts.rotation.z=-0.35;   // schermo acceso
     lpBox(r,0.08,0.035,0.15,"#23272b",0.31,top+0.018,0.36);               // lettore carte (6 dic: sul bordo, verso il cliente che ci appoggia la mano)
     lpBox(r,0.05,0.004,0.05,"#7fd08f",0.31,top+0.037,0.33,"#2f7a3f");
+    { const m=new BABYLON.TransformNode("posReader",scene); m.parent=r; m.position.set(0.31,top+0.039,0.36); }   // 6 dic: dove va la mano col POS (posReaderNear)
     lpBox(r,0.16,0.11,0.17,"#e6e6e2",-0.14,top+0.055,-0.38);              // stampante scontrini
     lpBox(r,0.10,0.002,0.03,"#2b2318",-0.14,top+0.111,-0.33);
     lpBox(r,0.07,0.08,0.002,"#ffffff",-0.14,top+0.13,-0.30);              // scontrino che esce
@@ -73315,8 +73576,9 @@ function talkToHart(npc){
   npc=npc||SHOES_NPC; csUse(CS_HART);
   const icon="\u{1F45F}", sub="Shoes & Accessories";
   if(CSHOP.stage==="back"){ clothesAtCounter(npc); return; }
-  if(CSHOP.stage==="fitting"){ DialogueBox.open({ npc, icon, sub:CS_HART.sub, text:"The fitting room is over there, in the corner!",
-      italian:"Il camerino \u00e8 la cabina con la tenda, nell'angolo vicino agli stivali: entra e premi P.", buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); return; }
+  if(CSHOP.stage==="fitting"){ const bm=_csBenchMode();
+    DialogueBox.open({ npc, icon, sub:CS_HART.sub, text:bm?"Have a seat on the bench and try them on!":"The fitting room is over there, in the corner!",
+      italian:bm?"La panca \u00e8 in mezzo al negozio, davanti agli scaffali delle scarpe: siediti e premi P.":"Il camerino \u00e8 la cabina con la tenda, nell'angolo vicino agli stivali: entra e premi P.", buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); return; }
   /* 5c-1: durante il turno Mrs. Hart e' la collega, non la commessa */
   if(SHIFT.on && SHIFT.cust && SHIFT.cust.st==="fetch"){ jobCustHelp(); return; }   // 5c-2: «dove sono?» lo sa lei
   if(SHIFT.on || SHIFT.card){ DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Your shift",
@@ -73820,7 +74082,15 @@ const SHOES_DEF={ area:"shoeshop", size:6, sizeX:7, areaName:"Shoes & Accessorie
 const JOB_SHIFT_LIVE=true;          // 5c-2: ci sono i clienti, il turno e' per tutti (chi e' nelle liste)
 const SHIFT={ on:false, card:false, job:"shoes", inAt:0, served:0, pay:0, tips:0, hud:null, clock:null, walk:false,
   cust:null, custT:null, asked:[], people:[], lost:0 };   // 5c-2: il cliente di adesso · 5c-3: lost = quelli che se ne sono andati
-const SHOES_TILL={ x:6.0, z:1.8 }, SHOES_CLOCK={ x:6.92, z:-0.8 }, HART_ASIDE={ x:3.0, z:-0.6 };
+const SHOES_TILL={ x:6.0, z:1.8 }, SHOES_CLOCK={ x:6.92, z:-0.8 };
+/* 6 dic (Giacomo: «allontana un po' Mrs. Hart perché è un po' in mezzo
+   quando lui fa il lavoro, il turno»; «si deve spostare dopo che tu scegli
+   di fare il turno in un posto dove non è in mezzo, ma quando sta
+   lavorando sta al suo posto dietro il bancone»). Prima stava davanti al
+   bancone (3,0 · -0,6), proprio sul passaggio fra la cassa, gli scaffali e
+   il posto del cliente. Ora va nell'angolo nord-est, contro il muro fra il
+   listino e la pianta, e guarda il negozio (verso sud-ovest). */
+const HART_ASIDE={ x:6.30, z:-3.60, face:-0.96 };
 function jobToday(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function jobShiftsToday(){ return Number((jobState().day||{})[jobToday()])||0; }
 /* 6 dic: si conta un turno in piu' al PRIMO cliente servito di ogni turno (SHIFT.dayMarked) */
@@ -73926,7 +74196,7 @@ function jobCardStampHtml(tin,tout){
 /* Mrs. Hart lascia la cassa (on) o ci torna (off); se il passo si incastra, ci va e basta */
 function hartStepAside(on){
   const n=SHOES_NPC, I=INTERIORS[SHOES_DEF.area]; if(!n || !I) return; const C=I.center;
-  const P=on?HART_ASIDE:{ x:6.05, z:1.8 }, face=on?Math.PI/2:-Math.PI/2;
+  const P=on?HART_ASIDE:{ x:6.05, z:1.8 }, face=on?HART_ASIDE.face:-Math.PI/2;
   const fin=()=>{ try{ n.carrier.rotation.y=face; n.baseYaw=face; n.watch=true; }catch(e){} SHIFT.walk=false; };
   const jump=()=>{ try{ n.carrier.position.x=C.x+P.x; n.carrier.position.z=C.z+P.z; }catch(e){} fin(); };
   if(typeof area==="undefined" || area!==SHOES_DEF.area){ jump(); return; }
@@ -74241,6 +74511,7 @@ function jobCustGone(){
   const cust=SHIFT.cust; if(!cust) return; SHIFT.cust=null;
   try{ if(NAV.label===cust.navL){ NAV.target=null; NAV.label=""; } }catch(e){}
   try{ cust.n && cust.n.dispose(); }catch(e){}
+  if(cust.note && cust.note.dispose){ try{ cust.note.dispose(); }catch(e){} cust.note=true; }   // 6 dic: la banconota non resta sul bancone se il cliente se ne va
   jobHud();
 }
 /* chiamata da jobShiftEnd: il cliente che esce lo si lascia uscire */
@@ -74616,58 +74887,17 @@ function jobCustToPos(next){
   jobCustWalk(JOB_POS_SPOT,()=>{ if(SHIFT.cust!==cust) return;
     _jobStep(cust,JOB_POS_UP,()=>{ cust.atPos="up"; _jobFace(cust); next(); }); });   // l'ultimo passo, fino al bordo del bancone
 }
-/* il braccio destro verso il lettore: le due ossa del braccio calcolate una
-   volta (come le braccia della crew dello skate), poi a ogni fotogramma
-   miscelate sopra l'animazione */
-function _jobArmPose(n,f,tgt){
-  const root=n.holder, V=BABYLON.Vector3, dn=new V(0,-1,0);
-  /* ⚠️ i clienti hanno «MiddleHand.R» e non «Wrist.R»: _armPose (che cerca
-     _Wrist/_Hand) non trova la mano. Qui le due ossa si girano a mano. */
-  const arms=_restPinsFor(root,/^(UpperArm\.R|LowerArm\.R)$/); if(arms.length<2) return null;
-  const U=arms.find(k=>/UpperArm\.R$/.test(k.tn.name)).tn, Lw=arms.find(k=>/LowerArm\.R$/.test(k.tn.name)).tn;
-  const Hn=_jobHand(n); if(!U || !Lw || !Hn) return null;
-  const save=arms.map(k=>({ tn:k.tn, p:k.tn.position.clone(), q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, s:k.tn.scaling.clone() }));
-  let L=null;
-  try{ _applyPins(arms); n.carrier.computeWorldMatrix(true); _sitRefresh(root);
-    const pU=U.getAbsolutePosition().clone(), pL=Lw.getAbsolutePosition().clone();
-    /* la direzione dalla SPALLA al lettore, non dai piedi: dai piedi il braccio
-       destro andava di sbieco e la mano finiva 25 cm a lato del POS */
-    if(tgt){ const g=new V(tgt.x-pU.x,0,tgt.z-pU.z); if(g.length()>1e-3) f.copyFrom(g.normalize()); }
-    _sitWorldRot(U,pU,pL.subtract(pU),f.scale(0.74).add(dn.scale(0.67))); _sitRefresh(root);
-    const pL2=Lw.getAbsolutePosition().clone(), pH=Hn.getAbsolutePosition().clone();
-    _sitWorldRot(Lw,pL2,pH.subtract(pL2),f.scale(0.76).add(dn.scale(0.65))); _sitRefresh(root);
-    L=[{ tn:U, b:U.rotationQuaternion.clone() },{ tn:Lw, b:Lw.rotationQuaternion.clone() }]; }
-  catch(e){ console.warn("[clienti] braccio",e); L=null; }
-  finally{ save.forEach(k=>{ k.tn.position.copyFrom(k.p); if(k.q){ if(!k.tn.rotationQuaternion) k.tn.rotationQuaternion=new BABYLON.Quaternion(); k.tn.rotationQuaternion.copyFrom(k.q); } k.tn.scaling.copyFrom(k.s); });
-    _sitRefresh(root); }
-  return L;
-}
-function _jobHand(n){ const LA=n.holder.getDescendants(false).find(d=>/LowerArm\.R$/.test(d.name)); if(!LA) return null;
-  return LA.getDescendants(false).find(d=>/(Wrist|Hand|Palm)\.R$/.test(d.name))||null; }
-/* la mano sul POS: carta (in mano, poi via) o banconota (resta sul bancone) */
+/* la mano sul POS (6 dic: il gesto condiviso posGesture, vedi sopra
+   moneyPay): carta tenuta fra le dita sopra il lettore, poi via; o banconota
+   appoggiata sul bancone accanto al lettore, dove resta fino al resto */
+function _jobHand(n){ return _eatHandOf(n.holder); }
 function jobCustReach(cust,kind,mid,done){
-  const n=cust.n, C=_jobC(), V=BABYLON.Vector3;
-  const rd=new V(C.x+JOB_POS_READER.x-n.carrier.position.x,0,C.z+JOB_POS_READER.z-n.carrier.position.z);
-  const f=rd.length()>1e-3?rd.normalize():new V(1,0,0);
-  let L=null; try{ L=_jobArmPose(n,f,new V(C.x+JOB_POS_READER.x,0,C.z+JOB_POS_READER.z)); }catch(e){ L=null; }
-  let H=null; try{ H=_jobHand(n); }catch(e){}
-  const pr=BABYLON.MeshBuilder.CreateBox(kind==="card"?"jobCard":"jobNote",kind==="card"?{ width:0.086, height:0.004, depth:0.054 }:{ width:0.14, height:0.003, depth:0.072 },scene);
-  pr.material=lpMat(kind==="card"?"#2f5a9e":"#b8433a"); pr.isPickable=false;
-  const top=1.012, put=new V(C.x+JOB_POS_READER.x-0.10,top,C.z+JOB_POS_READER.z+0.12);   // dove resta la banconota
-  const T0=380, T1=1000, T2=380, t0=performance.now(); let half=false, fin=false;
-  const obs=scene.onBeforeRenderObservable.add(()=>{
-    if(SHIFT.cust!==cust || !n.carrier){ scene.onBeforeRenderObservable.remove(obs); try{ pr.dispose(); }catch(e){} return; }
-    const t=performance.now()-t0, w=t<T0?t/T0:(t<T0+T1?1:Math.max(0,1-(t-T0-T1)/T2)), e=w*w*(3-2*w);
-    if(L) for(const k of L){ const q=k.tn.rotationQuaternion||(k.tn.rotationQuaternion=new BABYLON.Quaternion());
-      BABYLON.Quaternion.SlerpToRef(q.clone(),k.b,e,q); }
-    const keep=(kind==="cash" && t>=T0+T1*0.5);
-    if(!keep && H){ n.holder.computeWorldMatrix(true); H.computeWorldMatrix(true); const hp=H.getAbsolutePosition();
-      pr.position.set(hp.x+f.x*0.07,Math.max(top,hp.y-0.02),hp.z+f.z*0.07); pr.rotation.y=Math.atan2(f.x,f.z); }
-    else if(keep){ pr.position.copyFrom(put); pr.rotation.y=0.25; }
-    if(!half && t>=T0+T1*0.5){ half=true; if(mid) try{ mid(); }catch(er){} }
-    if(t>=T0+T1+T2 && !fin){ fin=true; scene.onBeforeRenderObservable.remove(obs);
-      if(kind==="card") try{ pr.dispose(); }catch(er){} else cust.note=pr;
-      done(); } });
+  const n=cust.n, C=_jobC(), V=BABYLON.Vector3, P=n.carrier.position;
+  const R=posReaderNear(P,1.4)||new V(C.x+JOB_POS_READER.x,1.03,C.z+JOB_POS_READER.z);
+  const T=kind==="card" ? R.add(new V(0,POS_HOVER,0)) : posNoteSpot(R,P);
+  const f=new V(T.x-P.x,0,T.z-P.z); if(f.length()<1e-3) f.set(1,0,0); f.normalize();
+  posGesture({ root:n.holder, T, f, kind, alive:()=>SHIFT.cust===cust && !!n.carrier, mid,
+    done:pr=>{ if(kind==="cash") cust.note=pr; done(); } });
 }
 /* la panca: ci si siede davvero per provare le scarpe (la stessa posa
    degli NPC seduti, npcSitAt) e ci si rialza */
