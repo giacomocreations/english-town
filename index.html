@@ -74081,7 +74081,7 @@ const SHOES_DEF={ area:"shoeshop", size:6, sizeX:7, areaName:"Shoes & Accessorie
    ===================================================================== */
 const JOB_SHIFT_LIVE=true;          // 5c-2: ci sono i clienti, il turno e' per tutti (chi e' nelle liste)
 const SHIFT={ on:false, card:false, job:"shoes", inAt:0, served:0, pay:0, tips:0, hud:null, clock:null, walk:false,
-  cust:null, custT:null, asked:[], people:[], lost:0 };   // 5c-2: il cliente di adesso · 5c-3: lost = quelli che se ne sono andati
+  cust:null, custT:null, asked:[], people:[], lost:0, queue:[] };   // 5c-2: il cliente di adesso · 5c-3: lost = quelli che se ne sono andati · 5c-6: queue = chi e' entrato con lui e gira per il negozio
 const SHOES_TILL={ x:6.0, z:1.8 }, SHOES_CLOCK={ x:6.92, z:-0.8 };
 /* 6 dic (Giacomo: «allontana un po' Mrs. Hart perché è un po' in mezzo
    quando lui fa il lavoro, il turno»; «si deve spostare dopo che tu scegli
@@ -74229,14 +74229,15 @@ function jobHud(){
   const cu=SHIFT.cust, till=jobAtTill(), sz=(cu && cu.sizeOn)?" · <b>"+jobSizeTag(cu)+"</b>":"";   // 5c-3: la taglia
   /* 5c-2: che cosa fare col cliente di adesso */
   const what=!cu ? (till?" · wait for the customers":" · go to the <b>till</b>, behind the counter")
-    : cu.st==="in" ? " · \u{1F6CE}\uFE0F a customer is coming"
+    : (cu.st==="in"||cu.st==="coming") ? " · \u{1F6CE}\uFE0F a customer is coming"
     : cu.st==="fetch" ? " · \u{1F50E} find: <b>"+_escHtml(cu.it.en.toLowerCase())+"</b>"+sz
     : cu.st==="out" ? (cu.left?" · \u{1F6B6} the customer is leaving…":" · \u{1F44B} goodbye!")
     : cu.st==="trying" ? " · \u{1FA9E} the customer is trying "+(cu.c.pl?"them":"it")+" on…"
     : cu.exch && cu.st==="back" ? " · \u{1F504} "+_escHtml(cu.it.en)+sz+" (exchange)"+(till?"":" → back to the <b>till</b>")
     : /^(back|price|tryq|trywhere|tried|mind|disc|how)$/.test(cu.st) ? " · \u{1F6CD}\uFE0F "+_escHtml(cu.it.en)+sz+" \u{1F3F7}\uFE0F <b>"+gbp(cu.price)+"</b>"+(cu.disc?" (−10%)":"")+(till?"":" → back to the <b>till</b>")
     : (till?" · \u{1F64B} serve the customer":" · \u{1F64B} a customer is waiting: go to the <b>till</b>");
-  el.innerHTML="\u{1F45F} <b>On shift</b> · customers "+SHIFT.served+"/"+JOB_CLIENTI_ORA+" · <b>"+gbp(SHIFT.pay+SHIFT.tips)+"</b>"+what;
+  const qb=SHIFT.queue.filter(b=>b.n), qs=!qb.length ? "" : qb[0].st==="browse" ? " · \u{1F440} 1 customer looking around" : " · \u{1F9CD} 1 customer next in line";   // 5c-6
+  el.innerHTML="\u{1F45F} <b>On shift</b> · customers "+SHIFT.served+"/"+JOB_CLIENTI_ORA+" · <b>"+gbp(SHIFT.pay+SHIFT.tips)+"</b>"+what+qs;
 }
 /* 3 · IL GANCIO DEI CLIENTI (5c-2): un cliente servito = £2 subito */
 function jobServed(tip){
@@ -74425,7 +74426,7 @@ function jobPriceMatch(v,p){ const w=_mktNorm(priceWords(p)), L=Math.floor(p/100
   return new RegExp("(^|[^0-9])"+dg+"($|[^0-9])").test(v) || (!P && new RegExp("£"+L+"($|[^0-9])").test(v)); }
 /* il prossimo cliente: si chiama dal giro ogni 0,7 s, solo alla cassa */
 function jobCustSchedule(delay){
-  if(!SHIFT.on || SHIFT.cust || SHIFT.custT || SHIFT.served>=JOB_CLIENTI_ORA) return;
+  if(!SHIFT.on || SHIFT.cust || SHIFT.custT || SHIFT.queue.length || SHIFT.served>=JOB_CLIENTI_ORA) return;
   SHIFT.custT=setTimeout(()=>{ SHIFT.custT=null; jobCustSpawn(); },delay);
 }
 /* f (5c-3): solo certe categorie (il cambio: le cose con la taglia; lo sconto: l'offerta della settimana) */
@@ -74460,9 +74461,92 @@ function jobCustPlan(){
     if(disc) tw.disc=true; }
   return { q, y, tw, exch };
 }
-function jobCustSpawn(){
-  if(!SHIFT.on || SHIFT.cust || typeof area==="undefined" || area!==SHOES_DEF.area) return;
-  const pl=jobCustPlan(); if(!pl) return; const q=pl.q;
+/* =====================================================================
+   5c-6 · CLIENTI CHE ENTRANO INSIEME (6 dic 2026, Giacomo: «possiamo fare
+   che i clienti possono anche entrare insieme, magari non tutti e tre,
+   anche due. Quindi gli altri girano per il negozio guardando quello che
+   devono comprare, che sanno già, e il primo viene direttamente al
+   bancone, così è più naturale. Poi quando il primo va via, il secondo,
+   che si trova appunto vicino all'indumento che vuole comprare, si
+   avvicina anche lui al bancone»).
+   Una volta su due (se all'ora mancano almeno 2 clienti) ne entrano due:
+   il primo va dritto al bancone (SHIFT.cust), il secondo (SHIFT.queue) va
+   davanti alla SUA merce, la guarda e ogni tanto fa un passo. Non ha
+   fretta: il tempo della mancia parte solo dal saluto al bancone. Quando
+   il primo esce si avvia al bancone e, uscito il primo, tocca a lui.
+   Se gli parli: «I'm just looking, thanks!» (inglese vero dei negozi).
+   ===================================================================== */
+function _jobLive(cust){ return !!cust && (SHIFT.cust===cust || SHIFT.queue.indexOf(cust)>=0); }
+/* un posto per guardare la merce: libero, lontano dal bancone, dalla
+   panca, dal camerino e dalla porta (ci passano gli altri) */
+function _jobBrowseOk(x,z){
+  const C=_jobC(), EX=(SHOES_DEF.exitX!=null?SHOES_DEF.exitX:0);
+  for(const o of [[0,0],[0.3,0],[-0.3,0],[0,0.3],[0,-0.3]]) if(blocked(C.x+x+o[0],C.z+z+o[1],0,true)) return false;
+  if(x>3.0 && z>-0.8 && z<3.8) return false;                                   // il bancone e il suo passaggio
+  if(Math.hypot(x-JOB_CUST_SPOT.x,z-JOB_CUST_SPOT.z)<1.4) return false;
+  if(Math.abs(x-JOB_TRY_BENCH.x)<1.2 && z>-2.8 && z<-0.2) return false;          // la panca
+  if(Math.hypot(x-JOB_TRY_ROOM.x,z-JOB_TRY_ROOM.z)<1.1) return false;          // il camerino
+  if(Math.abs(x-EX)<1.1 && z>3.4) return false;                                // la porta
+  return true; }
+function _jobBrowseSpots(it){
+  const C=_jobC(), L=[];
+  interactables.forEach(o=>{ if(!/^hg_/.test(o.id) || o.area!==SHOES_DEF.area || o.label!==it.en) return;
+    const ix=o.pos.x-C.x, iz=o.pos.z-C.z;
+    for(let k=0;k<16;k++){ const a=k*Math.PI/8;
+      for(const r of [0.7,0.9,1.1]){ const x=ix+Math.sin(a)*r, z=iz+Math.cos(a)*r;
+        if(_jobBrowseOk(x,z)){ L.push({ x, z, ix, iz, r }); break; } } } });
+  return L; }
+/* fermo davanti alla merce, girato verso di lei (non verso di te) */
+function _jobLook(cust){ const s=cust.spot, n=cust.n; if(!s || !n) return;
+  try{ const C=_jobC(), p=n.carrier.position;
+    n.carrier.rotation.y=Math.atan2(C.x+s.ix-p.x,C.z+s.iz-p.z)+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=false; }catch(e){} }
+function jobCustBrowse(cust){
+  const L=_jobBrowseSpots(cust.it);
+  if(L.length){ const m=Math.min(...L.map(s=>s.r)), best=L.filter(s=>s.r<=m+0.01);
+    cust.spots=L; cust.spot=best[Math.floor(Math.random()*best.length)]; }
+  else { const B=JOB_CUST_BROWSE[Math.floor(Math.random()*JOB_CUST_BROWSE.length)]; cust.spots=[]; cust.spot={ x:B.x, z:B.z, ix:B.x-1, iz:B.z-1 }; }
+  jobCustWalk(cust.spot,()=>{ if(!_jobLive(cust) || cust.st!=="browse") return; _jobLook(cust); _jobFidget(cust); },cust);
+}
+/* ogni tanto un passo: un altro punto davanti alla stessa merce */
+function _jobFidget(cust){
+  clearTimeout(cust.fidT);
+  cust.fidT=setTimeout(()=>{ if(!_jobLive(cust) || cust.st!=="browse") return;
+    const s0=cust.spot, L=(cust.spots||[]).filter(s=>{ const d=Math.hypot(s.x-s0.x,s.z-s0.z); return d>0.35 && d<1.6; });
+    if(!L.length || Math.random()<0.35){ try{ cust.n.carrier.rotation.y+=(Math.random()<0.5?-1:1)*0.35; cust.n.baseYaw=cust.n.carrier.rotation.y; }catch(e){} _jobFidget(cust); return; }
+    cust.spot=L[Math.floor(Math.random()*L.length)];
+    jobCustWalk(cust.spot,()=>{ if(!_jobLive(cust) || cust.st!=="browse") return; _jobLook(cust); _jobFidget(cust); },cust);
+  },6000+Math.random()*5000); }
+/* il primo esce: chi guarda la merce si avvia al bancone */
+function _jobQueueGo(){
+  const b=SHIFT.queue[0]; if(!b || !b.n || b.st!=="browse") return;
+  clearTimeout(b.fidT); b.st="coming"; jobHud();
+  jobCustWalk(JOB_CUST_SPOT,()=>{ if(!_jobLive(b)) return;
+    if(SHIFT.cust===b) _jobArrive(b); else { b.st="next"; _jobFace(b); jobHud(); } },b);
+}
+function _jobArrive(cust){ _jobFace(cust); cust.st="wait"; jobHud();
+  toast("\u{1F64B} A customer is waiting at the counter! · Un cliente ti aspetta al bancone.",3500); }
+/* tocca a lui: diventa il cliente di adesso */
+function _jobPromote(){
+  const b=SHIFT.queue.shift(); if(!b) return;
+  SHIFT.cust=b; clearTimeout(b.fidT);
+  try{ if(b.n.inter){ b.n.inter.radius=3.0; b.n.inter.prio=0; } }catch(e){}
+  if(b.st==="next") _jobArrive(b);
+  else if(b.st==="browse"){ b.st="coming"; jobCustWalk(JOB_CUST_SPOT,()=>{ if(SHIFT.cust===b) _jobArrive(b); },b); }
+  jobHud(); }
+/* gli parli mentre guarda la merce */
+function jobCustLooking(cust){
+  DialogueBox.open({ npc:cust.n, icon:"\u{1F440}", sub:"A customer",
+    text:"I'm just looking, thanks!",
+    italian:"Sta solo guardando: lo servi quando viene al bancone, dopo il cliente di adesso.",
+    buttons:[{ label:"OK, no problem!", cls:"primary", act:()=>{} }] });
+}
+/* via (senza servirlo): se non trova la strada o si cambia stanza */
+function _jobDrop(cust){
+  if(SHIFT.cust===cust){ jobCustGone(); return; }
+  const i=SHIFT.queue.indexOf(cust); if(i>=0) SHIFT.queue.splice(i,1);
+  clearTimeout(cust.fidT); try{ cust.n && cust.n.dispose(); }catch(e){} cust.n=null; jobHud(); }
+function _jobCustMake(){
+  const pl=jobCustPlan(); if(!pl) return null; const q=pl.q;
   const used=SHIFT.people||[], free=JOB_CUSTOMERS.filter(d=>used.indexOf(d.name)<0);
   const def=(free.length?free:JOB_CUSTOMERS)[Math.floor(Math.random()*(free.length?free:JOB_CUSTOMERS).length)];
   SHIFT.people=used.concat([def.name]);
@@ -74483,28 +74567,56 @@ function jobCustSpawn(){
     if(have && others.length){ const it=others[Math.floor(Math.random()*others.length)]; cust.col={ word:_jobCol(it), it, mine }; }
     else cust.col={ word:miss[Math.floor(Math.random()*miss.length)]||"silver", it:null, mine }; }
   if(cust.tw.mind){ const o=cust.c.items.filter(i=>i.id!==cust.it.id); cust.mindIt=o[Math.floor(Math.random()*o.length)]; }
-  const n=spawnNPC({ id:"cust_"+Date.now(), name:def.name, sub:"Customer", area:SHOES_DEF.area,
+  const n=spawnNPC({ id:"cust_"+Date.now()+"_"+SHIFT.people.length, name:def.name, sub:"Customer", area:SHOES_DEF.area,
     x:C.x+cust.door.x, z:C.z+cust.door.z, face:Math.PI, model:def.model, height:1.70,
-    interact:()=>jobCustTalk(true) });
-  if(!n) return;
-  cust.n=n; SHIFT.cust=cust;
-  if(n.inter) n.inter.prompt=()=>(JOB_TALK.test(cust.st)?'Press <b>P</b> to <b>serve</b> '+def.name:"");
+    interact:()=>{ if(SHIFT.cust===cust) jobCustTalk(true); else if(cust.st==="browse") jobCustLooking(cust); } });
+  if(!n) return null;
+  cust.n=n;
+  if(n.inter) n.inter.prompt=()=>(SHIFT.cust===cust ? (JOB_TALK.test(cust.st)?'Press <b>P</b> to <b>serve</b> '+def.name:"")
+    : cust.st==="browse" ? 'Press <b>P</b> to talk to <b>'+def.name+'</b>' : "");
+  return cust;
+}
+function jobCustSpawn(){
+  if(!SHIFT.on || SHIFT.cust || SHIFT.queue.length || typeof area==="undefined" || area!==SHOES_DEF.area) return;
+  const cust=_jobCustMake(); if(!cust) return;
+  SHIFT.cust=cust;
+  /* 5c-6: in due, una volta su due (se all'ora ne mancano almeno 2) */
+  const pair=SHIFT.served+2<=JOB_CLIENTI_ORA && (window.__jobPair!=null ? !!window.__jobPair : Math.random()<0.5);
   try{ SFX.bell(); }catch(e){}
-  toast("\u{1F6CE}️ A customer is coming in! · Entra un cliente.",3000);
-  const B=JOB_CUST_BROWSE[Math.floor(Math.random()*JOB_CUST_BROWSE.length)];
-  jobCustWalk(B,()=>setTimeout(()=>{ if(SHIFT.cust!==cust) return;
-    jobCustWalk(JOB_CUST_SPOT,()=>{ if(SHIFT.cust!==cust) return;
-      _jobFace(cust); cust.st="wait"; jobHud();
-      toast("\u{1F64B} A customer is waiting at the counter! · Un cliente ti aspetta al bancone.",3500); }); },2200));
+  toast(pair?"\u{1F6CE}️ Two customers are coming in! · Entrano due clienti.":"\u{1F6CE}️ A customer is coming in! · Entra un cliente.",3000);
+  if(pair){
+    /* il primo va DRITTO al bancone; il secondo entra un attimo dopo (la porta e' stretta) */
+    jobCustWalk(JOB_CUST_SPOT,()=>{ if(SHIFT.cust===cust) _jobArrive(cust); });
+    const hold={ st:"door" }; SHIFT.queue.push(hold);                // il posto e' preso: intanto non ne arriva un altro
+    setTimeout(()=>{ const i=SHIFT.queue.indexOf(hold); if(i<0) return; SHIFT.queue.splice(i,1);
+      if(!SHIFT.on || typeof area==="undefined" || area!==SHOES_DEF.area) return;
+      const b=_jobCustMake(); if(!b) return;
+      b.st="browse"; SHIFT.queue.push(b);
+      try{ if(b.n.inter){ b.n.inter.radius=1.4; b.n.inter.prio=5; } }catch(e){}   // vicino agli scaffali la P e' della merce, non sua
+      jobCustBrowse(b);
+      /* se il primo e' gia' uscito (servito in un lampo), tocca a lui */
+      if(!SHIFT.cust) _jobPromote(); else if(SHIFT.cust.st==="out") _jobQueueGo();
+      jobHud(); },1100);
+  } else {
+    const B=JOB_CUST_BROWSE[Math.floor(Math.random()*JOB_CUST_BROWSE.length)];
+    jobCustWalk(B,()=>setTimeout(()=>{ if(SHIFT.cust!==cust) return;
+      jobCustWalk(JOB_CUST_SPOT,()=>{ if(SHIFT.cust===cust) _jobArrive(cust); }); },2200));
+  }
   jobHud();
 }
 function _jobFace(cust){ try{ const n=cust.n; n.carrier.rotation.y=Math.PI/2+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=true; }catch(e){} }
 /* camminare con il percorso A*; se si incastra, dopo 20 s ci arriva e basta */
-function jobCustWalk(P,done){
-  const cust=SHIFT.cust; if(!cust || !cust.n) return; const n=cust.n; let fin=false;
-  const ok=()=>{ if(fin) return; fin=true; done(); };
-  const T=setTimeout(()=>{ if(fin || SHIFT.cust!==cust) return; try{ const v=_jobV(P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(e){} ok(); },20000);
-  try{ npcWalkSeq(n,[()=>_jobV(P)],0.3,()=>{ clearTimeout(T); ok(); },SHOES_DEF.area,()=>{ clearTimeout(T); jobCustGone(); },{ path:true, detour:true, speed:1.3 }); }
+/* 5c-6: cust si puo' passare (chi guarda la merce non e' SHIFT.cust); una
+   camminata nuova annulla quella di prima (cust.wk): la vecchia "arriva"
+   subito dov'e' e non chiama piu' il suo done */
+function jobCustWalk(P,done,cust){
+  cust=cust||SHIFT.cust; if(!cust || !cust.n) return; const n=cust.n; let fin=false;
+  const my=cust.wk=(cust.wk||0)+1;
+  const ok=()=>{ if(fin) return; fin=true;
+    if(cust.wk!==my){ try{ n.__noPin=true; n.play("Walk"); }catch(e){} return; }   // l'ha sostituita un'altra: si continua a camminare
+    done(); };
+  const T=setTimeout(()=>{ if(fin || !_jobLive(cust) || cust.wk!==my) return; try{ const v=_jobV(P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(e){} ok(); },20000);
+  try{ npcWalkSeq(n,[()=>(cust.wk===my ? _jobV(P) : n.carrier.position)],0.3,()=>{ clearTimeout(T); ok(); },SHOES_DEF.area,()=>{ clearTimeout(T); if(_jobLive(cust)) _jobDrop(cust); },{ path:true, detour:true, speed:1.3 }); }
   catch(e){ clearTimeout(T); ok(); }
 }
 function jobCustGone(){
@@ -74512,10 +74624,13 @@ function jobCustGone(){
   try{ if(NAV.label===cust.navL){ NAV.target=null; NAV.label=""; } }catch(e){}
   try{ cust.n && cust.n.dispose(); }catch(e){}
   if(cust.note && cust.note.dispose){ try{ cust.note.dispose(); }catch(e){} cust.note=true; }   // 6 dic: la banconota non resta sul bancone se il cliente se ne va
+  if(SHIFT.on && SHIFT.queue.length && SHIFT.queue[0].n) _jobPromote();   // 5c-6: tocca a chi guardava la merce
   jobHud();
 }
-/* chiamata da jobShiftEnd: il cliente che esce lo si lascia uscire */
+/* chiamata da jobShiftEnd: il cliente che esce lo si lascia uscire; chi
+   guardava la merce se ne va (5c-6) */
 function jobCustEnd(){ if(SHIFT.custT){ clearTimeout(SHIFT.custT); SHIFT.custT=null; }
+  const Q=SHIFT.queue; SHIFT.queue=[]; Q.forEach(b=>{ clearTimeout(b.fidT); try{ b.n && b.n.dispose(); }catch(e){} b.n=null; });
   if(SHIFT.cust && SHIFT.cust.st!=="out") jobCustGone(); SHIFT.asked=[]; SHIFT.people=[]; }
 /* 5c-3 · IL CLIENTE SCONTENTO: ogni errore passa di qui, subito.
    Torna true se il cliente se n'e' andato (allora il dialogo si ferma). */
@@ -74545,7 +74660,7 @@ function jobCustLeave(){
 function jobCustTalk(byKey){
   const cust=SHIFT.cust; if(!cust || !SHIFT.on) return;
   const st=cust.st;
-  if(st==="in" || st==="out" || st==="trying") return;
+  if(st==="in" || st==="coming" || st==="out" || st==="trying") return;
   if(st==="fetch"){ DialogueBox.open({ npc:cust.n, icon:"\u{1F64B}", sub:"Your customer",
       text:"I'm looking for "+jobPhrase(cust.c,cust.it)+(cust.sizeOn?", "+jobSizeSay(cust,cust.size):"")+".",
       italian:"Il cliente aspetta: trova la merce sugli scaffali e premi P per prenderla.",
@@ -74861,6 +74976,7 @@ const JOB_POS_SPOT={ x:3.85, z:1.70 }, JOB_POS_UP={ x:4.18, z:1.70 }, JOB_POS_RE
    CAMMINANDO dritto fino alla porta (li' il percorso non arriva: e' muro),
    e solo li' sparisce */
 function jobCustExit(cust){
+  setTimeout(_jobQueueGo,1500);                                       // 5c-6: chi guardava la merce si avvia al bancone
   const out=()=>jobCustWalk(cust.door,()=>{ if(SHIFT.cust!==cust || !cust.n) return;
     _jobStep(cust,{ x:cust.door.x, z:5.80 },()=>{ if(SHIFT.cust===cust) jobCustGone(); }); });
   if(cust.atPos==="up") _jobStep(cust,JOB_POS_SPOT,()=>{ cust.atPos=true; out(); }); else out();
