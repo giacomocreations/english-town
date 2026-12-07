@@ -33594,6 +33594,7 @@ function clothesCatFrom(v,cats){
   return cats.find(c=>syn[c.id] && syn[c.id].test(v))||null;
 }
 function startClothesShop(npc){
+  try{ if(typeof sqMayBuy==="function" && !sqMayBuy(npc)) return; }catch(e){}   // 7 dic: c'e' la fila? si rispetta
   clothesFitInit(); shopTryOff();
   Object.assign(CSHOP,{ on:true, stage:null, cat:null, it:null, npc, errors:0, asked:false, tried:[], priceSaid:false }); clothesTick();
   const icon="\u{1F457}", cats=clothesCats();
@@ -33793,6 +33794,7 @@ function clothesBackTo(){
    puo' chiedere il prezzo (come prima) o dire subito I'll take / I'll
    leave it. Anche a «What do you think?» si puo' richiedere il prezzo. */
 function clothesAtCounter(npc){
+  try{ if(typeof sqMayBuy==="function" && !sqMayBuy(npc)) return; }catch(e){}   // 7 dic: anche per pagare si fa la fila
   const c=CSHOP.cat, it=CSHOP.it, P=c.pl, O=P?"them":"it", icon="\u{1F457}";
   const ok=P?"How much are they?":"How much is it?";
   const decide=()=>shopLine({ npc, icon, sub:_csS().sub, text:"What do you think?",
@@ -50971,6 +50973,7 @@ function showGiveTicket(npc,paid){
   while(showSeatTaken(row,seat) && ++tries<50);                    // 7 dic: mai un posto gia' occupato dal pubblico
   SHOW.ticket={ row, seat, time:showTimeLabel(), price:(res && !res.od)?P:0 };
   SHOW.skipped=false;
+  try{ showAudFix(); }catch(e){}
   DialogueBox.open({ npc, icon:"\u{1F39F}", sub:"Box office", autoSpeak:true,
     text:"Here you are: row "+row+", seat "+seat+". Enjoy the films!",
     italian:"Leggi il biglietto e trova il tuo posto: le lettere delle file sono per terra, nel corridoio.",
@@ -51015,10 +51018,12 @@ function showSeatPicker(L){
     +'<div style="display:flex;justify-content:center;gap:6px;flex-wrap:nowrap;">';
   for(let n=1;n<=8;n++){
     if(n===5) g+='<div style="width:16px"></div>';
-    g+='<button type="button" data-seat="'+n+'" class="qm-btn ghost" '
-      +'style="min-width:38px;padding:8px 0;font-weight:800;">'+n+'</button>';
+    const tk=showSeatTaken(L,n);                   // 7 dic: chi e' gia' seduto si vede
+    g+='<button type="button" data-seat="'+n+'" class="qm-btn ghost" '+(tk?'disabled title="Taken" ':'')
+      +'style="min-width:38px;padding:8px 0;font-weight:800;'+(tk?'opacity:.45;':'')+'">'+(tk?'\u{1F464}':n)+'</button>';
   }
-  g+='</div><div style="margin-top:12px;">'+showTicketHtml(SHOW.ticket)+'</div></div>';
+  g+='</div><div style="margin-top:6px;font-size:11px;color:#7a8b95;">\u{1F464} = taken</div>'
+    +'<div style="margin-top:8px;">'+showTicketHtml(SHOW.ticket)+'</div></div>';
   QModal.open({ title:"\u{1F4BA} Row "+L, sub:"Which seat is yours?", html:g,
     buttons:[{ label:"\u21A9\ufe0e Go back", cls:"ghost" }] });
   const btns=QModal.card.querySelectorAll("[data-seat]");
@@ -51045,6 +51050,7 @@ function showSeatPicker(L){
    ~1.80 — fuori limite. `camera.update()` li riapplica a ogni frame, quindi
    non basta impostare la posizione una volta. ---- */
 function showSit(row,seat){
+  try{ showAudFix(); }catch(e){}           // 7 dic: sul tuo posto non c'e' mai nessuno
   try{ povSet(false,true); }catch(e){}   // v285: da seduti la camera e' del cinema
   showBuildStage();
   const p=showSeatPos(row,seat), sc=showScreenCenter();
@@ -51423,12 +51429,35 @@ const SHOW_AUD=[
   { row:"D", seat:2, name:"Zoe", model:"npcWomanB", h:1.60 }, { row:"D", seat:6, name:"Mr. Hill", model:"npcMan2", h:1.74 } ];
 const SHOW_AUD_SEAT_Y=0.555;                       // il cuscino della poltrona (seatTpl: 0.49 + 0.065)
 SHOW.aud=[];
-function showSeatTaken(row,seat){ return showOpen() && SHOW_AUD.some(a=>a.row===row && a.seat===seat); }
+/* 7 dic (Giacomo: «quando ti siedi tu, ti deve dare il posto che e' libero»):
+   il TUO posto e' sacro. I posti del pubblico si calcolano ogni volta
+   (showAudSeats): se uno spettatore cadrebbe sul posto del tuo biglietto, si
+   sposta sulla prima poltrona libera della stessa fila (o di un'altra). */
+function showAudSeats(){
+  const T=SHOW.ticket, used={}, key=(r,s)=>r+s;
+  if(T) used[key(T.row,T.seat)]=1;
+  SHOW_AUD.forEach(a=>{ used[key(a.row,a.seat)]=(used[key(a.row,a.seat)]||0)+1; });
+  return SHOW_AUD.map(a=>{
+    if(!T || a.row!==T.row || a.seat!==T.seat) return { row:a.row, seat:a.seat };
+    const rows=[a.row].concat(SHOW_ROWS.filter(r=>r!==a.row));
+    for(const r of rows) for(let k=1;k<=8;k++){ const s=((a.seat-1+k)%8)+1;
+      if(!used[key(r,s)]){ used[key(r,s)]=1; return { row:r, seat:s }; } }
+    return { row:a.row, seat:a.seat }; }); }
+function showSeatTaken(row,seat){
+  if(!showOpen()) return false;
+  const T=SHOW.ticket; if(T && T.row===row && T.seat===seat) return false;   // il tuo posto e' tuo
+  const A=SHOW.aud.length ? SHOW.aud.map(n=>n.__seat).filter(Boolean) : showAudSeats();   // chi e' seduto davvero
+  return A.some(a=>a.row===row && a.seat===seat); }
+/* il pubblico si risiede se il biglietto e' cambiato e qualcuno occupa il tuo posto */
+function showAudFix(){
+  const T=SHOW.ticket; if(!T || !SHOW.aud.length) return;
+  if(SHOW.aud.some(n=>n.__seat && n.__seat.row===T.row && n.__seat.seat===T.seat)){ showAudience(false); showAudience(true); } }
 function showAudience(on){
   if(!on){ SHOW.aud.forEach(n=>{ try{ n.dispose(); }catch(e){} }); SHOW.aud=[]; return; }
   if(SHOW.aud.length) return;
+  const SEATS=showAudSeats();
   SHOW_AUD.forEach((a,i)=>{
-    const p=showSeatPos(a.row,a.seat);
+    const S=SEATS[i], p=showSeatPos(S.row,S.seat);
     const n=spawnNPC({ id:"cin_aud_"+i, name:a.name, sub:"Watching the film", area:"cinema", parent:cinemaRoot,
       model:a.model, height:a.h, snap:false, radius:1.3, x:p.x, z:p.z, face:Math.PI,
       prompt:"\u{1F37F} Press <b>P</b> to talk to <b>"+a.name+"</b>",
@@ -51437,7 +51466,7 @@ function showAudience(on){
         italian:"È seduto a guardare il film: il tuo posto è scritto sul biglietto.",
         buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }) });
     if(!n) return;
-    SHOW.aud.push(n);
+    n.__seat=S; SHOW.aud.push(n);
     try{ if(n.label){ n.label.hidden=true; if(n.label.ctrl) n.label.ctrl.isVisible=false; } }catch(e){}   // niente nomi sopra le teste: coprirebbero il film
     const sit=k=>{ try{ n.carrier.position.y=0; if(n.pins && n.pins.length && npcSitAt(n,p.x,p.z,Math.PI,SHOW_AUD_SEAT_Y,0,0.06)){ n.play("Idle"); return; } }catch(e){}
       if(k<10) setTimeout(()=>sit(k+1),300); };
@@ -76413,6 +76442,7 @@ function cqSpawn(site){
     interact:()=>cqTalk(site,e) });
   if(!n) return;
   try{ n.carrier.position.y=_pedGroundY(x,z); }catch(er){}
+  try{ if(n.inter){ n.inter.radius=1.2; n.inter.prio=5; } }catch(er){}   // vicino alla cassa la P e' del barista, non loro
   e.n=n; Q.walk.push(e);
   /* verso la fine della fila; li' si mette in coda (l'ordine della fila e'
      l'ordine d'ARRIVO, non quello di partenza: chi arriva dopo di te e' dietro) */
@@ -76498,6 +76528,188 @@ setInterval(()=>{ try{
     if(h && !h.me && h.st==="line" && h.at) cqServe(site,h);
   });
 }catch(e){ console.warn("[fila caffe']",e); } },900);
+
+/* =====================================================================
+   🛍️ LA FILA NEI NEGOZI (7 dic 2026, Giacomo: «anche al clothes shop e a
+   shoes and accessories metti le file degli NPC che comprano le cose. Anche
+   li' stessa cosa per la fila che devi rispettare. Copialo pari pari
+   dall'altro»). E' la fila del caffe' (CQ) copiata per i due negozi:
+   · i clienti ENTRANO dalla porta (camminando, mai dal nulla), guardano un
+     po' la merce (SQ_SHOPS[].browse) e si mettono in FILA alla cassa
+     (spots: lungo il bancone da Nina, verso il centro da Mrs. Hart);
+   · la commessa serve il primo («Next, please!»: il capo, il prezzo, il
+     sacchetto), gli altri avanzano; chi ha comprato esce col sacchetto;
+   · TU sei un posto della fila: se vuoi comprare (startClothesShop) o pagare
+     (clothesAtCounter) mentre c'e' gente davanti, ti si dice di rispettare
+     la fila e la freccia ti porta al tuo posto; quando tocca a te ti
+     chiamano; mentre compri, chi arriva si mette in fila dietro di te. Se
+     esci dal negozio o non ti fai avanti entro 45 s, perdi il posto.
+   Spenta durante il turno da commesso (Shoes), la quest della Unit 8 e
+   l'Open Day. Ganci per i test: __sqGap, __sqServeMs, __sqOff.
+   ===================================================================== */
+const SQ_SHOPS={
+  clothes:{ def:()=>UNIT8, boss:()=>NINA, bag:"#d9a7b8", door:{ x:-0.5, z:4.4 }, doorIn:5.25,
+    spots:[{ x:-1.3, z:0.1 },{ x:-1.3, z:-0.65 },{ x:-1.3, z:-1.4 },{ x:-1.3, z:-2.15 }], headFace:-Math.PI/2, lineFace:0,
+    browse:[{ x:0.2, z:-2.0 },{ x:1.6, z:2.4 },{ x:-0.6, z:-4.0 },{ x:2.0, z:-1.2 }] },
+  shoes:{ def:()=>SHOES_DEF, boss:()=>SHOES_NPC, bag:"#2f5d50", door:{ x:0, z:5.0 }, doorIn:5.8,
+    spots:[{ x:3.85, z:1.8 },{ x:3.1, z:1.8 },{ x:2.35, z:1.8 },{ x:1.6, z:1.8 }], headFace:Math.PI/2, lineFace:Math.PI/2,
+    browse:[{ x:1.4, z:0.4 },{ x:-0.9, z:0.6 },{ x:1.8, z:-1.0 },{ x:-3.0, z:-4.2 }] } };
+const SQ_MAX=3, SQ_TURN_MS=45000;
+const SQ={ clothes:{ list:[], walk:[], nextT:0, on:false }, shoes:{ list:[], walk:[], nextT:0, on:false } };
+function sqA(shop){ return SQ_SHOPS[shop].def().area; }
+function sqC(shop){ const I=INTERIORS[sqA(shop)]; return I ? I.center : { x:0, z:0 }; }
+function sqV(shop,P){ const C=sqC(shop); return new BABYLON.Vector3(C.x+P.x,0,C.z+P.z); }
+function sqDoor(shop){ const S=SQ_SHOPS[shop], ex=S.def().exitX; return { x:(ex!=null?ex:S.door.x), z:S.door.z }; }
+function sqShopOf(npc){ if(!npc) return null; if(npc===NINA) return "clothes"; if(npc===SHOES_NPC) return "shoes"; return null; }
+function sqBossOk(shop){ const b=SQ_SHOPS[shop].boss(); return !!(b && b.holder && b.holder.isEnabled() && (!b.carrier || !b.carrier.isDisposed())); }
+function sqActive(shop){
+  if(window.__sqOff || typeof area==="undefined" || area!==sqA(shop)) return false;
+  if(shop==="shoes" && SHIFT.job==="shoes" && (SHIFT.on||SHIFT.card)) return false;          // c'e' il turno: i clienti sono quelli del turno
+  if(shop==="clothes" && typeof Quest!=="undefined" && Quest.unit===UNIT8 && Quest.step) return false;   // la Unit 8 ha i suoi clienti (Ben, Holly)
+  try{ if(odOn()) return false; }catch(e){}
+  try{ if(!townOpen()) return false; }catch(e){}
+  return sqBossOk(shop); }
+function sqSay(shop,n,t){ try{ if(n && area===sqA(shop) && !_dlgOpen()) n.say(t); }catch(e){} }
+function sqMe(shop){ return SQ[shop].list.find(e=>e.me)||null; }
+function sqFace(n,f){ try{ n.carrier.rotation.y=f+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=true; }catch(e){} }
+/* pochi passi dritti (dalla porta, che sta nel muro), senza collisioni */
+function sqStep(shop,e,P,done){
+  const n=e.n; if(!n) return; const v=sqV(shop,P), p=n.carrier.position; let fin=false;
+  try{ n.__noPin=true; n.play("Walk"); n.carrier.rotation.y=Math.atan2(v.x-p.x,v.z-p.z)+NPC_FACE_OFFSET; }catch(er){}
+  const sp=(typeof NPC_WALK_SPEED!=="undefined"&&NPC_WALK_SPEED)||1.3;
+  const end=()=>{ if(fin) return; fin=true; scene.onBeforeRenderObservable.remove(obs); if(!e.n) return; try{ n.__noPin=false; n.play("Idle"); }catch(er){} done&&done(); };
+  const obs=scene.onBeforeRenderObservable.add(()=>{ if(!e.n || !n.carrier || n.carrier.isDisposed()){ fin=true; scene.onBeforeRenderObservable.remove(obs); return; }
+    const dt=Math.min((engine.getDeltaTime()||16)/1000,0.05), dx=v.x-p.x, dz=v.z-p.z, d=Math.hypot(dx,dz);
+    if(d<0.03){ end(); return; } const st=Math.min(sp*dt,d); p.x+=dx/d*st; p.z+=dz/d*st; });
+  setTimeout(end,6000); }
+function sqWalk(shop,e,P,done){
+  const n=e.n; if(!n) return; const my=e.wk=(e.wk||0)+1; e.moving=true; let fin=false;
+  const ok=()=>{ if(fin || e.wk!==my) return; fin=true; e.moving=false; clearTimeout(T); done&&done(); };
+  const T=setTimeout(()=>{ if(fin || e.wk!==my || !e.n) return; try{ const v=sqV(shop,P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(er){} ok(); },20000);
+  try{ npcWalkSeq(n,[()=>(e.wk===my ? sqV(shop,P) : n.carrier.position)],0.25,ok,sqA(shop),()=>{ clearTimeout(T); sqDrop(shop,e); },{ path:true, detour:true, speed:1.3 }); }
+  catch(er){ ok(); } }
+function sqDrop(shop,e){
+  const Q=SQ[shop]; let i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
+  e.wk=(e.wk||0)+1; clearTimeout(e.t1); clearTimeout(e.t2);
+  try{ if(e.bagObs) scene.onBeforeRenderObservable.remove(e.bagObs); }catch(er){}
+  try{ if(e.bag) e.bag.dispose(); }catch(er){} e.bag=null;
+  try{ e.n && e.n.dispose(); }catch(er){} e.n=null; }
+/* che cosa compra: un capo vero del negozio, col suo prezzo vero */
+function sqPick(shop){
+  let C=[]; try{ C=clothesCats(); }catch(er){}
+  if(shop==="clothes") C=C.filter(c=>!/^(bag|necklace)$/.test(c.id)); else C=C.filter(c=>c.size!=="clothes" || c.id==="jacket");
+  if(!C.length) return null;
+  const c=C[Math.floor(Math.random()*C.length)], it=c.items[Math.floor(Math.random()*c.items.length)];
+  let P=0; try{ P=clothesPrice(c,it); }catch(er){ P=c.base||2000; }
+  return { c, it, price:P, name:String(it.en).toLowerCase() }; }
+/* il sacchetto del negozio, in mano (come quello da asporto del caffe') */
+function sqBag(shop,e){
+  const n=e.n; if(!n || !n.holder) return;
+  const M=(k,h)=>{ const m=new BABYLON.StandardMaterial("sqm_"+k,scene); m.diffuseColor=BABYLON.Color3.FromHexString(h); m.specularColor=new BABYLON.Color3(0.06,0.06,0.06); return m; };
+  const g=new BABYLON.TransformNode("sqBag",scene), H=_eatHandOf(n.holder);
+  const body=BABYLON.MeshBuilder.CreateBox("sqBagB",{ width:0.3, height:0.32, depth:0.1 },scene); body.material=M(shop,SQ_SHOPS[shop].bag); body.parent=g; body.position.y=-0.2; body.isPickable=false;
+  const h=BABYLON.MeshBuilder.CreateTorus("sqBagH",{ diameter:0.12, thickness:0.012, tessellation:16 },scene); h.material=M(shop+"h","#f2efe8"); h.parent=g; h.rotation.x=Math.PI/2; h.position.y=-0.02; h.isPickable=false;
+  e.bag=g;
+  const side=()=>{ const P=n.carrier.position, ry=n.carrier.rotation.y-NPC_FACE_OFFSET; g.position.set(P.x+Math.cos(ry)*0.3,P.y+0.8,P.z-Math.sin(ry)*0.3); };
+  e.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
+    try{ if(H){ _eatChain(H); const w=H.getAbsolutePosition(); g.position.set(w.x,w.y,w.z); } else side(); g.rotation.set(0,n.carrier.rotation.y,0); }catch(er){ try{ side(); }catch(e2){} } }); }
+/* un cliente nuovo: entra dalla porta, guarda la merce, si mette in fila */
+function sqSpawn(shop){
+  const Q=SQ[shop], S=SQ_SHOPS[shop], C=sqC(shop), D=sqDoor(shop), buy=sqPick(shop); if(!buy) return;
+  const used=Q.list.concat(Q.walk).map(e=>e.def&&e.def.name), free=JOB_CUSTOMERS.filter(d=>used.indexOf(d.name)<0);
+  const L=free.length?free:JOB_CUSTOMERS, def=L[Math.floor(Math.random()*L.length)];
+  const e={ def, buy, st:"walk", spot:-1 };
+  const n=spawnNPC({ id:"sq_"+shop+"_"+Date.now()+"_"+Math.floor(Math.random()*999), name:def.name, sub:"Customer", area:sqA(shop),
+    x:C.x+D.x, z:C.z+S.doorIn, face:Math.PI, model:def.model, height:1.70, snap:false, radius:1.5,
+    interact:()=>sqTalk(shop,e) });
+  if(!n) return;
+  try{ if(n.inter){ n.inter.radius=1.2; n.inter.prio=5; } }catch(er){}   // vicino alla cassa la P e' della commessa, non loro
+  e.n=n; Q.walk.push(e);
+  const B=S.browse[Math.floor(Math.random()*S.browse.length)];
+  sqStep(shop,e,D,()=>sqWalk(shop,e,B,()=>{ if(!e.n) return; e.st="browse";
+    e.t1=setTimeout(()=>{ if(!e.n) return;
+      /* l'ordine della fila e' l'ordine d'ARRIVO alla cassa */
+      const end=S.spots[Math.min(Q.list.length,S.spots.length-1)];
+      e.st="walk"; sqWalk(shop,e,end,()=>{ if(!e.n) return; const i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
+        e.st="line"; Q.list.push(e); sqLayout(shop); }); },3000+Math.random()*4000); })); }
+/* ognuno al suo posto (chi e' davanti esce, gli altri avanzano) */
+function sqLayout(shop){
+  const Q=SQ[shop], S=SQ_SHOPS[shop];
+  Q.list.forEach((e,i)=>{ if(e.me || e.st==="leave") return; const k=Math.min(i,S.spots.length-1);
+    if(e.spot===k && !e.moving) return; e.spot=k; e.at=false;
+    sqWalk(shop,e,S.spots[k],()=>{ if(!e.n) return; e.at=true; sqFace(e.n,k===0?S.headFace:S.lineFace); }); }); }
+/* gli parli mentre aspetta (o mentre guarda la merce) */
+function sqTalk(shop,e){
+  const B=SQ_SHOPS[shop].boss(), bn=B&&B.name||"the shop assistant", it=e.buy.name;
+  const txt=e.st==="leave" ? "Bye! I love my new "+e.buy.c.noun+"!" : e.st==="order" ? "I'm paying now. Just a moment!"
+    : e.st==="line" ? "Hi! I'm in the queue. I'm buying "+(e.buy.c.pl?"these ":"this ")+it+"." : "Hi! I'm just looking. There are some nice things here!";
+  DialogueBox.open({ npc:e.n, icon:"\u{1F9CD}", sub:"A customer", text:txt,
+    italian:e.st==="line" ? "È in fila per pagare. Se vuoi comprare anche tu, mettiti in fila dietro l'ultimo e aspetta che "+bn+" ti chiami." : "",
+    buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
+/* il servizio del primo della fila (cliente NPC) */
+function sqServe(shop,e){
+  const B=SQ_SHOPS[shop].boss(); e.st="order";
+  const ms=window.__sqServeMs!=null ? window.__sqServeMs : 10000, b=e.buy;
+  sqSay(shop,B,"Next, please!");
+  e.t1=setTimeout(()=>{ if(!e.n) return; sqSay(shop,e.n,"Hi! I'd like "+(b.c.pl?"these ":"this ")+b.name+", please. How much "+(b.c.pl?"are they":"is it")+"?");
+    e.t2=setTimeout(()=>{ if(!e.n) return;
+      sqSay(shop,B,"That's "+priceWords(b.price)+", please. Would you like a bag?");
+      e.t1=setTimeout(()=>{ if(!e.n) return; sqSay(shop,e.n,"Yes, please. Here you are.");
+        try{ sqBag(shop,e); }catch(er){}
+        e.t2=setTimeout(()=>{ if(!e.n) return; sqSay(shop,B,"Thank you! Have a nice day!"); sqLeave(shop,e); },2000); },ms*0.3); },ms*0.3); },ms*0.2); }
+function sqLeave(shop,e){
+  const Q=SQ[shop], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  e.st="leave"; if(Q.walk.indexOf(e)<0) Q.walk.push(e); sqLayout(shop);
+  const D=sqDoor(shop);
+  sqWalk(shop,e,D,()=>sqStep(shop,e,{ x:D.x, z:SQ_SHOPS[shop].doorIn },()=>sqDrop(shop,e))); }
+/* via tutti (esci dal negozio, comincia il turno, chiude) */
+function sqClear(shop,soft){
+  const Q=SQ[shop], me=sqMe(shop);
+  if(me){ Q.list.splice(Q.list.indexOf(me),1); try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
+  Q.list.concat(Q.walk).slice().forEach(e=>{ if(soft && e.n){ if(e.st!=="leave") sqLeave(shop,e); } else sqDrop(shop,e); }); }
+/* TU in fila: vuoi comprare o pagare. true = tocca a te */
+function sqMayBuy(npc){
+  const shop=sqShopOf(npc); if(!shop || !SQ[shop].on || !sqActive(shop)) return true;
+  const Q=SQ[shop], S=SQ_SHOPS[shop]; let me=sqMe(shop);
+  const ahead=()=>Q.list.slice(0,Q.list.indexOf(me)).filter(e=>!e.me);
+  if(!me){
+    const inLine=Q.list.filter(e=>e.st==="line"||e.st==="order").length;
+    me={ me:true, st:"wait", t:Date.now() };
+    if(!inLine){ me.st="order"; Q.list.unshift(me); sqLayout(shop); return true; }
+    Q.list.push(me); sqLayout(shop); }
+  if(Q.list.indexOf(me)===0){ me.st="order"; me.idle=0; return true; }
+  const k=ahead().length, bn=npc.name||"the shop assistant", spot=S.spots[Math.min(Q.list.indexOf(me),S.spots.length-1)];
+  try{ NAV.target=sqV(shop,spot); NAV.label="Your place in the queue"; }catch(er){}
+  DialogueBox.open({ npc, icon:"\u{1F9CD}", sub:"The queue",
+    text:"Sorry, there's a queue! Please wait your turn: "+(k===1?"there's one person":"there are "+_numW(k)+" people")+" before you.",
+    italian:"Rispetta la fila: prima di te "+(k===1?"c'è una persona":"ci sono "+k+" persone")+". Mettiti in fila dietro l'ultimo (la freccia ti porta al tuo posto): quando tocca a te, "+bn+" ti chiama.",
+    buttons:[{ label:"OK, sorry! I'll wait.", cls:"primary", act:()=>{} }] });
+  return false; }
+/* il giro: ogni 0,9 s, per i due negozi */
+setInterval(()=>{ try{
+  ["clothes","shoes"].forEach(shop=>{
+    const Q=SQ[shop], act=sqActive(shop);
+    if(!act){ if(Q.on){ Q.on=false; sqClear(shop,typeof area!=="undefined" && area===sqA(shop) && sqBossOk(shop)); } return; }
+    if(!Q.on){ Q.on=true; Q.nextT=Date.now()+2500; }
+    const now=Date.now(), nNpc=Q.list.filter(e=>!e.me).length+Q.walk.filter(e=>e.st!=="leave").length;
+    if(now>=Q.nextT && nNpc<SQ_MAX){ sqSpawn(shop); const g=window.__sqGap; Q.nextT=now+(g!=null?g:18000+Math.random()*22000); }
+    const me=sqMe(shop);
+    if(me){
+      const i=Q.list.indexOf(me), B=SQ_SHOPS[shop].boss();
+      if(i===0 && me.st==="wait"){ me.st="turn"; me.t=now;
+        sqSay(shop,B,"Next, please!");
+        toast("\u{1F64B} It's your turn! Talk to "+(B&&B.name||"the shop assistant")+". · Tocca a te: parla con "+(B&&B.name||"la commessa")+" (P).",6000);
+        try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
+      if(me.st==="turn" && now-me.t>SQ_TURN_MS){ Q.list.splice(i,1); sqLayout(shop);
+        toast("⌛ You didn't come to the till: the next customer goes first. · Non sei andato alla cassa: passa il prossimo.",5000); }
+      /* hai finito (o vai al camerino): il posto alla cassa si libera dopo 3 s senza dialoghi */
+      if(me.st==="order"){ if(_dlgOpen()) me.idle=0; else me.idle=(me.idle||0)+1;
+        if(me.idle>=3 || CSHOP.stage==="fitting"){ const j=Q.list.indexOf(me); if(j>=0) Q.list.splice(j,1); sqLayout(shop); } }
+    }
+    const h=Q.list[0];
+    if(h && !h.me && h.st==="line" && h.at) sqServe(shop,h);
+  });
+}catch(e){ console.warn("[fila negozi]",e); } },900);
 
 /* ---------- la riga in alto ---------- */
 function cjHudLine(){
