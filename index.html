@@ -12176,6 +12176,9 @@ function rangerExempt(){
      certo punto è arrivato il Town Ranger. Non c'entrava niente»). Chi ha il
      cartellino o e' in turno sta lavorando, anche se resta fermo alla cassa. */
   try{ if(SHIFT.on || SHIFT.card) return true; }catch(e){}
+  /* 🧍 7 dic (Giacomo: «se sono in fila per ordinare, ranger non arriva»):
+     chi aspetta il suo turno in fila (caffe', negozi) non sta bighellonando */
+  try{ if(cqMe("town") || cqMe("airport") || sqMe("clothes") || sqMe("shoes")) return true; }catch(e){}
   return false;
 }
 function rangerShowWay(npc,goal){
@@ -27137,6 +27140,9 @@ const TTS={
       return b; };
     this.voiceF=pickGendered("f");
     this.voiceM=pickGendered("m");
+    /* 7 dic: TUTTE le voci inglesi per genere (le varianti dei clienti, opts.vary) */
+    const allG=want=>vs.filter(v=>score(v)>0 && (want==="f"?this._isFemale(v):this._isMale(v))).sort((a,b)=>score(b)-score(a));
+    this.voicesF=allG("f"); this.voicesM=allG("m");
     /* v309h: le voci AMERICANE, per chi le chiede (opts.accent="us": la
        crew dello skatepark nel cypher). Stessa logica, punteggio rovesciato:
        en-US prima, poi qualunque inglese. */
@@ -27233,6 +27239,17 @@ const TTS={
            quello, non il gusto, e' il pavimento vero. */
         if(opts.gender==="f"){ if(this.voiceF) v=this.voiceF; else if(opts.pitch==null) pit=1.18; }
         else if(opts.gender==="m"){ if(this.voiceM) v=this.voiceM; else if(opts.pitch==null) pit=0.72; }
+        /* 7 dic 2026 (Giacomo: «usa voci diverse quando sono femminili per il
+           customer, se no sembra sempre sta voce che parla»). opts.vary (un
+           numero fisso per cliente): un'ALTRA voce inglese dello stesso genere
+           se il dispositivo ce l'ha (mai quella della barista), e comunque un
+           tono suo, cosi' due clienti e la barista non suonano uguali */
+        if(opts.vary!=null && (opts.gender==="f"||opts.gender==="m")){
+          const F=opts.gender==="f", base=F?this.voiceF:this.voiceM, L=(F?this.voicesF:this.voicesM)||[], alt=L.filter(x=>x!==base), k=Math.abs(opts.vary|0);
+          if(alt.length) v=alt[k%alt.length];
+          if(opts.pitch==null){ const P=F ? (base||alt.length ? [1.1,0.92,1.18,0.86,1.04] : [1.3,1.08,1.38,1.22])
+                                            : (base||alt.length ? [0.9,1.06,0.82,1.12,0.96] : [0.82,0.64,0.9,0.76]);
+            pit=P[Math.floor(k/Math.max(1,alt.length))%P.length]; } }
         /* v309h: accento americano richiesto, o del personaggio con cui si
            parla (npc.__accent: la crew dello skatepark), se chi chiama non
            l'ha detto. Se il dispositivo non ha una voce en-US si lascia
@@ -27663,13 +27680,14 @@ function spawnNPC(cfg){
         if(m.skeleton.returnToRest) m.skeleton.returnToRest(); } });
       g.start(true); this.cur=g; },
     say(text,opts){ if(!this.__noPin) this.play("Interact");
-      const p=TTS.say(text, Object.assign({gender:this.gender}, opts));
+      TTS._spk=this;                                   // 7 dic: chi sta parlando (vedi dispose)
+      const p=TTS.say(text, Object.assign({gender:this.gender, vary:this.__vary}, opts));
       /* 6 dic 2026: chi parla CAMMINANDO (npcWalkSeq accende __noPin) non si
          ferma: prima a fine frase tornava «Idle» e scivolava fino alla meta */
       p.then(()=>{ if(!this.__noPin) this.play("Idle"); }); return p; },
     pos(){ return this.carrier.getAbsolutePosition(); },
     label:null, inter:null, _obs:null,
-    dispose(){ try{ TTS.stop(); }catch(e){}
+    dispose(){ try{ if(!this.__keepTTS || TTS._spk===this) TTS.stop(); }catch(e){}   // 7 dic: il cliente che esce non zittisce chi parla
       if(this._obs) scene.onBeforeRenderObservable.remove(this._obs);
       if(this.inter) removeInteract(this.inter);
       if(this.label){ const k=labels.indexOf(this.label); if(k>=0) labels.splice(k,1);
@@ -28197,7 +28215,7 @@ const DialogueBox=(function(){
        sempre); cfg.ttsOpts, se il chiamante lo passa, vince comunque —
        nessuna sorpresa per chi gia' specifica una voce a mano. */
     const ttsOpts=(cfg.npc&&cfg.npc.gender)
-      ? Object.assign({gender:cfg.npc.gender}, cfg.ttsOpts) : cfg.ttsOpts;
+      ? Object.assign({gender:cfg.npc.gender, vary:cfg.npc.__vary}, cfg.ttsOpts) : cfg.ttsOpts;   // 7 dic: vary = la voce sua (clienti)
     if(npcName||cfg.sub){
       const head=document.createElement("div"); head.className="dlg-head";
       if(npcName){ const nm=document.createElement("div"); nm.className="dlg-name";
@@ -32450,7 +32468,7 @@ function priceOptions(c){
 function pricePick(o){
   let tries=0; const opts=priceOptions(o.price);
   const noVoice=(function(){ try{ return !TTS.available()||((speechSynthesis.getVoices()||[]).length===0); }catch(e){ return true; } })();
-  const play=()=>{ try{ TTS.say(o.said,o.voice||((o.npc&&o.npc.gender)?{gender:o.npc.gender}:{})); }catch(e){} };
+  const play=()=>{ try{ TTS.say(o.said,o.voice||((o.npc&&o.npc.gender)?{gender:o.npc.gender, vary:o.npc.__vary}:{})); }catch(e){} };
   const ask=()=>{
     DialogueBox.open({ npc:o.npc, icon:"\u{1F50A}", sub:(o.sub||"")+" \u2014 listening", autoSpeak:false,
       text: noVoice ? o.said : "\u{1F50A} Listen: how much is it?",
@@ -35861,7 +35879,7 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
      corsa, non a passeggio. Ripiega su Walk se la clip non c'e'. */
   const wn=(opts.anim&&npc.anims[opts.anim])?opts.anim
           :(npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":null));
-  npc.watch=false;
+  npc.watch=false; npc.__pwIdle=false; npc.__pwT=0;
   if(wn){ npc.__noPin=true; npc.play(wn); }
   let i=0, stuckFrames=0, bestD=Infinity, gf=0, gy=npc.carrier.position.y, plan=null, planT=0, planGoal=null, planK=-1;
   const outdoor=((areaName||"shop")==="town");
@@ -35906,7 +35924,51 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
           const r=free(g*deg*Math.PI/180); if(r){ v=r; npc.__stSide=g; npc.__stSideT=performance.now(); break outer; } } }
       if(v){ ddx=v[0]*d; ddz=v[1]*d; }
     }
-    const nx=p.x+ddx/d*st, nz=p.z+ddz/d*st;
+    /* 7 dic 2026 (Giacomo: «gli NPC customer non ti devono attraversare e non
+       si devono attraversare»). opts.people: TU e gli altri NPC dell'area
+       sono ostacoli che si muovono. Si guarda 0,5 m avanti: se c'e' qualcuno
+       ci si scansa (35-100 gradi, prima dal lato di prima); se non c'e'
+       varco si ASPETTA fermi (e l'attesa non conta come incastro). A meno di
+       0,9 m dalla meta con TE sopra si e' arrivati. Dopo 5 s di attesa
+       dietro un altro NPC (due che si guardano in un corridoio) gli NPC non
+       contano piu': tu sei sempre un ostacolo. */
+    let pWait=false;
+    if(opts.people){
+      const R=0.48, me=npc, nowW=performance.now(), relax=npc.__pwT && nowW-npc.__pwT>5000;
+      const who=(x,z)=>{ const near=(qx,qz)=>{ const a=Math.hypot(x-qx,z-qz); return a<R && a<Math.hypot(p.x-qx,p.z-qz)-1e-4; };
+        if(near(player.position.x,player.position.z)) return 2;
+        if(!relax) for(let k=0;k<NPCS.length;k++){ const o=NPCS[k]; if(o===me || o.area!==area || !o.carrier || o.carrier.isDisposed()) continue;
+          try{ if(o.holder && !o.holder.isEnabled()) continue; }catch(e){}
+          const q=o.carrier.position; if(near(q.x,q.z)) return o.__noPin ? 1 : 4; }   // 1 cammina, 4 e' fermo
+        return 0; };
+      const dd=Math.hypot(ddx,ddz)||1, ux=ddx/dd, uz=ddz/dd, inS=blocked(p.x,p.z,0,true);
+      /* look(a, solid): c'e' qualcuno (o, per gli scarti, l'arredo) a 0,25-0,5 m in quella direzione? */
+      const look=(a,sol)=>{ const c=Math.cos(a), sn=Math.sin(a), vx=ux*c-uz*sn, vz=ux*sn+uz*c;
+        for(const k of [0.25,0.5]){ const x=p.x+vx*k, z=p.z+vz*k, w=who(x,z); if(w) return w; if(sol && (k>0.3 || !inS) && blocked(x,z,0,true)) return 3; } return 0; };
+      let w0=look(0);
+      /* lo scarto scelto si TIENE per 0,7 s (se resta libero): rivalutando a
+         ogni fotogramma si oscillava fra «dritto» e «di lato» senza avanzare */
+      if(w0 && npc.__pwDir && nowW<npc.__pwUntil){ const a=Math.atan2(npc.__pwDir[1],npc.__pwDir[0])-Math.atan2(uz,ux);
+        if(!look(a,true)){ ddx=npc.__pwDir[0]*d; ddz=npc.__pwDir[1]*d; w0=0; } }
+      if(w0){
+        if((w0===2 || w0===4) && d<(i===targets.length-1?0.9:0.5)){ i=targets.length-1; d=0; }   // ci sei TU (o uno fermo) sulla meta: si ferma li'
+        else { const sd=npc.__pwSide||1; let found=null;
+          outerP: for(const deg of [35,70,100,135]) for(const g of [sd,-sd]){ const a=g*deg*Math.PI/180;
+            if(!look(a,true)){ const c=Math.cos(a), sn=Math.sin(a); found=[ux*c-uz*sn, ux*sn+uz*c]; npc.__pwSide=g; break outerP; } }
+          if(!npc.__pwT) npc.__pwT=nowW;                               // l'attesa conta finche' la strada dritta non e' libera
+          if(found){ ddx=found[0]*d; ddz=found[1]*d; npc.__pwDir=found; npc.__pwUntil=nowW+700; }
+          else { pWait=true; if(!npc.__pwT) npc.__pwT=nowW; } } }
+      else if(npc.__pwT){ if(!npc.__pwClr) npc.__pwClr=nowW; else if(nowW-npc.__pwClr>1000){ npc.__pwT=0; npc.__pwClr=0; } }   // libero davvero (1 s), non per un fotogramma
+      if(w0) npc.__pwClr=0;
+      if(d===0){ scene.onBeforeRenderObservable.remove(obs); npc.__pwT=0; npc.__noPin=false; npc.play("Idle"); onDone(); return; }
+    }
+    if(pWait){ stuckFrames=0; try{ if(!npc.__pwIdle){ npc.__pwIdle=true; npc.__noPin=false; npc.play("Idle"); } }catch(e){} return; }
+    if(npc.__pwIdle){ npc.__pwIdle=false; try{ if(wn){ npc.__noPin=true; npc.play(wn); } }catch(e){} }
+    const nx=p.x+ddx/d*st, nz=p.z+ddz/d*st, ox=p.x, oz=p.z;
+    /* 7 dic: opts.unstick — chi parte DENTRO il margine di un arredo (il
+       cliente al bancone) esce libero, invece di camminare sul posto */
+    if(opts.unstick && blocked(p.x,p.z,0,true)){ p.x=nx; p.z=nz; }
+    else
     // COLLISIONE: l'NPC non deve attraversare l'arredo (stessi solids[] del
     // giocatore, via blocked()). Se il passo diretto e' bloccato, prova a
     // scivolare su un solo asse (indispensabile nei corridoi stretti tra i
@@ -35933,6 +35995,17 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
         }
         if(moved) break;
       }
+    }
+    /* 7 dic: lo scivolamento e lo scarto laterale non guardano le persone:
+       se il passo fatto finisce addosso a te (o a un altro), si annulla */
+    if(opts.people && (p.x!==ox || p.z!==oz)){
+      const into=(qx,qz,r)=>{ const a=Math.hypot(p.x-qx,p.z-qz); return a<r && a<Math.hypot(ox-qx,oz-qz); };
+      let back=into(player.position.x,player.position.z,0.45);
+      if(!back && !(npc.__pwT && performance.now()-npc.__pwT>5000)) for(let k=0;k<NPCS.length;k++){ const o=NPCS[k];
+        if(o===npc || o.area!==area || !o.carrier || o.carrier.isDisposed()) continue;
+        try{ if(o.holder && !o.holder.isEnabled()) continue; }catch(e){}
+        if(into(o.carrier.position.x,o.carrier.position.z,0.4)){ back=true; break; } }
+      if(back){ p.x=ox; p.z=oz; }
     }
     npc.carrier.rotation.y=Math.atan2(ddx,ddz)+NPC_FACE_OFFSET;   // v638: guarda dove va (anche aggirando)
     /* GROUND-FOLLOW (all'aperto). Le quote del suolo vanno da 0.030 (prato
@@ -74747,7 +74820,7 @@ function _jobCustMake(){
     x:C.x+cust.door.x, z:C.z+cust.door.z, face:Math.PI, model:def.model, height:1.70,
     interact:()=>{ if(SHIFT.cust===cust) jobCustTalk(true); else if(cust.st==="browse") jobCustLooking(cust); } });
   if(!n) return null;
-  cust.n=n;
+  cust.n=n; n.__vary=(Math.random()*1000)|0;   // 7 dic: ogni cliente la sua voce
   if(n.inter) n.inter.prompt=()=>(SHIFT.cust===cust ? (JOB_TALK.test(cust.st)?'Press <b>P</b> to <b>serve</b> '+def.name:"")
     : cust.st==="browse" ? 'Press <b>P</b> to talk to <b>'+def.name+'</b>' : "");
   return cust;
@@ -74794,7 +74867,7 @@ function jobCustWalk(P,done,cust){
     if(cust.wk!==my){ try{ n.__noPin=true; n.play("Walk"); }catch(e){} return; }   // l'ha sostituita un'altra: si continua a camminare
     done(); };
   const T=setTimeout(()=>{ if(fin || !_jobLive(cust) || cust.wk!==my) return; try{ const v=_jobV(P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(e){} ok(); },_jobCafe()?60000:20000);   // 7 dic: al caffe' si cammina 20-28 m
-  try{ npcWalkSeq(n,[()=>(cust.wk===my ? _jobV(P) : n.carrier.position)],0.3,()=>{ clearTimeout(T); ok(); },_jobArea(),()=>{ clearTimeout(T); if(_jobLive(cust)) _jobDrop(cust); },{ path:true, detour:true, speed:1.3 }); }
+  try{ npcWalkSeq(n,[()=>(cust.wk===my ? _jobV(P) : n.carrier.position)],0.3,()=>{ clearTimeout(T); ok(); },_jobArea(),()=>{ clearTimeout(T); if(_jobLive(cust)) _jobDrop(cust); },{ path:true, detour:true, speed:1.3, people:true, unstick:true }); }
   catch(e){ clearTimeout(T); ok(); }
 }
 function jobCustGone(){
@@ -75712,7 +75785,7 @@ function cjMakeCust(){
     interact:()=>{ if(SHIFT.cust===cust) jobCustTalk(true); else if(cust.st==="browse") jobCustLooking(cust); } });
   if(!n) return null;
   try{ n.carrier.position.y=_pedGroundY(x,z); }catch(e){}
-  cust.n=n;
+  cust.n=n; n.__vary=(Math.random()*1000)|0;   // 7 dic: ogni cliente la sua voce
   if(n.inter) n.inter.gruppo="cj_serve";                               // 7 dic: con "serve" del bancone
   if(n.inter) n.inter.prompt=()=>(SHIFT.cust===cust ? (JOB_TALK.test(cust.st)?'Press <b>P</b> to <b>serve</b> '+def.name:"")
     : cust.st==="browse" ? 'Press <b>P</b> to talk to <b>'+def.name+'</b>' : "");
@@ -76409,19 +76482,47 @@ function cqActive(site){
   const C=cqC(site); if(Math.hypot(player.position.x-C.x,player.position.z-C.z)>CQ_NEAR) return false;
   return cqBossOk(site); }
 function cqNear(site,r){ const C=cqC(site); return Math.hypot(player.position.x-C.x,player.position.z-C.z)<(r||12); }
-function cqSay(site,n,t){ try{ if(n && cqNear(site,12) && !_dlgOpen()) n.say(t); }catch(e){} }
+/* 🔊 7 dic 2026 (Giacomo: «il volume del barista e dei clienti diminuisce con
+   la lontananza, a 12 metri è bassissimo, dopo scompare»; «l'audio del
+   prezzo e gli altri dei customer in fila vengono interrotti»). qVol: pieno
+   fino a 3 m, poi cala (al quadrato) fino a un filo a 12 m; oltre, niente.
+   qSpeak: una battuta alla volta — aspetta che finisca chi sta parlando e
+   si risolve quando la frase e' FINITA (o, se non si sente, dopo il tempo
+   che ci vorrebbe a dirla): le battute della fila non si tagliano piu'. */
+function qVol(n){ try{ if(!n || !n.carrier || n.carrier.isDisposed() || (n.area && n.area!==area)) return 0;
+    const P=n.carrier.getAbsolutePosition(), d=Math.hypot(P.x-player.position.x,P.z-player.position.z);
+    if(d>12) return 0; if(d<=3) return 1; const u=(12-d)/9; return 0.04+0.96*u*u; }catch(e){ return 0; } }
+function qSpeak(n,t){ return new Promise(res=>{
+  const est=900+String(t||"").length*70; let fin=false; const done=()=>{ if(!fin){ fin=true; res(); } };
+  let k=0; const go=()=>{ if(!n || !n.carrier || n.carrier.isDisposed()) return done();
+    if((TTS._busy || _dlgOpen()) && k++<12) return setTimeout(go,350);      // prima finisce chi sta parlando
+    const vol=qVol(n); if(vol<=0 || _dlgOpen()) return setTimeout(done,est);
+    let p=null; try{ p=n.say(t,{ volume:vol }); }catch(e){ p=null; }
+    if(!p || !p.then) return setTimeout(done,est);
+    p.then(ok=>setTimeout(done,ok?300:est)); setTimeout(done,est+6000); };
+  go(); }); }
+function qWait(ms){ return new Promise(r=>setTimeout(r,ms)); }
+function cqSay(site,n,t){ return qSpeak(n,t); }
 function cqMe(site){ return CQ[site].list.find(e=>e.me)||null; }
-function cqFace(n){ try{ n.carrier.rotation.y=Math.PI/2+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=true; }catch(e){} }
+/* 7 dic (Giacomo: «i customer in fila che ordinano, se ci sono io, non devono
+   girarsi verso di me ma verso Rosa»): niente watch, guardano la cassa (il
+   primo guarda il barista) */
+function cqFace(n,site,head){ try{ let f=Math.PI/2; const B=head && site && cjSiteBoss(site);
+    if(B && B.carrier){ const a=n.carrier.position, b=B.carrier.getAbsolutePosition(); f=Math.atan2(b.x-a.x,b.z-a.z); }
+    n.carrier.rotation.y=f+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=false; }catch(e){} }
 /* il punto da cui arriva (o verso cui va): lontano da te */
-function cqFar(site){ const F=cqC(site).far||cqC(site).doors, C=cqC(site);
+function cqFar(site){ const C=cqC(site), F0=C.far||C.doors;
   const d=P=>Math.hypot(C.x+P.x-player.position.x,C.z+P.z-player.position.z);
+  /* 7 dic: mai su un punto dove c'e' gia' qualcuno (chi arriva e chi se ne va non si sovrappongono) */
+  const busy=P=>NPCS.some(n=>n.area==="town" && n.carrier && !n.carrier.isDisposed() && Math.hypot(n.carrier.position.x-C.x-P.x,n.carrier.position.z-C.z-P.z)<1.5);
+  const F=F0.filter(P=>!busy(P)).length ? F0.filter(P=>!busy(P)) : F0;
   const L=F.slice().sort((a,b)=>d(b)-d(a)).slice(0,Math.max(1,Math.ceil(F.length/2)));
   return L[Math.floor(Math.random()*L.length)]; }
 function cqWalk(site,e,P,done,path){
   const n=e.n; if(!n) return; const my=e.wk=(e.wk||0)+1; e.moving=true; let fin=false;
   const ok=()=>{ if(fin || e.wk!==my) return; fin=true; e.moving=false; clearTimeout(T); done&&done(); };
   const T=setTimeout(()=>{ if(fin || e.wk!==my || !e.n) return; try{ const v=cqV(site,P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(er){} ok(); },60000);
-  try{ npcWalkSeq(n,[()=>(e.wk===my ? cqV(site,P) : n.carrier.position)],0.25,ok,"town",()=>{ clearTimeout(T); cqDrop(site,e); },{ path:!!path, detour:true, speed:1.3 }); }
+  try{ npcWalkSeq(n,[()=>(e.wk===my ? cqV(site,P) : n.carrier.position)],0.25,ok,"town",()=>{ clearTimeout(T); cqDrop(site,e); },{ path:!!path, detour:true, speed:1.3, people:true, unstick:true }); }
   catch(er){ ok(); } }
 function cqDrop(site,e){
   const Q=CQ[site]; let i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
@@ -76443,6 +76544,7 @@ function cqSpawn(site){
   if(!n) return;
   try{ n.carrier.position.y=_pedGroundY(x,z); }catch(er){}
   try{ if(n.inter){ n.inter.radius=1.2; n.inter.prio=5; } }catch(er){}   // vicino alla cassa la P e' del barista, non loro
+  n.__vary=(Math.random()*1000)|0; n.__keepTTS=true;                  // 7 dic: la sua voce; uscendo non zittisce nessuno
   e.n=n; Q.walk.push(e);
   /* verso la fine della fila; li' si mette in coda (l'ordine della fila e'
      l'ordine d'ARRIVO, non quello di partenza: chi arriva dopo di te e' dietro) */
@@ -76451,11 +76553,15 @@ function cqSpawn(site){
   cqWalk(site,e,ap,()=>{ if(!e.n) return; const i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
     e.st="line"; Q.list.push(e); cqLayout(site); },true); }
 /* ognuno al suo posto (chi e' davanti esce, gli altri avanzano) */
+/* 7 dic: si avanza al posto davanti solo quando chi c'era l'ha LIBERATO (chi
+   esce dalla cassa e chi arriva non si vengono incontro). Il giro la richiama
+   ogni 0,9 s, quindi chi aspetta parte appena si libera. */
+function qSpotFree(Q,P,me){ return !Q.walk.some(o=>o!==me && o.n && o.st==="leave" && Math.hypot(o.n.carrier.position.x-P.x,o.n.carrier.position.z-P.z)<1.1); }
 function cqLayout(site){
   const Q=CQ[site];
   Q.list.forEach((e,i)=>{ if(e.me || e.st==="leave") return; const k=Math.min(i,CQ_SPOTS.length-1);
-    if(e.spot===k && !e.moving) return; e.spot=k; e.at=false;
-    cqWalk(site,e,CQ_SPOTS[k],()=>{ if(!e.n) return; e.at=true; cqFace(e.n); }); }); }
+    if(e.spot===k) return; if(!qSpotFree(Q,cqV(site,CQ_SPOTS[k]),e)) return; e.spot=k; e.at=false;
+    cqWalk(site,e,CQ_SPOTS[k],()=>{ if(!e.n) return; e.at=true; cqFace(e.n,site,k===0); }); }); }
 /* gli parli mentre aspetta */
 function cqTalk(site,e){
   const B=cjSiteBoss(site), bn=B&&B.name||"the barista";
@@ -76463,21 +76569,32 @@ function cqTalk(site,e){
   DialogueBox.open({ npc:e.n, icon:"\u{1F9CD}", sub:"A customer", text:txt,
     italian:e.st==="line" ? "È in fila per ordinare. Se vuoi ordinare anche tu, mettiti in fila dietro l'ultimo e aspetta che "+bn+" ti chiami." : "",
     buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
-/* il servizio del primo della fila (cliente NPC) */
-function cqServe(site,e){
-  const Q=CQ[site], B=cjSiteBoss(site); e.st="order";
+/* il servizio del primo della fila (cliente NPC): una battuta dopo l'altra */
+async function cqServe(site,e){
+  const B=cjSiteBoss(site); e.st="order"; const ok=()=>!!e.n && e.st==="order";
   const ms=window.__cqServeMs!=null ? window.__cqServeMs : 9000;
-  cqSay(site,B,"Next, please!");
-  e.t1=setTimeout(()=>{ if(!e.n) return; cqSay(site,e.n,"Hi! Can I have "+cjSay(e.items)+", please?");
-    e.t2=setTimeout(()=>{ if(!e.n) return;
-      const P=Math.round(e.items.reduce((t,k)=>t+cjP(k),0));
-      cqSay(site,B,"Here you are! That's "+priceWords(P)+".");
-      try{ const fake={ n:e.n, items:e.items.slice(), food:[] }; cjTakeAway(fake); e.bag=fake; }catch(er){}
-      e.t1=setTimeout(()=>{ if(!e.n) return; cqSay(site,e.n,"Thank you! Bye!"); cqLeave(site,e); },1800); },ms*0.6); },ms*0.25); }
+  await cqSay(site,B,"Next, please!"); if(!ok()) return; await qWait(400); if(!ok()) return;
+  await cqSay(site,e.n,"Hi! Can I have "+cjSay(e.items)+", please?"); if(!ok()) return;
+  await qWait(ms*0.45); if(!ok()) return;                              // il barista prepara
+  const P=Math.round(e.items.reduce((t,k)=>t+cjP(k),0));
+  try{ const fake={ n:e.n, items:e.items.slice(), food:[] }; cjTakeAway(fake); e.bag=fake; }catch(er){}
+  await cqSay(site,B,"Here you are! That's "+priceWords(P)+"."); if(!ok()) return; await qWait(300); if(!ok()) return;
+  await cqSay(site,e.n,"Thank you! Bye!"); if(!ok()) return;
+  cqLeave(site,e); }
 function cqLeave(site,e){
   const Q=CQ[site], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  const head=e.spot===0;
   e.st="leave"; Q.walk.push(e); cqLayout(site);
-  const F=cqFar(site); cqWalk(site,e,F,()=>cqDrop(site,e),true); }
+  const F=cqFar(site), go=()=>{ if(e.n) cqWalk(site,e,F,()=>cqDrop(site,e),true); };
+  /* 7 dic (Giacomo: «dopo che prendono il sacchetto, i primi secondi
+     camminano a vuoto»): dalla cassa prima un passo DI LATO, fuori dalla fila
+     (che sta alle sue spalle), poi via. Il lato libero e lontano da te. */
+  if(!head || !e.n) return go();
+  const S=CQ_SPOTS[0], C=cqC(site), cand=[{ x:S.x-0.4, z:S.z+1.2 },{ x:S.x-0.4, z:S.z-1.2 }]
+    .filter(P=>!blocked(C.x+P.x,C.z+P.z,0,true))
+    .sort((a,b)=>Math.hypot(C.x+b.x-player.position.x,C.z+b.z-player.position.z)-Math.hypot(C.x+a.x-player.position.x,C.z+a.z-player.position.z));
+  if(!cand.length) return go();
+  cqWalk(site,e,cand[0],go); }
 /* via tutti (comincia il turno, te ne vai, si fa sera) */
 function cqClear(site,soft){
   const Q=CQ[site], me=cqMe(site);
@@ -76524,8 +76641,9 @@ setInterval(()=>{ try{
         toast("⌛ You didn't order: the next customer goes first. · Non hai ordinato: passa il prossimo.",5000); }
       if(me.st==="order" && (typeof _CAFE==="undefined" || !_CAFE) && !_dlgOpen()){ const j=Q.list.indexOf(me); if(j>=0) Q.list.splice(j,1); cqLayout(site); }
     }
+    cqLayout(site);                                                    // 7 dic: chi aspettava che il posto si liberasse
     const h=Q.list[0];
-    if(h && !h.me && h.st==="line" && h.at) cqServe(site,h);
+    if(h && !h.me && h.st==="line" && h.at && h.spot===0) cqServe(site,h);
   });
 }catch(e){ console.warn("[fila caffe']",e); } },900);
 
@@ -76549,10 +76667,10 @@ setInterval(()=>{ try{
    ===================================================================== */
 const SQ_SHOPS={
   clothes:{ def:()=>UNIT8, boss:()=>NINA, bag:"#d9a7b8", door:{ x:-0.5, z:4.4 }, doorIn:5.25,
-    spots:[{ x:-1.3, z:0.1 },{ x:-1.3, z:-0.65 },{ x:-1.3, z:-1.4 },{ x:-1.3, z:-2.15 }], headFace:-Math.PI/2, lineFace:0,
+    spots:[{ x:-1.3, z:0.1 },{ x:-1.3, z:-0.65 },{ x:-1.3, z:-1.4 },{ x:-1.3, z:-2.15 }], headFace:-Math.PI/2, lineFace:0, out:{ x:-0.3, z:0.7 },
     browse:[{ x:0.2, z:-2.0 },{ x:1.6, z:2.4 },{ x:-0.6, z:-4.0 },{ x:2.0, z:-1.2 }] },
   shoes:{ def:()=>SHOES_DEF, boss:()=>SHOES_NPC, bag:"#2f5d50", door:{ x:0, z:5.0 }, doorIn:5.8,
-    spots:[{ x:3.85, z:1.8 },{ x:3.1, z:1.8 },{ x:2.35, z:1.8 },{ x:1.6, z:1.8 }], headFace:Math.PI/2, lineFace:Math.PI/2,
+    spots:[{ x:3.85, z:1.8 },{ x:3.1, z:1.8 },{ x:2.35, z:1.8 },{ x:1.6, z:1.8 }], headFace:Math.PI/2, lineFace:Math.PI/2, out:{ x:3.4, z:2.95 },
     browse:[{ x:1.4, z:0.4 },{ x:-0.9, z:0.6 },{ x:1.8, z:-1.0 },{ x:-3.0, z:-4.2 }] } };
 const SQ_MAX=3, SQ_TURN_MS=45000;
 const SQ={ clothes:{ list:[], walk:[], nextT:0, on:false }, shoes:{ list:[], walk:[], nextT:0, on:false } };
@@ -76569,9 +76687,10 @@ function sqActive(shop){
   try{ if(odOn()) return false; }catch(e){}
   try{ if(!townOpen()) return false; }catch(e){}
   return sqBossOk(shop); }
-function sqSay(shop,n,t){ try{ if(n && area===sqA(shop) && !_dlgOpen()) n.say(t); }catch(e){} }
+function sqSay(shop,n,t){ return qSpeak(n,t); }   // 7 dic: volume con la distanza, una battuta alla volta
 function sqMe(shop){ return SQ[shop].list.find(e=>e.me)||null; }
-function sqFace(n,f){ try{ n.carrier.rotation.y=f+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=true; }catch(e){} }
+function sqFace(n,f,B){ try{ if(B && B.carrier){ const a=n.carrier.position, b=B.carrier.getAbsolutePosition(); f=Math.atan2(b.x-a.x,b.z-a.z); }
+    n.carrier.rotation.y=f+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=false; }catch(e){} }   // 7 dic: mai verso di te, verso la cassa
 /* pochi passi dritti (dalla porta, che sta nel muro), senza collisioni */
 function sqStep(shop,e,P,done){
   const n=e.n; if(!n) return; const v=sqV(shop,P), p=n.carrier.position; let fin=false;
@@ -76586,7 +76705,7 @@ function sqWalk(shop,e,P,done){
   const n=e.n; if(!n) return; const my=e.wk=(e.wk||0)+1; e.moving=true; let fin=false;
   const ok=()=>{ if(fin || e.wk!==my) return; fin=true; e.moving=false; clearTimeout(T); done&&done(); };
   const T=setTimeout(()=>{ if(fin || e.wk!==my || !e.n) return; try{ const v=sqV(shop,P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(er){} ok(); },20000);
-  try{ npcWalkSeq(n,[()=>(e.wk===my ? sqV(shop,P) : n.carrier.position)],0.25,ok,sqA(shop),()=>{ clearTimeout(T); sqDrop(shop,e); },{ path:true, detour:true, speed:1.3 }); }
+  try{ npcWalkSeq(n,[()=>(e.wk===my ? sqV(shop,P) : n.carrier.position)],0.25,ok,sqA(shop),()=>{ clearTimeout(T); sqDrop(shop,e); },{ path:true, detour:true, speed:1.3, people:true, unstick:true }); }
   catch(er){ ok(); } }
 function sqDrop(shop,e){
   const Q=SQ[shop]; let i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
@@ -76624,6 +76743,7 @@ function sqSpawn(shop){
     interact:()=>sqTalk(shop,e) });
   if(!n) return;
   try{ if(n.inter){ n.inter.radius=1.2; n.inter.prio=5; } }catch(er){}   // vicino alla cassa la P e' della commessa, non loro
+  n.__vary=(Math.random()*1000)|0; n.__keepTTS=true;                  // 7 dic: la sua voce; uscendo non zittisce nessuno
   e.n=n; Q.walk.push(e);
   const B=S.browse[Math.floor(Math.random()*S.browse.length)];
   sqStep(shop,e,D,()=>sqWalk(shop,e,B,()=>{ if(!e.n) return; e.st="browse";
@@ -76636,8 +76756,8 @@ function sqSpawn(shop){
 function sqLayout(shop){
   const Q=SQ[shop], S=SQ_SHOPS[shop];
   Q.list.forEach((e,i)=>{ if(e.me || e.st==="leave") return; const k=Math.min(i,S.spots.length-1);
-    if(e.spot===k && !e.moving) return; e.spot=k; e.at=false;
-    sqWalk(shop,e,S.spots[k],()=>{ if(!e.n) return; e.at=true; sqFace(e.n,k===0?S.headFace:S.lineFace); }); }); }
+    if(e.spot===k) return; if(!qSpotFree(Q,sqV(shop,S.spots[k]),e)) return; e.spot=k; e.at=false;
+    sqWalk(shop,e,S.spots[k],()=>{ if(!e.n) return; e.at=true; sqFace(e.n,k===0?S.headFace:S.lineFace,k===0?S.boss():null); }); }); }
 /* gli parli mentre aspetta (o mentre guarda la merce) */
 function sqTalk(shop,e){
   const B=SQ_SHOPS[shop].boss(), bn=B&&B.name||"the shop assistant", it=e.buy.name;
@@ -76647,21 +76767,24 @@ function sqTalk(shop,e){
     italian:e.st==="line" ? "È in fila per pagare. Se vuoi comprare anche tu, mettiti in fila dietro l'ultimo e aspetta che "+bn+" ti chiami." : "",
     buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
 /* il servizio del primo della fila (cliente NPC) */
-function sqServe(shop,e){
-  const B=SQ_SHOPS[shop].boss(); e.st="order";
+async function sqServe(shop,e){
+  const B=SQ_SHOPS[shop].boss(); e.st="order"; const ok=()=>!!e.n && e.st==="order";
   const ms=window.__sqServeMs!=null ? window.__sqServeMs : 10000, b=e.buy;
-  sqSay(shop,B,"Next, please!");
-  e.t1=setTimeout(()=>{ if(!e.n) return; sqSay(shop,e.n,"Hi! I'd like "+(b.c.pl?"these ":"this ")+b.name+", please. How much "+(b.c.pl?"are they":"is it")+"?");
-    e.t2=setTimeout(()=>{ if(!e.n) return;
-      sqSay(shop,B,"That's "+priceWords(b.price)+", please. Would you like a bag?");
-      e.t1=setTimeout(()=>{ if(!e.n) return; sqSay(shop,e.n,"Yes, please. Here you are.");
-        try{ sqBag(shop,e); }catch(er){}
-        e.t2=setTimeout(()=>{ if(!e.n) return; sqSay(shop,B,"Thank you! Have a nice day!"); sqLeave(shop,e); },2000); },ms*0.3); },ms*0.3); },ms*0.2); }
+  await sqSay(shop,B,"Next, please!"); if(!ok()) return; await qWait(400); if(!ok()) return;
+  await sqSay(shop,e.n,"Hi! I'd like "+(b.c.pl?"these ":"this ")+b.name+", please. How much "+(b.c.pl?"are they":"is it")+"?"); if(!ok()) return;
+  await qWait(ms*0.15); if(!ok()) return;
+  await sqSay(shop,B,"That's "+priceWords(b.price)+", please. Would you like a bag?"); if(!ok()) return;
+  await sqSay(shop,e.n,"Yes, please. Here you are."); if(!ok()) return;
+  await qWait(ms*0.2); if(!ok()) return;                               // paga, la commessa prepara il sacchetto
+  try{ sqBag(shop,e); }catch(er){}
+  await sqSay(shop,B,"Thank you! Have a nice day!"); if(!ok()) return;
+  sqLeave(shop,e); }
 function sqLeave(shop,e){
   const Q=SQ[shop], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  const head=e.spot===0;
   e.st="leave"; if(Q.walk.indexOf(e)<0) Q.walk.push(e); sqLayout(shop);
-  const D=sqDoor(shop);
-  sqWalk(shop,e,D,()=>sqStep(shop,e,{ x:D.x, z:SQ_SHOPS[shop].doorIn },()=>sqDrop(shop,e))); }
+  const D=sqDoor(shop), go=()=>{ if(e.n) sqWalk(shop,e,D,()=>sqStep(shop,e,{ x:D.x, z:SQ_SHOPS[shop].doorIn },()=>sqDrop(shop,e))); };
+  if(head && e.n && SQ_SHOPS[shop].out) sqWalk(shop,e,SQ_SHOPS[shop].out,go); else go(); }   // 7 dic: dalla cassa prima un passo fuori dalla fila
 /* via tutti (esci dal negozio, comincia il turno, chiude) */
 function sqClear(shop,soft){
   const Q=SQ[shop], me=sqMe(shop);
@@ -76706,8 +76829,9 @@ setInterval(()=>{ try{
       if(me.st==="order"){ if(_dlgOpen()) me.idle=0; else me.idle=(me.idle||0)+1;
         if(me.idle>=3 || CSHOP.stage==="fitting"){ const j=Q.list.indexOf(me); if(j>=0) Q.list.splice(j,1); sqLayout(shop); } }
     }
+    sqLayout(shop);
     const h=Q.list[0];
-    if(h && !h.me && h.st==="line" && h.at) sqServe(shop,h);
+    if(h && !h.me && h.st==="line" && h.at && h.spot===0) sqServe(shop,h);
   });
 }catch(e){ console.warn("[fila negozi]",e); } },900);
 
