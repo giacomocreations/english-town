@@ -17760,6 +17760,7 @@ function buildAirportNPCs(){
      ricontrolla ENTRAMBI i baristi. */
   THEO=spawnNPC({ id:"theo", name:"Theo", sub:"Barista", area:"town", radius:4.0,
     x:RX+25+2.9, z:-114, face:-Math.PI/2, tint:"green", height:1.76, interact:talkToTheo }); regTownPop(THEO);
+  try{ if(typeof cjInit==="function") cjInit("airport"); }catch(e){ console.warn("[caffe' aeroporto]",e); }   // ☕ 7 dic: il turno da barista anche qui
   /* ☕ DUE CLIENTI, come al caffe' della citta' (Giacomo, 4 set: «rendere
      vivo»). Un bancone con solo il barista dietro e' arredo: sono i clienti
      seduti che dicono che quel posto e' aperto.
@@ -32932,11 +32933,12 @@ function odShopSimple(o){
   if(/^I'm paying/.test(md)) return { right:[{ l:"By card, please.", v:"i'm paying by card." },{ l:"Cash, please.", v:"i'm paying with cash." }], wrong:[] };
   return null;
 }
+function _shopInfo(o){ return o.info ? '<div style="margin:0 0 8px;padding:6px 10px;border-radius:9px;background:#f3ecdc;border:1px solid #e0d3b5;font-size:.92em;line-height:1.45">'+o.info+'</div>' : undefined; }
 function shopLine(o){
   const OD=odShopSimple(o);
   if(OD){ let errs=0;
     const altL=(o.alt||[]).filter(a=>a.label);
-    const ask=()=>DialogueBox.open({ npc:o.npc, icon:o.icon, sub:o.sub, text:o.text, italian:o.italian, hideText:o.hideText, ttsOpts:o.ttsOpts,
+    const ask=()=>DialogueBox.open({ npc:o.npc, icon:o.icon, sub:o.sub, text:o.text, italian:o.italian, hideText:o.hideText, ttsOpts:o.ttsOpts, html:_shopInfo(o),   // 7 dic: il riquadro dei dati anche con le tessere
       choices:shuffle(OD.right.map(r=>r.l).concat(OD.wrong).concat(altL.map(a=>a.label))).map(fr=>({ label:fr, act:()=>{
         const A=altL.find(a=>a.label===fr); if(A){ A.go(fr.toLowerCase(), errs); return; }
         const R=OD.right.find(r=>r.l===fr); if(R){ o.next(R.v, errs); return; }
@@ -32952,7 +32954,7 @@ function shopLine(o){
   }
   let errs=0;
   const altL=(o.alt||[]).filter(a=>a.label);
-  const ask=()=>DialogueBox.open({ npc:o.npc, icon:o.icon, sub:o.sub, text:o.text, italian:o.italian, hideText:o.hideText, ttsOpts:o.ttsOpts,
+  const ask=()=>DialogueBox.open({ npc:o.npc, icon:o.icon, sub:o.sub, text:o.text, italian:o.italian, hideText:o.hideText, ttsOpts:o.ttsOpts, html:_shopInfo(o),   // 7 dic: il riquadro dei dati anche con le tessere
     choices:shuffle(o.right.concat(o.wrong||[]).concat(altL.map(a=>a.label))).map(fr=>({ label:fr, act:()=>{
       const A=altL.find(a=>a.label===fr); if(A){ A.go(fr.toLowerCase(), errs); return; }
       if(o.right.indexOf(fr)>=0){ o.next(fr.toLowerCase(), errs); return; }
@@ -33038,7 +33040,10 @@ function moneyPay(o){
   };
   /* 6 dic: prima il gesto (la carta sul lettore, la banconota sul bancone), poi il pagamento */
   const beep=()=>{ try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2400); };
-  const give=v=>posPlayerGesture(v?"cash":"card", v?null:beep, ()=>pay(v));
+  /* 7 dic 2026 (Giacomo): col lettore vicino prima ci si avvicina (posApproach);
+     in taxi e in auto niente gesto (o.noGesture): li' un lettore non c'e' */
+  const give=v=>{ if(o.noGesture){ if(!v) beep(); return pay(v); }
+    posApproach(v?"cash":"card",()=>posPlayerGesture(v?"cash":"card", v?null:beep, ()=>pay(v))); };
   if(!o.cash) return give(0);
   const N=moneyNotes(tot), opts=shuffle(N.giuste.concat(N.poco?[N.poco]:[]));
   let errs=0;
@@ -33239,6 +33244,50 @@ function posPlayerGesture(kind,mid,then){
     alive:()=>typeof avatarRoot!=="undefined" && avatarRoot===of && Math.hypot(player.position.x-x0,player.position.z-z0)<0.08,
     mid, done:pr=>{ POS_PL.face=null; if(pr){ if(lay) POS_PL.note=pr; else try{ pr.dispose(); }catch(e){} } then(); } });
 }
+/* =====================================================================
+   💳 7 dic 2026 (Giacomo: «quando paga l'alunno da cliente nel caffè, non si
+   avvicina al bancomat e fa solo il gesto, mentre deve fare quello che fanno
+   i clienti che si avvicinano al bancomat e fanno vedere la carta. Bisogna
+   implementare un avviso che dice: Avvicinati e paga con la carta o in
+   cash»). Se c'e' un lettore di carte a pochi metri (il caffe', i negozi
+   col bancone boutique), prima del gesto ci si avvicina: l'avviso (che si
+   ripete) porta davanti al lettore; a due passi l'ultimo passo lo fa da
+   solo, girato verso il lettore, poi la carta sul lettore o la banconota sul
+   bancone. I soldi non bloccano mai: se ci si allontana troppo (o dopo 90
+   s) si paga senza gesto.
+   ===================================================================== */
+const POS_GO={ t:null };
+function posApproach(kind,then){
+  clearInterval(POS_GO.t); POS_GO.t=null;
+  if(posPlayerBusy() || window.__posNoApproach) return then();
+  const R=posReaderNear(player.position,7); if(!R) return then();
+  const inw=R.inw||new BABYLON.Vector3(1,0,0);
+  const spot={ x:R.x-inw.x*0.62, z:R.z-inw.z*0.62 };                  // davanti al lettore, dal lato del cliente
+  const d=()=>Math.hypot(spot.x-player.position.x,spot.z-player.position.z);
+  const go=()=>{ clearInterval(POS_GO.t); POS_GO.t=null; posStepTo(spot,R,then); };
+  if(d()<1.5) return go();
+  try{ DialogueBox.close(); }catch(e){}
+  /* niente bussola: il lettore e' a pochi metri (la bussola si spegne gia' a 6 m
+     con «Sei arrivato»); l'avviso si ripete finche' non sei davanti al lettore */
+  const say=()=>toast(kind==="card" ? "💳 Go to the card machine and pay! · Avvicinati al lettore delle carte, sul bancone, e paga con la carta."
+                      : "💷 Go to the till and pay! · Avvicinati alla cassa e paga in contanti: posa i soldi sul bancone.",7000);
+  say();
+  const t0=Date.now(); let tSay=t0;
+  POS_GO.t=setInterval(()=>{ if(d()<1.5) return go();
+    if(Date.now()-tSay>9000){ tSay=Date.now(); say(); }
+    if(Date.now()-t0>90000 || Math.hypot(R.x-player.position.x,R.z-player.position.z)>25){
+      clearInterval(POS_GO.t); POS_GO.t=null; then(); } },200); }
+/* l'ultimo passo, dritto, fino davanti al lettore (se il punto e' libero) */
+function posStepTo(spot,R,then){
+  const P=player.position, x0=P.x, z0=P.z, T=420, t0=performance.now();
+  const face=()=>{ try{ player.rotation.y=Math.atan2(R.x-P.x,R.z-P.z); player.computeWorldMatrix(true); }catch(e){} };
+  let free=true; try{ free=!blocked(spot.x,spot.z); }catch(e){}
+  if(!free || Math.hypot(spot.x-x0,spot.z-z0)<0.05){ face(); return then(); }
+  try{ moveTarget=null; }catch(e){}
+  const obs=scene.onBeforeRenderObservable.add(()=>{
+    const k=Math.min(1,(performance.now()-t0)/T);
+    P.x=x0+(spot.x-x0)*k; P.z=z0+(spot.z-z0)*k; face();
+    if(k>=1){ scene.onBeforeRenderObservable.remove(obs); setTimeout(then,120); } }); }
 /* le righe del pagamento per gli scontrini: CASH / CHANGE o CARD, BALANCE */
 function payLinesHtml(tot,res){
   if(!res || res.od) return "";
@@ -43973,6 +44022,7 @@ function talkToCafeGuest(npc,icon,who){
     buttons:[{ label:"Goodbye", cls:"ghost", act:function(){} }] });
 }
 function talkToTheo(npc){
+  if(typeof cjRosaTalk==="function" && cjRosaTalk(npc)) return;   // ☕ 7 dic: durante il turno all'aeroporto Theo e' il responsabile
   if(cafePendingTalk(npc)) return;                 // 1 dic: l'ordine e' sul bancone
   const anno=(function(){ try{ return studentYear(); }catch(e){ return 1; } })();
   const first=!npcMet(npc); npcTouch(npc); npc.metPlayer=true;
@@ -43987,12 +44037,15 @@ function talkToTheo(npc){
     italian: first ? "Ciao! Sono Theo, del caff\u00e8 del terminal: cosa ti porto?"
                    : "Ciao di nuovo! Cosa ti porto oggi?",
     choices:[
+      /* 7 dic: il turno da barista anche qui (come da Rosa) */
+    ].concat((typeof jobShiftOffer==="function" && jobShiftOffer("cafe")) ? [{ label:(SHIFT.endedAt && SHIFT.job==="cafe")?"\u{1F4BC} Can I do another shift?":"\u{1F4BC} I'm here for my shift.",
+        act:function(){ cjShiftStart(npc,!!(SHIFT.endedAt && SHIFT.job==="cafe")); } }] : []).concat([
       { label:"\u{1F4CB} Can I see the menu?", act:function(){ cafeApriMenu(npc); } },
       { label:"\u2615 I'd like to order."+(anno<=1?"":"  \u270D\uFE0F"), act:function(){ startCafeOrder(npc); } },
       { label:"\u{1F4AC} Let's talk!"+(isChatty(npc)?" \u2b50\u00d7"+STAR_RULES.chattyMul:""),
         act:function(){ openAmbient(npc, null, "\u2615", "Barista"); } },
       { label:"\u2753 Ask me", act:function(){ openAskMenu(npc,"\u2615","Barista",null); } }
-    ],
+    ]),
     buttons:[{ label:"Goodbye", cls:"ghost", act:function(){} }] });
 }
 
@@ -66038,7 +66091,7 @@ function taxiTo(d){
   DialogueBox.open({ icon:"\u{1F695}", name:"Taxi", sub:"To "+dove, text:"To "+dove+"? That's "+priceWords(c)+".",
     italian:"Il taxi fino a "+dove+" costa "+gbp(c)+" (£2.50 + £1 ogni 60 m). Vuoi andare?",
     choices:[ { label:"\u{1F695} Yes, please.", act:()=>moneyAskHow({ npc:null, sub:"Taxi" }, cash=>moneyPay({ npc:null, icon:"\u{1F695}", sub:"Taxi",
-                tot:c, cash, what:"Taxi \u00b7 "+dove, fail:()=>{}, done:()=>_taxiGo(d) })) },
+                tot:c, cash, noGesture:true, what:"Taxi \u00b7 "+dove, fail:()=>{}, done:()=>_taxiGo(d) })) },
               { label:"No, thanks. I'll walk.", cls:"ghost", act:()=>{ try{ NAV.target=new BABYLON.Vector3(d.x,0,d.z); NAV.label=dove; }catch(e){} } } ] });
 }
 function _taxiGo(d){ closeMap(); _fade(true);
@@ -73192,9 +73245,9 @@ const JOBS=[
   { id:"shoes",  emo:"\u{1F45F}", en:"Shop assistant",       it:"commesso/a",            where:"Shoes & Accessories", yrs:[1,2,3], open:true,
     duty:"Help the customers, find the shoes, say the prices and give the change.",
     itWhere:"Shoes & Accessories è in High Street, fra la Town School e il Clothes Shop: la porta è sul retro, sul piazzale. Lì lavorerai con Mrs. Hart." },
-  { id:"cafe",   emo:"☕",    en:"Barista",              it:"barista",               where:"the Town Café",  yrs:[1,2,3], open:true,   // 5e · 6 dic 2026
+  { id:"cafe",   emo:"☕",    en:"Barista",              it:"barista",               where:"the Town Café or the Terminal Café",  yrs:[1,2,3], open:true,   // 5e · 6 dic 2026
     duty:"Take the orders, make the drinks, say the total and give the change.",
-    itWhere:"Il Town Café è all'aperto, vicino al parco, accanto all'edicola: lì lavorerai con Rosa, la barista." },
+    itWhere:"Puoi lavorare al Town Café (all'aperto, vicino al parco, accanto all'edicola: lì c'è Rosa) oppure al Terminal Café dell'aeroporto (lì c'è Theo). Chiedi il turno al barista." },
   { id:"market", emo:"\u{1F6D2}", en:"Cashier",              it:"cassiere/a",            where:"The Market",          yrs:[1,2,3] },
   { id:"cinema", emo:"\u{1F3AC}", en:"Box office assistant", it:"cassa del cinema",      where:"the ODEON",           yrs:[2,3] },
   { id:"diner",  emo:"\u{1F354}", en:"Waiter",               it:"cameriere/a",           where:"the Sunny Side Diner",yrs:[2,3] },
@@ -74240,7 +74293,7 @@ function jobHud(){
   const vis=here && (SHIFT.on||SHIFT.card); document.body.classList.toggle("job-on",!!vis);
   if(!vis){ el.style.display="none"; return; }
   el.style.display="block"; el.style.borderColor=S.acc;
-  if(SHIFT.card){ el.innerHTML=(_jobCafe() && !CJ.behind) ? "\u{1F4C7} Go <b>behind the counter</b> (the way in is next to Rosa) · vai dietro il bancone"
+  if(SHIFT.card){ el.innerHTML=(_jobCafe() && !CJ.behind) ? "\u{1F4C7} Go <b>behind the counter</b> (the way in is next to "+cjB().bossName+") · vai dietro il bancone"
       : "\u{1F4C7} Clock in at the <b>time clock</b> · timbra al marcatempo"; return; }
   if(_jobCafe()){ el.innerHTML=cjHudLine(); return; }                  // 5e: il caffe' ha la sua riga
   const cu=SHIFT.cust, till=jobAtTill(), sz=(cu && cu.sizeOn)?" · <b>"+jobSizeTag(cu)+"</b>":"";   // 5c-3: la taglia
@@ -74436,13 +74489,13 @@ function _jobO(cust){ return cust.c.pl?"them":"it"; }
 function _jobOnes(cust){ return cust.c.pl?"ones":"one"; }
 function _jobCol(it){ return String(it.en).split(" ")[0].toLowerCase(); }
 const _JOB_MOMENT=v=>/(a|one) (moment|minute|second)|of course|sure|certainly|no problem/.test(v);
-function _jobC(){ return _jobCafe() ? { x:CAFE_XZ.x, z:CAFE_XZ.z } : INTERIORS[SHOES_DEF.area].center; }
+function _jobC(){ return _jobCafe() ? { x:cjB().x, z:cjB().z } : INTERIORS[SHOES_DEF.area].center; }
 /* 5e · il posto di lavoro di adesso: negozio o caffe' (SHIFT.job) */
 function _jobCafe(){ return SHIFT.job==="cafe"; }
 function _jobArea(){ return _jobCafe() ? "town" : SHOES_DEF.area; }
 function _jobSpot(){ return _jobCafe() ? CJ_SPOT : JOB_CUST_SPOT; }
 function _jobSite(){
-  if(_jobCafe()) return { name:"Town Café", title:"Barista", acc:"#7a4a2a", boss:cjRosa(), bossName:"Rosa", till:CJ_TILL,
+  if(_jobCafe()) return { name:cjB().name, title:"Barista", acc:"#7a4a2a", boss:cjRosa(), bossName:cjB().bossName, till:CJ_TILL,
     posSpot:CJ_SPOT, posUp:CJ_POS_UP, reader:CJ_READER, here:cjHere, leftIt:"Ti sei allontanato dal caffè: il turno è finito. ",
     tillIt:"Ora vai alla <b>cassa</b>, davanti alla macchina del caffè: i clienti arrivano dall'altra parte del bancone." };
   return { name:"Shoes & Accessories", title:"Shop assistant", acc:SHOES_ACC, boss:SHOES_NPC, bossName:"Mrs. Hart", till:SHOES_TILL,
@@ -75146,6 +75199,25 @@ const CJ_ROSA_ASIDE={ x:1.25, z:4.95, face:Math.PI }, CJ_ROSA_HOME={ x:2.9, z:0,
 const CJ_ROSA_PATH=[{ x:2.85, z:3.3 },{ x:2.25, z:4.4 },{ x:1.25, z:4.95 }];
 const CJ_SPOT={ x:-0.2, z:1.1 }, CJ_POS_UP={ x:0.2, z:1.25 }, CJ_READER={ x:0.62, z:1.42 }, CJ_TRAY={ x:1.1, z:-0.1 };   // 7 dic: fra la cassa e la vetrina (dietro la macchina del caffe' non si vedeva)
 const CJ_DOORS=[{ x:-7.2, z:-6.2 },{ x:-7.2, z:5.8 }];
+/* 7 dic 2026 (Giacomo: «copia la stessa cosa nel caffè dell'aeroporto, così
+   un alunno può scegliere se fare il lavoro al parco o all'aeroporto»).
+   Il Terminal Café e' la STESSA cafe() del Town Café (bancone, retrobanco,
+   sgabelli, tavolini: stesse coordinate locali, stesso verso) e Theo sta
+   dove sta Rosa: tutto il turno vale per le due sedi, cambiano solo il
+   centro, il capo, il nome e da dove arrivano i clienti. CJ.site = la sede
+   del turno (la sceglie il capo a cui chiedi il turno); CJ.root, CJ.tray e
+   CJ.mark sono quelli della sede (ogni sede ha il suo impianto, cjInit). */
+const CJ_DOORS_AIR=[{ x:-7.2, z:-5.6 },{ x:-7.2, z:5.8 }];   // nel terminal: liberi (sonda di blocked() attorno a (27,-114))
+const CJ_SITES={
+  town:   { id:"town",    x:CAFE_XZ.x, z:CAFE_XZ.z, boss:"rosa", bossName:"Rosa", name:"Town Café",     doors:CJ_DOORS },
+  airport:{ id:"airport", x:27,        z:-114,      boss:"theo", bossName:"Theo", name:"Terminal Café", doors:CJ_DOORS_AIR } };   // cafe(RX+25,-114), RX=2 (buildAirportNPCs)
+CJ.site="town";
+["root","tray","mark"].forEach(k=>Object.defineProperty(CJ,k,{ get:()=>cjB()[k]||null, set:()=>{}, configurable:true }));
+function cjB(){ return CJ_SITES[CJ.site]||CJ_SITES.town; }
+function cjSiteBoss(site){
+  if(site==="airport") return (typeof THEO!=="undefined" && THEO) || null;
+  return (typeof CAFE_NPC!=="undefined" && CAFE_NPC.find(n=>n.id==="rosa")) || null; }
+function cjYAt(site){ const S=CJ_SITES[site]||CJ_SITES.town; try{ return _pedGroundY(S.x,S.z); }catch(e){ return 0; } }
 const CJ_LOOK=[{ x:-0.35, z:-1.1, ix:1.2, iz:-1.25 },{ x:-1.3, z:-0.95, ix:1.2, iz:-1.25 },{ x:-1.7, z:0.35, ix:3.6, iz:0 }];
 const CJ_TABLES=[{ x:-1.85, z:-3.0, a:{ x:-1.35, z:-3.0 } },{ x:-2.6, z:-2.25, a:{ x:-2.6, z:-1.75 } },{ x:-3.35, z:-3.0, a:{ x:-3.85, z:-3.0 } }];
 const CJ_TABLE_C={ x:-2.6, z:-3.0 };
@@ -75171,11 +75243,11 @@ const CJ_STATIONS={
 function _cjCard(id){ const e=CJ_ITEMS[id]; if(!e || e.off) return null;
   return CAFE_CARD.drinks.concat(CAFE_CARD.food).find(v=>v.en===e.en)||null; }
 function cjP(id){ const c=_cjCard(id); return c ? Math.round(c.p*100) : 0; }
-function cjY(){ try{ return _pedGroundY(CAFE_XZ.x,CAFE_XZ.z); }catch(e){ return 0; } }
-function _cjV(P,y){ return new BABYLON.Vector3(CAFE_XZ.x+P.x,y||0,CAFE_XZ.z+P.z); }
-function cjRosa(){ return CAFE_NPC.find(n=>n.id==="rosa")||null; }
-function cjHere(){ return typeof area!=="undefined" && area==="town" && Math.hypot(player.position.x-CAFE_XZ.x,player.position.z-CAFE_XZ.z)<16; }
-function cjAtTill(){ return CJ.behind && area==="town" && Math.abs(player.position.z-(CAFE_XZ.z+CJ_TILL.z))<1.0; }
+function cjY(){ return cjYAt(CJ.site); }
+function _cjV(P,y){ return new BABYLON.Vector3(cjB().x+P.x,y||0,cjB().z+P.z); }
+function cjRosa(){ return cjSiteBoss(CJ.site); }                     // 7 dic: il capo della sede (Rosa o Theo)
+function cjHere(){ return typeof area!=="undefined" && area==="town" && Math.hypot(player.position.x-cjB().x,player.position.z-cjB().z)<16; }
+function cjAtTill(){ return CJ.behind && area==="town" && Math.abs(player.position.z-(cjB().z+CJ_TILL.z))<1.0; }
 function cjAll(c){ return c.items; }
 function cjSay(L){ const a=L.map(k=>CJ_ITEMS[k].a); return a.length===1?a[0]:a.slice(0,-1).join(", ")+" and "+a[a.length-1]; }
 function cjSum(L){ return L.reduce((t,k)=>t+cjP(k),0); }
@@ -75205,13 +75277,16 @@ function cjMarkMesh(icon){
 function cjWalkDlg(){ return typeof CJ!=="undefined" && CJ.behind && SHIFT.on && _jobCafe() && typeof area!=="undefined" && area==="town"; }
 
 /* ---------- gli oggetti: marcatempo, lettore carte, frigo, panino, vassoio ---------- */
-function cjInit(){
-  if(CJ.init || typeof CAFE_XZ==="undefined" || !CAFE_NPC.length) return; CJ.init=true;
-  const y0=cjY(), TOP=y0+1.18, C=CAFE_XZ;
+function cjInit(site){
+  site=site||"town"; const SI=CJ_SITES[site];
+  if(!SI || SI.init || !cjSiteBoss(site)) return; SI.init=true;          // 7 dic: un impianto per ogni caffe' (parco e aeroporto)
+  const C=SI, y0=cjYAt(site), TOP=y0+1.18;
+  const _cjV=(P,y)=>new BABYLON.Vector3(C.x+P.x,y||0,C.z+P.z);           // i punti di QUESTO caffe'
+  const IDS=site==="town" ? "" : "_"+site;
   const M=(k,h,e)=>CJ.st[k]||(CJ.st[k]=mat("cjm_"+k,h,e));
   const box=(par,w,h,d,x,y,z,k,hx,e)=>{ const b=BABYLON.MeshBuilder.CreateBox("cjb",{ width:w, height:h, depth:d },scene); b.material=M(k,hx,e); b.parent=par; b.position.set(x,y,z); b.isPickable=false; return b; };
   const root=new BABYLON.TransformNode("cjRoot",scene); root.position.set(C.x,0,C.z); if(typeof townRoot!=="undefined" && townRoot) root.parent=townRoot;
-  CJ.root=root;
+  SI.root=root;
   /* il lettore carte sul bordo del bancone, girato verso il cliente (come al
      negozio: la +x locale e' il lato cliente, quindi yaw pi) */
   const rd=new BABYLON.TransformNode("cjReaderBase",scene); rd.parent=root; rd.position.set(CJ_READER.x,TOP,CJ_READER.z); rd.rotation.y=Math.PI;
@@ -75232,68 +75307,82 @@ function cjInit(){
       b.material=M(i%2?"bW":"bO",i%2?"#7fc6e8":"#f39c12"); b.parent=root; b.position.set(3.6,ST+0.125+r*0.26,FZ-0.18+i*0.12); b.isPickable=false; } }
   /* le targhette (leggibili dai due lati) e l'icona che pulsa sopra ogni
      postazione mentre prepari */
-  CJ.mark={};
+  SI.mark={};
   Object.keys(CJ_STATIONS).forEach(k=>{ const S=CJ_STATIONS[k];
     try{ const t=tinySign(S.sign,512,110,S.sw,0,0,0,"#3a1f14","#ffd9a0","bold 64px Segoe UI");
       t.parent=root; t.position.set(S.sx,y0+S.sy,S.z); t.rotation.y=-Math.PI/2; t.isPickable=false; }catch(e){ console.warn("[caffe'] targhetta",e); }
-    const p=cjMarkMesh(S.icon); p.parent=root; p.position.set(S.mk.x,y0+S.mk.y,S.z); p.setEnabled(false); CJ.mark[k]=p; });
+    const p=cjMarkMesh(S.icon); p.parent=root; p.position.set(S.mk.x,y0+S.mk.y,S.z); p.setEnabled(false); SI.mark[k]=p; });
   scene.onBeforeRenderObservable.add(()=>{
-    const on=CJ.behind && SHIFT.on && !!SHIFT.cust && SHIFT.cust.st==="prep", sc=1+0.14*Math.sin(performance.now()/180);
-    for(const k in CJ.mark){ const p=CJ.mark[k]; if(p.isEnabled()!==on) p.setEnabled(on); if(on) p.scaling.setAll(sc); } });
+    const here=CJ.site===site && _jobCafe(), on=here && CJ.behind && SHIFT.on && !!SHIFT.cust && SHIFT.cust.st==="prep", sc=1+0.14*Math.sin(performance.now()/180);
+    for(const k in SI.mark){ const p=SI.mark[k]; if(p.isEnabled()!==on) p.setEnabled(on); if(on) p.scaling.setAll(sc); }
+    /* 7 dic: il marcatempo e l'entrata pulsano quando tocca a loro */
+    const ck=here && (SHIFT.card || (SHIFT.on && SHIFT.served>=JOB_CLIENTI_ORA && !SHIFT.cust)), gt=here && SHIFT.card && !CJ.behind;
+    if(SI.clockMk){ if(SI.clockMk.isEnabled()!==ck) SI.clockMk.setEnabled(ck); if(ck) SI.clockMk.scaling.setAll(1.25*sc); }
+    if(SI.gateMk){ if(SI.gateMk.isEnabled()!==gt) SI.gateMk.setEnabled(gt); if(gt) SI.gateMk.scaling.setAll(1.25*sc); } });
   /* il panino al formaggio nella vetrina (il resto c'era gia') */
   [0,1].forEach(i=>{ const t=BABYLON.MeshBuilder.CreateCylinder("cjsw",{ diameter:0.16, height:0.05, tessellation:3 },scene);
     t.material=M("bread","#e8c98e"); t.parent=root; t.position.set(1.2+(i?0.12:-0.1),TOP+0.32,-1.25+(i?0.05:-0.03)); t.rotation.y=i*0.8; t.isPickable=false;
     const ch=BABYLON.MeshBuilder.CreateCylinder("cjsw",{ diameter:0.15, height:0.012, tessellation:3 },scene);
     ch.material=M("cheese","#f1c40f"); ch.parent=t; ch.position.y=0.0; ch.scaling.set(1.03,1,1.03); ch.isPickable=false; });
   /* il vassoio davanti alla cassa, lato cliente */
-  CJ.tray=new BABYLON.TransformNode("cjTray",scene); CJ.tray.parent=root; CJ.tray.position.set(CJ_TRAY.x,TOP,CJ_TRAY.z);
-  box(CJ.tray,0.40,0.016,0.52,0,0.008,0,"tray","#6b4a2e");          // 7 dic: piu' grande (si deve vedere dal posto del barista)
+  SI.tray=new BABYLON.TransformNode("cjTray",scene); SI.tray.parent=root; SI.tray.position.set(CJ_TRAY.x,TOP,CJ_TRAY.z);
+  box(SI.tray,0.40,0.016,0.52,0,0.008,0,"tray","#6b4a2e");          // 7 dic: piu' grande (si deve vedere dal posto del barista)
   /* il marcatempo sul retrobanco, girato verso il barista (-x) */
   try{ if(typeof LEXPROPS!=="undefined" && LEXPROPS.saTimeClock){ const tc=LEXPROPS.saTimeClock("cjClock");
       tc.parent=root; tc.position.set(CJ_CLOCK.x,y0+1.5+0.26-1.32,CJ_CLOCK.z); tc.rotation.y=-Math.PI/2; tc.scaling.setAll(0.8); } }catch(e){ console.warn("[caffe'] marcatempo",e); }
+  /* 7 dic 2026 (Giacomo: «il time clock non si vede bene: deve essere più
+     visibile. Un alunno non capirebbe mai che deve andare lì a premere»):
+     un cartello grande sopra il marcatempo, leggibile dai due lati, e
+     un'icona che pulsa quando c'e' da timbrare (entrata e uscita); e
+     quella sopra l'entrata del bancone finche' sei fuori col cartellino */
+  try{ const t=tinySign("TIME CLOCK",512,110,1.4,0,0,0,"#b3261e","#fff3d6","bold 70px Segoe UI");   // grande e sotto il festone
+    t.parent=root; t.position.set(CJ_CLOCK.x-0.42,y0+1.9,CJ_CLOCK.z); /* davanti allo scaffale: al terminal dietro c'e' la parete */ t.rotation.y=-Math.PI/2; t.isPickable=false; }catch(e){ console.warn("[caffe'] cartello marcatempo",e); }
+  SI.clockMk=cjMarkMesh("\u{1F552}"); SI.clockMk.parent=root; SI.clockMk.position.set(CJ_CLOCK.x-0.3,y0+2.28,CJ_CLOCK.z); SI.clockMk.setEnabled(false);
+  SI.gateMk=cjMarkMesh("\u{1F4C7}"); SI.gateMk.parent=root; SI.gateMk.position.set(CJ_GATE.x,y0+2.0,CJ_GATE.z); SI.gateMk.setEnabled(false);
   /* le interazioni (tutte accese solo quando servono) */
   const A="town";
-  CJ.gate=addInteract({ id:"cafe_job_in", area:A, radius:1.6, prio:-2, label:"Behind the counter",
+  const gate=addInteract({ id:"cafe_job_in"+IDS, area:A, radius:1.6, prio:-2, label:"Behind the counter",
     pos:()=>_cjV(CJ_GATE,y0+1.0), meshes:[], prompt:()=>'☕ Press <b>P</b> to go <b>behind the counter</b>', interact:()=>cjEnterCounter() });
-  Object.defineProperty(CJ.gate,"enabled",{ get:()=>_jobCafe() && (SHIFT.on||SHIFT.card) && !CJ.behind, set:()=>{}, configurable:true });
-  CJ.gateOut=addInteract({ id:"cafe_job_out", area:A, radius:0.45, prio:-2, label:"Leave the counter",
+  Object.defineProperty(gate,"enabled",{ get:()=>CJ.site===site && _jobCafe() && (SHIFT.on||SHIFT.card) && !CJ.behind, set:()=>{}, configurable:true });
+  const gateOut=addInteract({ id:"cafe_job_out"+IDS, area:A, radius:0.45, prio:-2, label:"Leave the counter",
     pos:()=>_cjV({ x:CJ_RAIL.x, z:CJ_RAIL.z1 },y0+1.0), meshes:[], prompt:()=>'\u{1F6AA} Press <b>P</b> to <b>leave the counter</b>', interact:()=>cjLeaveCounter() });
-  Object.defineProperty(CJ.gateOut,"enabled",{ get:()=>CJ.behind, set:()=>{}, configurable:true });
-  CJ.clock=addInteract({ id:"cafe_job_clock", area:A, radius:0.8, prio:-2, label:"Time clock",
+  Object.defineProperty(gateOut,"enabled",{ get:()=>CJ.site===site && CJ.behind, set:()=>{}, configurable:true });
+  const clock=addInteract({ id:"cafe_job_clock"+IDS, area:A, radius:0.9, prio:-2, label:"Time clock",
     pos:()=>_cjV({ x:3.4, z:CJ_CLOCK.z },y0+1.6), meshes:[],
     prompt:()=>SHIFT.on?'\u{1F552} Press <b>P</b> to <b>clock out</b>':'\u{1F552} Press <b>P</b> to <b>clock in</b>',
     interact:()=>{ if(SHIFT.on) jobClockOut(); else if(SHIFT.card) jobClockIn(); } });
-  Object.defineProperty(CJ.clock,"enabled",{ get:()=>CJ.behind && _jobCafe() && (SHIFT.on||SHIFT.card), set:()=>{}, configurable:true });
+  Object.defineProperty(clock,"enabled",{ get:()=>CJ.site===site && CJ.behind && _jobCafe() && (SHIFT.on||SHIFT.card), set:()=>{}, configurable:true });
   Object.keys(CJ_STATIONS).forEach(k=>{ const S=CJ_STATIONS[k];
-    const o=addInteract({ id:"cafe_job_"+k, area:A, radius:S.r, prio:-1, label:_cjCap(S.en.replace(/^the /,"")),
+    const o=addInteract({ id:"cafe_job_"+k+IDS, area:A, radius:S.r, prio:-1, label:_cjCap(S.en.replace(/^the /,"")),
       pos:()=>_cjV(S,y0+S.y), meshes:[], prompt:()=>S.icon+' Press <b>P</b>: <b>'+S.en+'</b>', interact:()=>cjStation(k) });
-    Object.defineProperty(o,"enabled",{ get:()=>CJ.behind && SHIFT.on && !!SHIFT.cust && SHIFT.cust.st==="prep", set:()=>{}, configurable:true }); });
+    Object.defineProperty(o,"enabled",{ get:()=>CJ.site===site && CJ.behind && SHIFT.on && !!SHIFT.cust && SHIFT.cust.st==="prep", set:()=>{}, configurable:true }); });
 }
 
 /* ---------- dietro il bancone: il binario ---------- */
 function cjMove(nx,nz,spd){
-  const z0=CAFE_XZ.z+CJ_RAIL.z0, z1=CAFE_XZ.z+CJ_RAIL.z1, oz=player.position.z;
+  const z0=cjB().z+CJ_RAIL.z0, z1=cjB().z+CJ_RAIL.z1, oz=player.position.z;
   const z=Math.max(z0,Math.min(z1,oz+nz*spd));
-  player.position.x=CAFE_XZ.x+CJ_RAIL.x; player.position.z=z;
+  player.position.x=cjB().x+CJ_RAIL.x; player.position.z=z;
   return Math.abs(z-oz)>1e-5; }
 function cjEnterCounter(){
   if(!_jobCafe() || !(SHIFT.on||SHIFT.card)) return;
   try{ if(typeof RIDE!=="undefined" && RIDE.on){ toast("\u{1F6B6} Get off first! · Prima scendi.",2500); return; } }catch(e){}
   CJ.behind=true; moveTarget=null;
-  player.position.x=CAFE_XZ.x+CJ_IN.x; player.position.z=CAFE_XZ.z+CJ_IN.z; player.rotation.y=Math.PI;
+  player.position.x=cjB().x+CJ_IN.x; player.position.z=cjB().z+CJ_IN.z; player.rotation.y=Math.PI;
   try{ SFX.tap(); }catch(e){}
-  toast("☕ You're behind the counter! Walk up and down along it. · Sei dietro il bancone: ti muovi avanti e indietro lungo il bancone.",5000);
+  toast(SHIFT.card ? "\u{1F552} Now clock in: go to the TIME CLOCK and press P! · Ora timbra: vai al marcatempo (il cartello rosso TIME CLOCK, con l'icona 🕒 che pulsa) e premi P."
+    : "☕ You're behind the counter! Walk up and down along it. · Sei dietro il bancone: ti muovi avanti e indietro lungo il bancone.",SHIFT.card?7000:5000);
   if(SHIFT.card) _jobNav(CJ_CLOCK.x-0.6,CJ_CLOCK.z,"Time clock"); else _jobNav(CJ_TILL.x,CJ_TILL.z,"The till");
   jobHud(); }
 function cjLeaveCounter(silent){
   if(!CJ.behind) return; CJ.behind=false;
-  if(typeof area!=="undefined" && area==="town"){ player.position.x=CAFE_XZ.x+CJ_OUT.x; player.position.z=CAFE_XZ.z+CJ_OUT.z; }
+  if(typeof area!=="undefined" && area==="town"){ player.position.x=cjB().x+CJ_OUT.x; player.position.z=cjB().z+CJ_OUT.z; }
   if(!silent && SHIFT.on) toast("\u{1F6AA} You left the counter: the customers wait at the till! · Sei uscito: i clienti ti aspettano alla cassa.",4500);
   jobHud(); }
 
 /* ---------- Rosa: il cartellino, si fa da parte, ti aiuta ---------- */
 function cjStroll(n,pts,face,done){
-  const C=CAFE_XZ, end=()=>{ if(n.__cjObs){ scene.onBeforeRenderObservable.remove(n.__cjObs); n.__cjObs=null; }
+  const C=cjB(), end=()=>{ if(n.__cjObs){ scene.onBeforeRenderObservable.remove(n.__cjObs); n.__cjObs=null; }
     try{ n.__noPin=false; n.play("Idle"); n.carrier.rotation.y=face; n.baseYaw=face; n.watch=true; }catch(e){} if(done) done(); };
   if(n.__cjObs){ scene.onBeforeRenderObservable.remove(n.__cjObs); n.__cjObs=null; }
   if(typeof area==="undefined" || area!=="town"){ const q=pts[pts.length-1]; try{ n.carrier.position.x=C.x+q.x; n.carrier.position.z=C.z+q.z; }catch(e){} end(); return; }
@@ -75313,20 +75402,21 @@ function cjRosaAside(on){
 function cjShiftStart(npc,again){
   const no=jobShiftCheck("cafe");
   if(no){ DialogueBox.open({ npc, icon:"☕", sub:"Town Café", text:no.en, italian:no.it, buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); return; }
-  cjInit(); SHIFT.job="cafe"; SHIFT.card=true; CJ.behind=false;
+  CJ.site=(npc && npc===cjSiteBoss("airport")) ? "airport" : "town"; cjInit(CJ.site);   // 7 dic: la sede e' quella del capo a cui l'hai chiesto
+  SHIFT.job="cafe"; SHIFT.card=true; CJ.behind=false;
   cjRosaAside(true);                       // lascia il corridoio SUBITO: e' li' che vai tu
   DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Your shift",
     text:again?"Of course! Here's your timecard. Come behind the counter and clock in again, please."
-      :"Great, welcome to the Town Café! Here's your timecard. Come behind the counter, please: the time clock is on the back counter.",
-    italian:"Rosa ti dà il cartellino: entra dietro il bancone (l'entrata è qui, accanto a lei) e timbra al marcatempo (TIME CLOCK), sul retrobanco.",
+      :"Great, welcome to the "+cjB().name+"! Here's your timecard. Come behind the counter, please: the time clock is on the back counter.",
+    italian:cjB().bossName+" ti dà il cartellino: entra dietro il bancone (l'entrata è qui, accanto al bancone: c'è l'icona 📇 che pulsa) e timbra al marcatempo (il cartello rosso TIME CLOCK con l'icona 🕒 che pulsa), sul retrobanco.",
     buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ _jobNav(CJ_GATE.x,CJ_GATE.z,"Behind the counter"); jobHud(); } }] }); }
 function cjRosaTalk(npc){
-  if(!(_jobCafe() && (SHIFT.on||SHIFT.card))) return false;
+  if(!(_jobCafe() && (SHIFT.on||SHIFT.card)) || npc!==cjRosa()) return false;
   if(SHIFT.on && SHIFT.cust && SHIFT.cust.st==="prep"){ cjHelp(); return true; }
   DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Your shift",
     text:SHIFT.card ? (CJ.behind?"Clock in at the time clock first, please! It's on the back counter.":"Come behind the counter, please! The way in is here, next to me.")
       : "You're doing great! Stay at the till: the customers come to you.",
-    italian:SHIFT.card ? (CJ.behind?"Prima timbra al marcatempo (TIME CLOCK), sul retrobanco.":"Entra dietro il bancone: l'entrata è qui, accanto a Rosa (premi P).")
+    italian:SHIFT.card ? (CJ.behind?"Prima timbra al marcatempo (TIME CLOCK), sul retrobanco.":"Entra dietro il bancone: l'entrata è qui, accanto a "+cjB().bossName+" (premi P).")
       : "Resta alla cassa: i clienti vengono da te. Per finire, timbra l'uscita al marcatempo.",
     buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] });
   return true; }
@@ -75337,7 +75427,7 @@ function cjHelp(){
   const en="Use "+S.en+"!";                         // 7 dic: Rosa indica la postazione, non dice che cosa
   try{ const r=cjRosa(); if(r) r.say(en); }catch(e){}
   _jobNav(S.x,S.z,_cjCap(S.en.replace(/^the /,"")));
-  toast("\u{1F469} Rosa: “"+en+"” · Rosa ti indica dove andare: "+S.it+".",7000); }
+  const bn=cjB().bossName; toast((bn==="Theo"?"\u{1F468} ":"\u{1F469} ")+bn+": “"+en+"” · "+bn+" ti indica dove andare: "+S.it+".",7000); }
 
 /* ---------- i clienti ---------- */
 function cjPlan(){
@@ -75358,14 +75448,14 @@ function cjMakeCust(){
   const pl=cjPlan();
   const used=SHIFT.people||[], free=JOB_CUSTOMERS.filter(d=>used.indexOf(d.name)<0), L=free.length?free:JOB_CUSTOMERS;
   const def=L[Math.floor(Math.random()*L.length)]; SHIFT.people=used.concat([def.name]);
-  const door=CJ_DOORS[Math.floor(Math.random()*CJ_DOORS.length)];
+  const DS=cjB().doors, door=DS[Math.floor(Math.random()*DS.length)];
   const cust={ def, cafe:true, items:pl.items, more:pl.more, eatIn:pl.eatIn, y:pl.y, tray:[], food:[], st:"in", t0:0, errs:0,
     helped:false, fetchT:0, idle:0, price:0, cash:Math.random()<0.5, n:null, door, tw:pl.tw||{}, c:{ pl:false }, it:{ en:"" },
     hv:pl.hv, exact:pl.exact,                                                  // 5e-3
     sz:"", size:0, sizeOn:false, byePre:"" };
   if(window.__jobCash!=null) cust.cash=!!window.__jobCash;
   if(cust.tw.short || cust.tw.exact) cust.cash=true;                   // 5e-3: sono storie di contanti
-  const x=CAFE_XZ.x+door.x, z=CAFE_XZ.z+door.z;
+  const x=cjB().x+door.x, z=cjB().z+door.z;
   const n=spawnNPC({ id:"cjc_"+Date.now()+"_"+SHIFT.people.length, name:def.name, sub:"Customer", area:"town",
     x, z, face:Math.PI/2, model:def.model, height:1.70, snap:false, radius:3.6,
     interact:()=>{ if(SHIFT.cust===cust) jobCustTalk(true); else if(cust.st==="browse") jobCustLooking(cust); } });
@@ -75397,30 +75487,49 @@ function cjOrder(){
   cust.sorry=false;
   cust.lines=[cust.orderLine];
   try{ cust.n.say(cust.orderLine); }catch(e){}
-  if(y>=3) cjMore(); else cjPad(); }
+  if(y>=3) cjAfterAsk(cust); else cjPad(); }
+/* 7 dic 2026 (Giacomo: «quando, per le seconde e le terze, viene chiesto se
+   mangiare fuori o dentro, vedo che non capisce il comando. Io ho detto
+   "eat in or take away" e mi è stato detto: "No, that's all", però mi sono
+   state ripetute anche altre cose»). Negli Anni 2-3 la frase del cliente si
+   ASCOLTA e l'italiano non si vede: non si capiva QUALE domanda fare (lui
+   aveva chiesto «Eat in…» al passo di «Anything else?», e dopo due errori
+   il passo andava avanti con «No, thanks. That's all.»); poi il taccuino
+   ripeteva tutte le frasi insieme. Ora:
+   · a ogni passo la consegna, in inglese e senza la risposta;
+   · le due domande valgono in tutti e due gli ordini: chi chiede prima
+     «Eat in or take away?» ha la sua risposta, e poi chiede l'altra;
+   · il cliente dice SOLO la risposta alla domanda appena fatta; l'ordine
+     intero si riascolta col pulsante del taccuino (cjListen). */
+const CJ_MORE_RE=/anything else|something else|anything more|something more|is that all|is that everything/;
+const CJ_EAT_RE=/eat in or take ?away|take ?away or eat in|(to )?eat (it )?(in|here) or (to )?take (it )?away|for here or to go|is it to (eat in|take away)/;
+function cjMoreSay(cust){ cust.moreDone=true;
+  cust.moreLine=cust.more ? "Yes, "+CJ_ITEMS[cust.more].a+", please." : "No, thanks. That's all.";
+  if(cust.more && cust.items.indexOf(cust.more)<0) cust.items=cust.items.concat([cust.more]);
+  cust.lines.push(cust.moreLine); try{ cust.n.say(cust.moreLine); }catch(e){} }
+function cjEatSay(cust){ cust.eatDone=true;
+  cust.eatLine=cust.eatIn?"Eat in, please.":"Take away, please.";
+  cust.lines.push(cust.eatLine); try{ cust.n.say(cust.eatLine); }catch(e){} }
+function cjAfterAsk(cust){ if(!cust.moreDone) cjMore(); else if(!cust.eatDone) cjEat(); else cjPad(); }
+function _cjLast(cust){ return cust.lines[cust.lines.length-1]; }
 function cjMore(){
   const cust=SHIFT.cust; cust.st="more";
-  shopLine({ npc:cust.n, icon:_CJ_IC, sub:_JOB_SUB, text:cust.orderLine, hideText:cjHide(),
+  shopLine({ npc:cust.n, icon:_CJ_IC, sub:_JOB_SUB, text:_cjLast(cust), hideText:cjHide(),
+    info:"💬 <b>Your turn!</b> Ask the customer if they want <b>something more</b>.",
     italian:"Prima di scrivere l'ordine, chiedi al cliente se desidera qualcos'altro.",
     right:["Anything else?"], wrong:["Any else?","Something other?"],
-    ok:v=>/anything else|something else|would you like anything else|is that all|anything more|is that everything/.test(v),
-    ph:"Anything ...?", model:"Anything else?", hint:"<b>Anything else?</b>",
-    onErr:_jobE, next:()=>{
-      cust.moreLine=cust.more ? "Yes, "+CJ_ITEMS[cust.more].a+", please." : "No, thanks. That's all.";
-      if(cust.more && cust.items.indexOf(cust.more)<0) cust.items=cust.items.concat([cust.more]);
-      cust.lines.push(cust.moreLine); try{ cust.n.say(cust.moreLine); }catch(e){}
-      cjEat(); } }); }
+    ok:v=>CJ_MORE_RE.test(v), ph:"Anything ...?", model:"Anything else?", hint:"<b>Anything else?</b>",
+    alt:cust.eatDone ? [] : [{ re:CJ_EAT_RE, go:()=>{ cjEatSay(cust); cjMore(); } }],
+    onErr:_jobE, next:()=>{ cjMoreSay(cust); cjAfterAsk(cust); } }); }
 function cjEat(){
   const cust=SHIFT.cust; cust.st="eat";
-  shopLine({ npc:cust.n, icon:_CJ_IC, sub:_JOB_SUB, text:cust.moreLine, hideText:cjHide(),
+  shopLine({ npc:cust.n, icon:_CJ_IC, sub:_JOB_SUB, text:_cjLast(cust), hideText:cjHide(),
+    info:"💬 <b>Your turn!</b> Ask the customer if they want to eat <b>here</b> or take the food <b>away</b>.",
     italian:"Chiedi al cliente se mangia qui o se porta via.",
     right:["Eat in or take away?"], wrong:["Eat in or take off?","Eat or take away?"],
-    ok:v=>/eat in or take ?away|take ?away or eat in|(to )?eat (it )?(in|here) or (to )?take (it )?away|for here or to go|is it to (eat in|take away)/.test(v),
-    ph:"Eat in or ...?", model:"Eat in or take away?", hint:"<b>Eat in</b> or <b>take away</b>?",
-    onErr:_jobE, next:()=>{
-      cust.eatLine=cust.eatIn?"Eat in, please.":"Take away, please.";
-      cust.lines.push(cust.eatLine); try{ cust.n.say(cust.eatLine); }catch(e){}
-      cjPad(); } }); }
+    ok:v=>CJ_EAT_RE.test(v), ph:"Eat in or ...?", model:"Eat in or take away?", hint:"<b>Eat in</b> or <b>take away</b>?",
+    alt:cust.moreDone ? [] : [{ re:CJ_MORE_RE, go:()=>{ cjMoreSay(cust); cjEat(); } }],
+    onErr:_jobE, next:()=>{ cjEatSay(cust); cjAfterAsk(cust); } }); }
 /* 3 · il taccuino delle ordinazioni */
 function cjPad(){
   const cust=SHIFT.cust; cust.st="pad"; jobHud();
@@ -75429,8 +75538,11 @@ function cjPad(){
      errore il cliente lo ripete piu' piano; dopo due errori si va avanti
      senza vedere la risposta (c'e' sempre il 🔊 in alto) */
   if(yrEnglish()){
-    mktTyped({ npc:cust.n, icon:"\u{1F4DD}", sub:_JOB_SUB, text:cust.lines.join(" "), hideText:cjHide(),
-      info:"\u{1F4DD} <b>Order pad</b>: listen and write the order in English. \u{1F50A} = listen again.",
+    /* 7 dic: all'Anno 3 il cliente dice solo l'ultima risposta («Eat in,
+       please.»); l'ordine intero col pulsante qui sotto */
+    const lisB='<button type="button" onclick="cjListen(true)" style="margin-top:6px;cursor:pointer;border:1px solid #c9b48f;background:#f6ecd6;color:#2b2318;border-radius:8px;padding:3px 10px;font:600 14px system-ui,sans-serif">🔊 Listen to the order again</button>';
+    mktTyped({ npc:cust.n, icon:"\u{1F4DD}", sub:_JOB_SUB, text:cust.y>=3 ? _cjLast(cust) : cust.lines.join(" "), hideText:cjHide(),
+      info:"\u{1F4DD} <b>Order pad</b>: listen and write the order in English.<br>"+lisB,
       italian:"Scrivi sul taccuino, in inglese, quello che ha chiesto il cliente: per esempio «a … and a …»."+(cust.more?" Ricordati anche quello che ha aggiunto.":""),
       ph:"a ... and a ...", model:cjSay(all), noModel:true, hint:"\u{1F50A} Listen again and write <b>everything</b> the customer wants.",
       ok:v=>{ const g=cjParse(v); return g.length===all.length && all.every(k=>g.indexOf(k)>=0); },
@@ -75489,10 +75601,10 @@ function cjTotalAsk(){
   const sum=all.map(k=>gbp(cjP(k))).join(" + "), list=all.map(k=>CJ_ITEMS[k].emo+" "+CJ_ITEMS[k].en+" "+gbp(cjP(k))).join("<br>");
   const w1=t+(t%100>=50?-50:50), w2=all.length>1?t-cjP(all[all.length-1]):t+100;
   shopLine({ npc:cust.n, icon:"\u{1F9FE}", sub:_JOB_SUB, text:"Thank you! How much is that?",
-    info:list, italian:"Somma i prezzi e di' il totale: "+sum+".",
+    info:list+cjTotHtml(t), italian:"Di' il totale in inglese: "+gbp(t)+".",   // 7 dic: il totale e' scritto in cifre (Giacomo: «non si devono fare dei conti»)
     right:["That's "+priceWords(t)+"."], wrong:["That's "+priceWords(w1)+".","That's "+priceWords(w2)+"."],
     ok:v=>/that'?s|that is|it'?s|it is|the total is|altogether/.test(v) && jobPriceMatch(v,t), ph:"That's ...",
-    model:"That's "+priceWords(t)+".", hint:"That's <b>"+gbp(t)+"</b> ("+sum+").",
+    model:"That's "+priceWords(t)+".", hint:"That's <b>"+gbp(t)+"</b>.",
     onErr:_jobE, next:()=>{ if(cust.tw.short && !cust.shortDone) cjShort(); else jobCustHow(); } }); }   // 5e-3
 /* 7 · «Here you are. Enjoy!» */
 function cjEnjoy(){
@@ -75667,16 +75779,21 @@ function cjShort(){
   const all=cjAll(cust), t=cjSum(all), list=all.map(k=>CJ_ITEMS[k].emo+" "+CJ_ITEMS[k].en+" "+gbp(cjP(k))).join("<br>");
   const line="Oh no! I've only got "+priceWords(S.M)+". Sorry, I'll leave the "+CJ_ITEMS[S.d].en.toLowerCase()+".";
   const oth=all.filter(k=>k!==S.d), w2=t-cjP(oth[0])!==S.n ? t-cjP(oth[0]) : S.n+100;
-  shopLine({ npc:cust.n, icon:"👛", sub:_JOB_SUB, text:line, hideText:cjHide(), info:list,
-    italian:"Il cliente non ha abbastanza soldi e lascia una cosa: ascolta quale (🔊) e rifai il conto.",
+  shopLine({ npc:cust.n, icon:"👛", sub:_JOB_SUB, text:line, hideText:cjHide(), info:list+cjTotHtml(t,S.n),
+    italian:"Il cliente non ha abbastanza soldi e lascia una cosa: di' il nuovo totale.",
     right:["No problem. That's "+priceWords(S.n)+", then."],
     wrong:["No problem. That's "+priceWords(t)+", then.","No problem. That's "+priceWords(w2)+", then."],
     ok:v=>jobPriceMatch(v,S.n), ph:"No problem. That's ...", model:"No problem. That's "+priceWords(S.n)+", then.",
-    hint:"🔊 Listen again: what does the customer leave? Take its price away from <b>"+gbp(t)+"</b>.",
+    hint:"No problem. That's <b>"+gbp(S.n)+"</b>, then.",
     onErr:_jobE, next:()=>{
       cust.items=cust.items.filter(k=>k!==S.d); cjTrayDrop(S.d);
       cust.price=S.n; cust.noteP=S.M; cust.cash=true; cust.shortDone=true;
       jobCustHow(); } }); }
+/* 7 dic: il totale in cifre sotto lo scontrino (col nuovo, se il cliente lascia una cosa) */
+function cjTotHtml(t,t2){
+  const st="border-top:1px dashed #b9a98a;margin-top:5px;padding-top:4px;font-weight:800;font-size:1.08em";
+  return t2==null ? '<div style="'+st+'">TOTAL '+gbp(t)+'</div>'
+    : '<div style="'+st+'"><s style="opacity:.55">TOTAL '+gbp(t)+'</s><br>NEW TOTAL '+gbp(t2)+'</div>'; }
 /* · exact (fifty): «Is that OK?» prima di dare la banconota */
 function cjFifty(){
   const cust=SHIFT.cust; cust.st="exactq"; jobHud();
@@ -75695,7 +75812,7 @@ function cjRelease(cust){
   if(SHIFT.on && SHIFT.queue.length && SHIFT.queue[0].n) _jobPromote();
   jobHud(); }
 function cjExit(cust){
-  const away=()=>{ const D=CJ_DOORS[Math.floor(Math.random()*CJ_DOORS.length)];
+  const away=()=>{ const DS=cjB().doors, D=DS[Math.floor(Math.random()*DS.length)];
     jobCustWalk(D,()=>_jobDrop(cust),cust); };
   const go=()=>{
     cust.relT=setTimeout(()=>cjRelease(cust),1200);                   // il prossimo puo' avvicinarsi quando lui si e' scostato
@@ -75705,7 +75822,7 @@ function cjExit(cust){
       cust.table=ti; const T=CJ_TABLES[ti];
       jobCustWalk(T.a,()=>{ if(!_jobLive(cust)) return;
         _jobStep(cust,{ x:T.x, z:T.z },()=>{
-          try{ const C=CAFE_XZ, p=cust.n.carrier.position; cust.n.carrier.rotation.y=Math.atan2(C.x+CJ_TABLE_C.x-p.x,C.z+CJ_TABLE_C.z-p.z)+NPC_FACE_OFFSET;
+          try{ const C=cjB(), p=cust.n.carrier.position; cust.n.carrier.rotation.y=Math.atan2(C.x+CJ_TABLE_C.x-p.x,C.z+CJ_TABLE_C.z-p.z)+NPC_FACE_OFFSET;
             cust.n.baseYaw=cust.n.carrier.rotation.y; cust.n.watch=false; }catch(e){}
           cjFoodOnTable(cust,T);
           /* 7 dic: consuma davvero (morsi e sorsi); poi via, e il vassoio coi piatti vuoti sparisce poco dopo */
@@ -75948,7 +76065,7 @@ function cjHudLine(){
      sul vassoio, con le loro icone, e il 🔊 per farselo ripetere */
   const list=cu && cu.cafe ? cu.tray.map(k=>CJ_ITEMS[k].emo).join(" ") : "";
   const lis=' <button type="button" onclick="cjListen(true)" style="pointer-events:auto;cursor:pointer;border:1px solid #c9b48f;background:#f6ecd6;color:#2b2318;border-radius:8px;padding:1px 8px;font:600 13px system-ui,sans-serif">\u{1F50A} Listen again</button>';
-  const what=!cu ? (till?" · wait for the customers":(CJ.behind?" · go to the <b>till</b>, by the coffee machine":" · go <b>behind the counter</b> (next to Rosa)"))
+  const what=!cu ? (till?" · wait for the customers":(CJ.behind?" · go to the <b>till</b>, by the coffee machine":" · go <b>behind the counter</b> (next to "+cjB().bossName+")"))
     : (cu.st==="in"||cu.st==="coming") ? " · ☕ a customer is coming"
     : cu.st==="prep" ? " · \u{1F37D}️ on the tray: <b>"+cu.tray.length+"/"+cjAll(cu).length+"</b> "+list+lis
     : cu.st==="cjmind" ? " · 🤔 the customer is talking to you: <b>listen</b>"
@@ -79982,7 +80099,7 @@ function tlAutoGo(P,Rpre){
     [{ label:"OK", cls:"primary", act:()=>tlAutoAsk() }]);
   box("The fare for "+dove+" is "+priceWords(c)+". It will be charged to your card. Shall we go?",
     "La corsa costa "+gbp(c)+(R.tour?" (£"+(tlAutoF().id==="turbo"?10:5)+" a giro)":" (£3 + £1 ogni 50 m"+(tlAutoF().id==="turbo"?", doppio per The Beast":"")+")")+": si paga con la carta. Partiamo?",
-    [{ label:"\u{1F4B3} Yes, let's go!", cls:"primary", act:()=>moneyPay({ npc:null, icon:"\u{1F4B3}", sub:nm, tot:c, cash:false, what:nm+" \u00b7 "+dove,
+    [{ label:"\u{1F4B3} Yes, let's go!", cls:"primary", act:()=>moneyPay({ npc:null, icon:"\u{1F4B3}", sub:nm, tot:c, cash:false, noGesture:true, what:nm+" \u00b7 "+dove,
         fail:()=>tlAutoAsk(), done:res=>{ toast("\u{1F4B3} "+gbp(c)+" \u00b7 saldo "+gbp(res.after!=null?res.after:moneyBal()),3200); _tlAutoGoNow(P,R); } }) },
      { label:"No, thanks.", cls:"ghost", act:()=>tlAutoAsk() }]);
 }
