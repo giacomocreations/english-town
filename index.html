@@ -74731,6 +74731,7 @@ function jobCustWalk(P,done,cust){
 function jobCustGone(){
   const cust=SHIFT.cust; if(!cust) return; SHIFT.cust=null;
   try{ if(NAV.label===cust.navL){ NAV.target=null; NAV.label=""; } }catch(e){}
+  try{ if(cust.cafe && cust.bag) cjFoodGone(cust); }catch(e){}         // 7 dic: il sacchetto se ne va con lui (non resta a mezz'aria)
   try{ cust.n && cust.n.dispose(); }catch(e){}
   if(cust.note && cust.note.dispose){ try{ cust.note.dispose(); }catch(e){} cust.note=true; }   // 6 dic: la banconota non resta sul bancone se il cliente se ne va
   if(SHIFT.on && SHIFT.queue.length && SHIFT.queue[0].n) _jobPromote();   // 5c-6: tocca a chi guardava la merce
@@ -75009,22 +75010,25 @@ function jobCustDisc(){
       jobCustHow(); } });
 }
 /* 6 · «I'll take them» -> «Cash or card?» (Anno 3: «How would you like to pay?») */
-function jobCustHow(){
+function jobCustHow(said){
   const cust=SHIFT.cust; cust.st="how"; const O=_jobO(cust);
+  const pay=()=>jobCustToPos(()=>{ cust.st=cust.cash?"change":"card"; jobCustPay(); });
+  if(cust.cafe && cust.howDone){ pay(); return; }                       // 7 dic: «By card, please.» l'aveva gia' detto
+  const alt=cust.cafe ? [{ re:CJ_EAT_RE, go:()=>{ cjEatSay(cust); jobCustHow(cust.eatLine); } }] : [];
   if(cust.y>=3){
-    shopLine({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:cust.cafe?"OK, thanks.":"OK, I'll take "+O+".",
+    shopLine({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:cust.cafe?(said||"OK, thanks."):"OK, I'll take "+O+".", alt,
       italian:"Chiedi al cliente come vuole pagare, nel modo più gentile (Anno 3: niente «Cash or card?»).",
       right:["How would you like to pay?"], wrong:["Cash or card?","How do you like to pay?"],
       ok:v=>/how would you like to pay/.test(v), ph:"How would you ...?", model:"How would you like to pay?",
       hint:"<b>How would you like to pay?</b> (più gentile di «Cash or card?»)",
-      onErr:_jobE, next:()=>jobCustToPos(()=>{ cust.st=cust.cash?"change":"card"; jobCustPay(); }) });
+      onErr:_jobE, next:pay });
     return; }
-  shopLine({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:cust.cafe?"OK, thanks.":"OK, I'll take "+O+".",
+  shopLine({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:cust.cafe?(said||"OK, thanks."):"OK, I'll take "+O+".", alt,
     italian:"Chiedi al cliente come vuole pagare: in contanti o con la carta.",
     right:["Cash or card?"], wrong:["Money or card?","Cash or paper?"],
     ok:v=>/cash or card|card or cash|how (would you like to|do you want to|are you going to) pay|how are you paying/.test(v),
     ph:"... or ...?", model:"Cash or card?", hint:"<b>Cash</b> or <b>card</b>?",
-    onErr:_jobE, next:()=>jobCustToPos(()=>{ cust.st=cust.cash?"change":"card"; jobCustPay(); }) });
+    onErr:_jobE, next:pay });
 }
 /* il pagamento: carta (il POS) o contanti (il resto) */
 function jobCustNote(p){ const N=[500,1000,2000,5000,10000]; let i=N.findIndex(v=>v>=p);
@@ -75637,11 +75641,12 @@ function cjGreet(){
     hint:"Hello! <b>What would you like?</b> («What do you like?» vuol dire «che cosa ti piace?»)",
     onErr:_jobE, next:()=>cjFirst() }); }
 /* 2 · l'ordine: dall'Anno 3 anche «Anything else?» e «Eat in or take away?» */
-function cjOrder(){
+function cjOrder(silent){
   const cust=SHIFT.cust, y=cust.y;
   cust.orderLine=(cust.sorry?"Oh, sorry! ":"")+(cust.havePre||"")+(y<=1?"Can I have ":y===2?"Could I have ":"I'd like ")+cjSay(cust.items)+(y>=3?", please.":", please?");   // 5e-3: dopo «say that again» / «Have you got…?»
   cust.sorry=false;
   cust.lines=[cust.orderLine];
+  if(silent) return;                       // 7 dic: l'ha gia' detto (in fretta) e l'hai capito: niente da ripetere
   try{ cust.n.say(cust.orderLine); }catch(e){}
   if(y>=3) cjAfterAsk(cust); else cjPad(); }
 /* 7 dic 2026 (Giacomo: «quando, per le seconde e le terze, viene chiesto se
@@ -75663,9 +75668,25 @@ function cjMoreSay(cust){ cust.moreDone=true;
   cust.moreLine=cust.more ? "Yes, "+CJ_ITEMS[cust.more].a+", please." : "No, thanks. That's all.";
   if(cust.more && cust.items.indexOf(cust.more)<0) cust.items=cust.items.concat([cust.more]);
   cust.lines.push(cust.moreLine); try{ cust.n.say(cust.moreLine); }catch(e){} }
-function cjEatSay(cust){ cust.eatDone=true;
+function cjEatSay(cust){
   cust.eatLine=cust.eatIn?"Eat in, please.":"Take away, please.";
-  cust.lines.push(cust.eatLine); try{ cust.n.say(cust.eatLine); }catch(e){} }
+  if(!cust.eatDone){ cust.eatDone=true; cust.lines.push(cust.eatLine); }
+  try{ cust.n.say(cust.eatLine); }catch(e){} }
+/* 7 dic 2026 (Giacomo: «se dico eat in or take away quando si aspetta cash
+   or card, deve andare bene lo stesso, idem al contrario»). Le due domande
+   si possono fare in tutti e due i posti:
+   · al passo di «Anything else?» / «Eat in or take away?» (Anno 3) la
+     domanda del pagamento («How would you like to pay?», la stessa che
+     vale dopo il totale) ha la sua risposta («By card, please.»), poi si
+     torna alla domanda di quel passo; dopo il totale non la si rifa';
+   · dopo il totale, «Eat in or take away?» (anche negli Anni 1-2, dove il
+     cliente non l'aveva mai sentita) ha la sua risposta, e poi si chiede
+     come paga. */
+function cjHowRe(cust){ return cust.y>=3 ? /how would you like to pay/ : /cash or card|card or cash|how (would you like to|do you want to|are you going to) pay|how are you paying/; }
+function cjHowSay(cust){ cust.howDone=true;
+  cust.howLine=cust.cash ? "Cash, please." : (cust.y>=3?"By card, please.":"Card, please.");
+  cust.lines.push(cust.howLine); try{ cust.n.say(cust.howLine); }catch(e){} }
+function cjHowAlt(cust,again){ return (cust.howDone || cust.tw.short) ? [] : [{ re:cjHowRe(cust), go:()=>{ cjHowSay(cust); again(); } }]; }
 function cjAfterAsk(cust){ if(!cust.moreDone) cjMore(); else if(!cust.eatDone) cjEat(); else cjPad(); }
 function _cjLast(cust){ return cust.lines[cust.lines.length-1]; }
 function cjMore(){
@@ -75675,7 +75696,7 @@ function cjMore(){
     italian:"Prima di scrivere l'ordine, chiedi al cliente se desidera qualcos'altro.",
     right:["Anything else?"], wrong:["Any else?","Something other?"],
     ok:v=>CJ_MORE_RE.test(v), ph:"Anything ...?", model:"Anything else?", hint:"<b>Anything else?</b>",
-    alt:cust.eatDone ? [] : [{ re:CJ_EAT_RE, go:()=>{ cjEatSay(cust); cjMore(); } }],
+    alt:(cust.eatDone ? [] : [{ re:CJ_EAT_RE, go:()=>{ cjEatSay(cust); cjMore(); } }]).concat(cjHowAlt(cust,cjMore)),
     onErr:_jobE, next:()=>{ cjMoreSay(cust); cjAfterAsk(cust); } }); }
 function cjEat(){
   const cust=SHIFT.cust; cust.st="eat";
@@ -75684,7 +75705,7 @@ function cjEat(){
     italian:"Chiedi al cliente se mangia qui o se porta via.",
     right:["Eat in or take away?"], wrong:["Eat in or take off?","Eat or take away?"],
     ok:v=>CJ_EAT_RE.test(v), ph:"Eat in or ...?", model:"Eat in or take away?", hint:"<b>Eat in</b> or <b>take away</b>?",
-    alt:cust.moreDone ? [] : [{ re:CJ_MORE_RE, go:()=>{ cjMoreSay(cust); cjEat(); } }],
+    alt:(cust.moreDone ? [] : [{ re:CJ_MORE_RE, go:()=>{ cjMoreSay(cust); cjEat(); } }]).concat(cjHowAlt(cust,cjEat)),
     onErr:_jobE, next:()=>{ cjEatSay(cust); cjAfterAsk(cust); } }); }
 /* 3 · il taccuino delle ordinazioni */
 function cjPad(){
@@ -75860,12 +75881,35 @@ function cjQuiet(){
   const cust=SHIFT.cust; cust.st="quiet"; cust.quietOn=true; jobHud();
   const line=cjFirstLine(cust); cust.lines=[line];
   shopLine({ npc:cust.n, icon:_CJ_IC, sub:_JOB_SUB, text:line, hideText:cjHide(), ttsOpts:CJ_QUIET,
-    italian:"Il cliente parla piano e in fretta: non si capisce. Chiedigli gentilmente di ripetere.",
+    italian:"Il cliente parla piano e in fretta. Se non hai capito, chiedigli gentilmente di ripetere; se hai capito, rispondi pure.",
     right:["Sorry, could you say that again, please?"], wrong:["Sorry, could you said that again?","What you say?"],
     ok:v=>/(say|repeat) (that|it)|say again|repeat|speak up|louder|pardon|more slowly|didn'?t (hear|catch|understand)|come again/.test(v),
+    alt:cjQuietAlt(cust),
     ph:"Sorry, could you ...?", model:"Sorry, could you say that again, please?",
     hint:"Sorry, could you <b>say that again</b>, please?",
     onErr:_jobE, next:()=>{ cust.quietOn=false; cust.quietDone=true; cust.sorry=true; cjFirst(); } }); }
+/* 7 dic 2026 (Giacomo: «quando parlano veloce ma vengono capiti lo stesso,
+   devi accettare la risposta giusta»): oltre a «Sorry, could you say that
+   again?» vale la risposta che si darebbe se avesse parlato normale:
+   · «Have you got any…?» -> sì o no, giusto secondo il menu;
+   · l'ordine -> «Of course!», l'ordine ripetuto («a tea and a muffin»)
+     o, all'Anno 3, «Anything else?» / «Eat in or take away?».
+   Il cliente non ripete: si va avanti come se l'avessi sentito bene. */
+function cjQuietAlt(cust){
+  const ok=()=>{ cust.quietOn=false; cust.quietDone=true; cust.sorry=false; jobHud(); };
+  if(cust.tw.have && cust.hv && !cust.haveDone){
+    const yes=cust.hv.yes;
+    return [{ re:{ test:v=>cjYesNo(v)===(yes?"yes":"no") && (yes || /haven'?t|have not|don'?t|do not|\bno\b|afraid|not on the menu|run out|sold out|not today/.test(v)) },
+      go:()=>{ ok(); cust.haveDone=true; cust.havePre=yes?"Great! ":"Oh, OK. Never mind. "; cjOrder(); } }]; }
+  const heard=()=>{ ok(); cjOrder(true); };
+  const L=[];
+  if(cust.y>=3) L.push({ re:CJ_MORE_RE, go:()=>{ heard(); cjMoreSay(cust); cjAfterAsk(cust); } },
+                       { re:CJ_EAT_RE, go:()=>{ heard(); cjEatSay(cust); cjAfterAsk(cust); } });
+  L.push({ re:{ test:v=>{ const g=cjParse(v); return g.length===cust.items.length && cust.items.every(k=>g.indexOf(k)>=0); } },
+           go:()=>{ heard(); if(cust.y>=3) cjAfterAsk(cust); else cjPrepStart(); } },
+         { re:/^(yes,? |ok(ay)?,? )?(of course|sure|certainly|no problem|coming (right )?up|right away|ok(ay)?|great|perfect|(just )?a moment)\b/,
+           go:()=>{ heard(); if(cust.y>=3) cjAfterAsk(cust); else cjPad(); } });
+  return L; }
 /* · have: c'e' o non c'e' sul menu? */
 function cjHave(){
   const cust=SHIFT.cust; cust.st="have"; jobHud();
@@ -76180,31 +76224,36 @@ function cjEatAtGesto(cust,ms,done){                                  // il vecc
     cust.eatT=setTimeout(()=>{ if(!_jobLive(cust)) return;
       cjMouth(cust,m,()=>cjBite(m),next); },gap*0.4); };
   next(); }
-/* chi porta via: il sacchetto di carta (col bicchiere dentro) o solo il
-   bicchiere col coperchio; segue la mano destra; un sorso mentre va via */
+/* chi porta via: il sacchetto di carta, con dentro il cibo e un bicchiere
+   col coperchio per ogni bevanda (che spuntano dal sacchetto); segue la
+   mano destra.
+   7 dic 2026 (Giacomo: «quando vanno via col take away non hanno più la
+   busta»): chi aveva preso solo da bere usciva col bicchiere in mano e
+   senza sacchetto (e con due bevande ne portava una sola); ora il
+   sacchetto c'e' sempre, coi bicchieri dentro. */
 function cjTakeAway(cust){
   const n=cust.n, ids=cust.items.slice(), drinks=ids.filter(k=>CJ_DRINKS.indexOf(k)>=0), food=ids.filter(k=>CJ_DRINKS.indexOf(k)<0);
   (cust.food||[]).forEach(m=>{ try{ m.dispose(); }catch(e){} }); cust.food=[];
   if(!n || !n.holder) return;
   const M=(k,h)=>CJ.st[k]||(CJ.st[k]=mat("cjm_"+k,h));
   const g=new BABYLON.TransformNode("cjTA",scene), H=_eatHandOf(n.holder);
-  const cup=par=>{ const c=new BABYLON.TransformNode("cjTAc",scene); c.parent=par;
-    const a=BABYLON.MeshBuilder.CreateCylinder("cjta",{ diameterTop:0.085, diameterBottom:0.062, height:0.13, tessellation:14 },scene); a.material=M(drinks[0]==="oj"?"taO":"taW",drinks[0]==="oj"?"#f6c26b":"#f4f1ea"); a.parent=c; a.position.y=0.065; a.isPickable=false;
+  const cup=(par,k)=>{ const c=new BABYLON.TransformNode("cjTAc",scene); c.parent=par;
+    const a=BABYLON.MeshBuilder.CreateCylinder("cjta",{ diameterTop:0.085, diameterBottom:0.062, height:0.13, tessellation:14 },scene); a.material=M(k==="oj"?"taO":"taW",k==="oj"?"#f6c26b":"#f4f1ea"); a.parent=c; a.position.y=0.065; a.isPickable=false;
     const l=BABYLON.MeshBuilder.CreateCylinder("cjta",{ diameter:0.09, height:0.014, tessellation:14 },scene); l.material=M("taL","#3b2a20"); l.parent=c; l.position.y=0.137; l.isPickable=false;
     const s=BABYLON.MeshBuilder.CreateCylinder("cjta",{ diameter:0.07, height:0.04, tessellation:10 },scene); s.material=M("taS","#c9a27a"); s.parent=c; s.position.y=0.05; s.isPickable=false;   // la fascetta di cartone
     return c; };
-  let bag=null, hand=null;
-  if(food.length){ bag=BABYLON.MeshBuilder.CreateBox("cjBag",{ width:0.2, height:0.26, depth:0.12 },scene); bag.material=M("bag","#b98b5a"); bag.parent=g; bag.position.y=-0.17; bag.isPickable=false;
-    const fl=BABYLON.MeshBuilder.CreateBox("cjBagF",{ width:0.2, height:0.04, depth:0.06 },scene); fl.material=M("bagF","#a77a4c"); fl.parent=bag; fl.position.set(0,0.15,0.02); fl.rotation.x=0.4; fl.isPickable=false;
-    if(drinks.length){ const c=cup(bag); c.position.set(0.04,0.09,-0.02); } }
-  else if(drinks.length) hand=cup(g);
+  const bag=BABYLON.MeshBuilder.CreateBox("cjBag",{ width:0.2, height:0.26, depth:0.12 },scene); bag.material=M("bag","#b98b5a"); bag.parent=g; bag.position.y=-0.17; bag.isPickable=false;
+  const fl=BABYLON.MeshBuilder.CreateBox("cjBagF",{ width:0.2, height:0.04, depth:0.06 },scene); fl.material=M("bagF","#a77a4c"); fl.parent=bag; fl.position.set(0,0.15,0.02); fl.rotation.x=0.4; fl.isPickable=false;
+  const D2=drinks.slice(0,2);
+  D2.forEach((k,i)=>{ const c=cup(bag,k); c.position.set(D2.length>1?(i?-0.05:0.05):0.04,0.09,-0.02); });
   cust.bag=g;
   const sip=false;                                                     // 7 dic: niente sorso (il gesto non va bene con tutti i modelli)
-  cust.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || !H || cust.sipHeld) return;
-    try{ _eatChain(H); const w=H.getAbsolutePosition(), ry=n.carrier.rotation.y;
-      if(hand){ const pp=posPropPose(H,"card"); if(pp){ g.position.copyFrom(pp.p); g.position.y-=0.05; } else g.position.copyFrom(w); }
-      else g.position.set(w.x,w.y,w.z);
-      g.rotation.set(0,ry,0); }catch(e){} });
+  /* senza l'osso della mano: al fianco destro, all'altezza della mano */
+  const side=()=>{ const P=n.carrier.position, ry=n.carrier.rotation.y-NPC_FACE_OFFSET;
+    g.position.set(P.x+Math.cos(ry)*0.3,P.y+0.8,P.z-Math.sin(ry)*0.3); };
+  cust.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed() || cust.sipHeld) return;
+    try{ if(H){ _eatChain(H); const w=H.getAbsolutePosition(); g.position.set(w.x,w.y,w.z); } else side();
+      g.rotation.set(0,n.carrier.rotation.y,0); }catch(e){ try{ side(); }catch(er){} } });
   if(sip) cust.sipT=setTimeout(()=>{ if(!_jobLive(cust) || !cust.bag) return;
     /* il sorso: per il gesto il bicchiere fa da «tazza» */
     cjMouth(cust,{ __held:g, __liq:null, __free:true },()=>{},()=>{}); },1800); }
@@ -76229,7 +76278,7 @@ function cjHide(){
   if(!CJ.noVoice){ CJ.noVoice=true; toast("\u{1F507} Nessuna voce inglese su questo dispositivo: le frasi del cliente appaiono scritte.",5000); }
   return false; }
 function cjListen(slow){ const c=SHIFT.cust; if(!c || !c.cafe || !c.n || !c.lines || !c.lines.length) return;
-  const said=c.lines.filter(l=>!/^(eat in|take away)/i.test(l)).join(" ");
+  const said=c.lines.filter(l=>!/^(eat in|take away|cash, please|by card|card, please)/i.test(l)).join(" ");
   try{ c.n.say(said,c.quietOn?CJ_QUIET:(slow?{ rate:0.75 }:undefined)); }catch(e){} }
 
 /* ---------- la riga in alto ---------- */
