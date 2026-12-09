@@ -26894,8 +26894,12 @@ function buildCinema(){
     const P=[], B=(w,h,d,x,y,z,m,rx)=>{ const b=BABYLON.MeshBuilder.CreateBox("cst",{width:w,height:h,depth:d},scene);
       b.position.set(x,y,z); if(rx) b.rotation.x=rx; b.material=m; P.push(b); return b; };
     B(0.16,0.34,0.16,0,0.17,0.02,blk);                       // piede
-    B(0.70,0.10,0.52,0,0.38,0,blk);                          // telaio seduta
-    B(0.66,0.13,0.52,0,0.49,-0.02,vel);                      // cuscino
+    /* 9 dic 2026 (Giacomo: «la seduta delle sedie e' troppo lunga, hanno le
+       gambe dentro la sedia»): il cuscino arrivava a 0.28 davanti al centro e
+       le ginocchia degli spettatori stanno a ~0.24, quindi gli stinchi
+       scendevano DENTRO la seduta. Ora finisce a 0.16: le gambe pendono davanti. */
+    B(0.70,0.10,0.36,0,0.38,0.05,blk);                       // telaio seduta
+    B(0.66,0.13,0.40,0,0.49,0.04,vel);                       // cuscino
     B(0.66,0.72,0.12,0,0.92,0.27,vel,0.16);                  // schienale (inclinato indietro)
     B(0.58,0.58,0.04,0,0.93,0.21,vel2,0.16);                 // pannello cucito
     const top=BABYLON.MeshBuilder.CreateCylinder("cst",{diameter:0.16,height:0.68,tessellation:12},scene);
@@ -46559,6 +46563,15 @@ LEXPROPS.cinBoxOffice=function(id,o){ const r=new BABYLON.TransformNode(id,scene
   lpBox(r,0.44,0.02,0.02,"#ffe7a0",px,top+0.58,0.2,"#b09040");                    // lampadina della vetrina
   /* bicchieri e secchielli pronti */
   [[-0.72,0.05],[-0.60,0.12]].forEach(q=>{ lpCyl(r,0.12,0.18,"#c0392b",q[0],top+0.09,q[1]); lpCyl(r,0.125,0.04,"#f6f1e2",q[0],top+0.12,q[1]); });
+  /* 💳 7 dic 2026 (Giacomo: «manca il POS al cinema, aggiungi (copia dagli
+     altri posti) e fallo avvicinare per pagare»): lo stesso lettore del caffe',
+     sul bordo del banco verso il cliente. Il nodo «posReader» lo trova
+     posReaderNear, quindi moneyPay ti fa avvicinare (posApproach) e la carta
+     va sul lettore (o la banconota sul banco). La base e' girata di -90
+     gradi: la sua +x locale (il lato cliente, per posReaderNear) e' il +z del banco. */
+  { const rd=new BABYLON.TransformNode(id+"rd",scene); rd.parent=r; rd.position.set(-0.05,top,D/2-0.10); rd.rotation.y=-Math.PI/2;
+    lpBox(rd,0.08,0.035,0.15,"#23272b",0,0.018,0); lpBox(rd,0.05,0.004,0.05,"#7fd08f",0,0.037,-0.03,"#2f7a3f");
+    const m=new BABYLON.TransformNode("posReader",scene); m.parent=rd; m.position.set(0,0.039,0); }
   return r; };
 LEXPROPS.mTable=function(id,o){ const r=new BABYLON.TransformNode(id,scene);
   lpCyl(r,0.52,0.05,"#2b2318",0,0.025,0);               // base
@@ -51532,7 +51545,7 @@ function showAudience(on){
   SHOW_AUD.forEach((a,i)=>{
     const S=SEATS[i], p=showSeatPos(S.row,S.seat);
     const n=spawnNPC({ id:"cin_aud_"+i, name:a.name, sub:"Watching the film", area:"cinema", parent:cinemaRoot,
-      model:a.model, height:a.h, snap:false, radius:1.3, x:p.x, z:p.z, face:Math.PI,
+      model:a.model, height:a.h, snap:false, radius:1.3, x:p.x, z:p.z, face:Math.PI, watch:false,   // 7 dic: aspettano il film, non si girano verso di te
       prompt:"\u{1F37F} Press <b>P</b> to talk to <b>"+a.name+"</b>",
       interact:nn=>DialogueBox.open({ npc:nn, icon:"\u{1F37F}", sub:"Watching the film",
         text:SHOW.seated ? "Shh! The film is on!" : ["Hi! I love this cinema. The films are short, but they're great!","Hello! I always come to the "+showTimeLabel()+" show.","Shh! The programme starts soon. Have you got your ticket?"][i%3],
@@ -76502,6 +76515,40 @@ function qSpeak(n,t){ return new Promise(res=>{
     p.then(ok=>setTimeout(done,ok?300:est)); setTimeout(done,est+6000); };
   go(); }); }
 function qWait(ms){ return new Promise(r=>setTimeout(r,ms)); }
+/* 💳 7 dic 2026 (Giacomo: «aggiungi il gesto del pagamento per gli NPC in tutti
+   i negozi, quindi calcola anche quei secondi»). Il cliente della fila paga
+   come i clienti del turno: se c'e' un lettore vicino (caffe', negozi) fa il
+   passo fino a davanti al lettore, si gira, e con la carta tocca il lettore
+   (beep) o posa la banconota sul bancone (la commessa la ritira); senza
+   lettore porge la carta in avanti. Si risolve a gesto FINITO, cosi' la
+   battuta dopo aspetta il pagamento. */
+function qStepTo(n,x,z,done){
+  const p=n.carrier.position; let fin=false;
+  try{ n.__noPin=true; n.play("Walk"); n.carrier.rotation.y=Math.atan2(x-p.x,z-p.z)+NPC_FACE_OFFSET; }catch(er){}
+  const sp=(typeof NPC_WALK_SPEED!=="undefined"&&NPC_WALK_SPEED)||1.1;
+  const end=()=>{ if(fin) return; fin=true; scene.onBeforeRenderObservable.remove(obs); try{ n.__noPin=false; n.play("Idle"); }catch(er){} done&&done(); };
+  const obs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed()){ fin=true; scene.onBeforeRenderObservable.remove(obs); return; }
+    const dt=Math.min((engine.getDeltaTime()||16)/1000,0.05), dx=x-p.x, dz=z-p.z, d=Math.hypot(dx,dz);
+    if(d<0.03){ end(); return; } const st=Math.min(sp*dt,d); p.x+=dx/d*st; p.z+=dz/d*st; });
+  setTimeout(end,5000); }
+function qNpcPay(e,kind){ return new Promise(res=>{
+  const n=e.n; if(!n || !n.holder) return res();
+  const V=BABYLON.Vector3, alive=()=>!!e.n && e.n===n && n.carrier && !n.carrier.isDisposed();
+  let over=false; const fin=()=>{ if(!over){ over=true; res(); } };
+  const gest=(T,f,lay)=>{ try{ posGesture({ root:n.holder, T, f, kind, keep:!lay, alive,
+      mid:()=>{ if(kind==="card" && qVol(n)>0.2){ try{ SFX.tap(); }catch(er){} } },
+      done:pr=>{ if(pr){ if(lay) setTimeout(()=>{ try{ pr.dispose(); }catch(er){} },1500); else try{ pr.dispose(); }catch(er){} } fin(); } }); }
+    catch(er){ fin(); }
+    setTimeout(fin,6000); };                                          // il pagamento non resta mai appeso
+  const P=n.carrier.position, R=posReaderNear(P,2.5);
+  if(!R){ const ry=n.carrier.rotation.y-NPC_FACE_OFFSET, f=new V(Math.sin(ry),0,Math.cos(ry)), T=P.add(f.scale(0.42)); T.y=P.y+1.0;
+    return gest(T,f,false); }
+  const inw=R.inw||new V(1,0,0);
+  qStepTo(n,R.x-inw.x*0.45,R.z-inw.z*0.45,()=>{ if(!alive()) return fin();
+    const P2=n.carrier.position; n.carrier.rotation.y=Math.atan2(R.x-P2.x,R.z-P2.z)+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y;
+    const T=kind==="card" ? R.add(new V(0,POS_HOVER,0)) : posNoteSpot(R,P2);
+    const f=new V(T.x-P2.x,0,T.z-P2.z); if(f.length()<1e-3) f.set(inw.x,0,inw.z); f.normalize();
+    gest(T,f,kind==="cash"); }); }); }
 function cqSay(site,n,t){ return qSpeak(n,t); }
 function cqMe(site){ return CQ[site].list.find(e=>e.me)||null; }
 /* 7 dic (Giacomo: «i customer in fila che ordinano, se ci sono io, non devono
@@ -76576,9 +76623,12 @@ async function cqServe(site,e){
   await cqSay(site,B,"Next, please!"); if(!ok()) return; await qWait(400); if(!ok()) return;
   await cqSay(site,e.n,"Hi! Can I have "+cjSay(e.items)+", please?"); if(!ok()) return;
   await qWait(ms*0.45); if(!ok()) return;                              // il barista prepara
-  const P=Math.round(e.items.reduce((t,k)=>t+cjP(k),0));
-  try{ const fake={ n:e.n, items:e.items.slice(), food:[] }; cjTakeAway(fake); e.bag=fake; }catch(er){}
-  await cqSay(site,B,"Here you are! That's "+priceWords(P)+"."); if(!ok()) return; await qWait(300); if(!ok()) return;
+  const P=Math.round(e.items.reduce((t,k)=>t+cjP(k),0)), cash=Math.random()<0.5;
+  await cqSay(site,B,"That's "+priceWords(P)+", please."); if(!ok()) return;
+  await cqSay(site,e.n,cash?"Here you are.":"By card, please."); if(!ok()) return;
+  await qNpcPay(e,cash?"cash":"card"); if(!ok()) return;              // 7 dic: il gesto del pagamento (carta o banconota)
+  try{ const fake={ n:e.n, items:e.items.slice(), food:[] }; cjTakeAway(fake); e.bag=fake; }catch(er){}   // il sacchetto dopo aver pagato (la mano e' libera)
+  await cqSay(site,B,"Thank you! Here you are. Enjoy!"); if(!ok()) return; await qWait(300); if(!ok()) return;
   await cqSay(site,e.n,"Thank you! Bye!"); if(!ok()) return;
   cqLeave(site,e); }
 function cqLeave(site,e){
@@ -76773,9 +76823,12 @@ async function sqServe(shop,e){
   await sqSay(shop,B,"Next, please!"); if(!ok()) return; await qWait(400); if(!ok()) return;
   await sqSay(shop,e.n,"Hi! I'd like "+(b.c.pl?"these ":"this ")+b.name+", please. How much "+(b.c.pl?"are they":"is it")+"?"); if(!ok()) return;
   await qWait(ms*0.15); if(!ok()) return;
+  const cash=Math.random()<0.5;
   await sqSay(shop,B,"That's "+priceWords(b.price)+", please. Would you like a bag?"); if(!ok()) return;
-  await sqSay(shop,e.n,"Yes, please. Here you are."); if(!ok()) return;
-  await qWait(ms*0.2); if(!ok()) return;                               // paga, la commessa prepara il sacchetto
+  await sqSay(shop,e.n,cash?"Yes, please. Here you are.":"Yes, please. Can I pay by card?"); if(!ok()) return;
+  if(!cash){ await sqSay(shop,B,"Of course."); if(!ok()) return; }
+  await qNpcPay(e,cash?"cash":"card"); if(!ok()) return;              // 7 dic: il gesto del pagamento
+  await qWait(ms*0.1); if(!ok()) return;                               // la commessa prepara il sacchetto
   try{ sqBag(shop,e); }catch(er){}
   await sqSay(shop,B,"Thank you! Have a nice day!"); if(!ok()) return;
   sqLeave(shop,e); }
