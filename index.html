@@ -27131,8 +27131,16 @@ const TTS={
     return this._MNAMES.test(n) || this._MURI.test(u); },
   /* voci che su QUESTO dispositivo hanno gia' fallito (v307, vedi say) */
   _ko:{},
+  /* 9 dic 2026 (Giacomo: «sul tablet non si sentono ancora, i dialoghi sono
+     muti»). Su iPad l'elenco delle voci contiene anche quelle «buffe» di
+     Apple (Albert, Bells, Whisper, Zarvox…: Whisper si sente appena): non si
+     usano mai. E su un tablet le voci alternative dei clienti (opts.vary)
+     sono solo quelle installate (localService): quelle di rete, se manca la
+     connessione o i dati vocali, restano mute senza dare errore. */
+  _NOVITA:/^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|pipe organ|superstar|trinoids|whisper|wobble|zarvox|deranged|hysterical)\b/i,
+  _touch(){ try{ return (navigator.maxTouchPoints||0)>0 && !(window.matchMedia && matchMedia("(pointer:fine)").matches); }catch(e){ return false; } },
   _pick(){ if(!this.available()) return;
-    const vs=(speechSynthesis.getVoices()||[]).filter(v=>!this._ko[this._vuri(v)]); if(!vs.length){
+    const vs=(speechSynthesis.getVoices()||[]).filter(v=>!this._ko[this._vuri(v)] && !this._NOVITA.test((v.name||"").trim())); if(!vs.length){
       this.voice=this.voiceF=this.voiceM=null; return; }
     const score=v=>{ const L=(v.lang||"").replace("_","-").toLowerCase(), g=/google/i.test(v.name||"");
       if(L.startsWith("en-gb")) return g?6:4;
@@ -27152,7 +27160,8 @@ const TTS={
     this.voiceF=pickGendered("f");
     this.voiceM=pickGendered("m");
     /* 7 dic: TUTTE le voci inglesi per genere (le varianti dei clienti, opts.vary) */
-    const allG=want=>vs.filter(v=>score(v)>0 && (want==="f"?this._isFemale(v):this._isMale(v))).sort((a,b)=>score(b)-score(a));
+    const tab=this._touch();
+    const allG=want=>vs.filter(v=>score(v)>0 && (want==="f"?this._isFemale(v):this._isMale(v)) && (!tab || v.localService!==false)).sort((a,b)=>score(b)-score(a));
     this.voicesF=allG("f"); this.voicesM=allG("m");
     /* v309h: le voci AMERICANE, per chi le chiede (opts.accent="us": la
        crew dello skatepark nel cypher). Stessa logica, punteggio rovesciato:
@@ -27223,7 +27232,7 @@ const TTS={
         const ss=speechSynthesis;
         /* stop di qualsiasi lettura precedente — solo se c'e' (vedi 1) */
         const occupato=!!(ss.speaking||ss.pending);
-        if(occupato){ ss.cancel(); TTS._cancelT=performance.now(); }
+        if(occupato){ ss.cancel(); TTS._cancelT=performance.now(); TTS._log("✖ cancel (nuova frase)",""); }
         try{ ss.resume(); }catch(e){}            // bug noto Chrome: puo' restare "in pausa" e muto
         /* v306: «got / gotten», «further / farther»: lo slash fra spazi si
            legge «or», non «slash» */
@@ -27278,20 +27287,23 @@ const TTS={
           else if(gen==="m"){ g=this.voiceUSM||this.voiceENM; if(!g){ g=this.voiceUS; pk=0.72; } }
           else g=this.voiceUS;
           v=g||null; if(opts.pitch==null) pit=pk; }
-        let done=false, rip=0; const fin=ok=>{ if(!done){ done=true; res(ok); } };
+        let done=false, rip=0, wd=null; const fin=ok=>{ if(!done){ done=true; clearTimeout(wd); res(ok); } };
+        // watchdog: alcuni Chrome non emettono onend se la scheda perde il focus (si riarma a ogni tentativo)
+        const arma=()=>{ clearTimeout(wd); wd=setTimeout(()=>fin(true), 2500+testo.length*90); };
         /* tentativo 0: la voce scelta; 1: voce di sistema en-GB; 2: en-US */
         const parla=(voce,tent)=>{
           if(done) return;
           if(my!==TTS._seq){ fin(false); return; }        // nel frattempo e' arrivata un'altra frase
           const u=new SpeechSynthesisUtterance(testo);
+          if(TTS._safe && tent===0) voce=null;            // 9 dic: modalita' sicura (vedi lo stallo qui sotto)
           if(voce) u.voice=voce;
           u.lang=(voce&&voce.lang)||((tent>=2||us)?"en-US":"en-GB");
           u.rate=opts.rate||TTS.rate; u.pitch=pit;
-          if(opts.volume!=null) u.volume=opts.volume;   // 5e-3 (7 dic 2026): il cliente del caffe' che parla piano
+          if(opts.volume!=null && !TTS._safe) u.volume=opts.volume;   // 5e-3 (7 dic 2026): il cliente del caffe' che parla piano
           let partita=false;
-          u.onstart=()=>{ partita=true; TTS._sbloccato=true; };
-          u.onend=()=>fin(true);
-          u.onerror=ev=>{ const err=(ev&&ev.error)||"";
+          u.onstart=()=>{ partita=true; TTS._sbloccato=true; TTS._stalli=0; TTS._log("▶ start",testo); };
+          u.onend=()=>{ TTS._log("■ end",testo); fin(true); };
+          u.onerror=ev=>{ const err=(ev&&ev.error)||""; TTS._log("✘ "+(err||"error"),testo);
             /* 9 dic 2026 (Giacomo: «su tablet non si sentono più le voci del
                barista, cliente, avatar, ma anche commesso»). Con le file
                intorno qualcuno parla quasi sempre, quindi quasi ogni battuta
@@ -27306,10 +27318,26 @@ const TTS={
               parla(null,tent+1); return; }
             if(err==="not-allowed"){ TTS._sbloccato=false; TTS._tentSblocco=0; }
             fin(false); };
-          ss.speak(u);
+          TTS._log("→ speak"+(voce?" ["+voce.name+"]":" [sistema "+u.lang+"]")+(u.volume<1?" vol "+(+u.volume).toFixed(2):""),testo);
+          ss.speak(u); arma();
+          /* 9 dic 2026 — LO STALLO. Su tablet il motore vocale puo' restare
+             incastrato: la frase entra in coda, non parte, non da' errore e
+             da li' in poi tutto e' muto (anche le finestre). Dopo 3 s senza
+             onstart (tutti i motori in uso lo danno: Chrome, Safari,
+             Android) si svuota la coda e si riprova con la voce di sistema. Due stalli di fila
+             = modalita' sicura per il resto della partita (voce di sistema,
+             volume pieno). */
+          setTimeout(()=>{
+            if(done||partita||my!==TTS._seq) return;
+            let sp=false, pe=false; try{ sp=ss.speaking; pe=ss.pending; }catch(e){}
+            TTS._log("⏸ stallo (speaking "+sp+", pending "+pe+")",testo);
+            u.onstart=u.onend=u.onerror=null;
+            TTS._stalli=(TTS._stalli||0)+1; if(TTS._stalli>=2 && !TTS._safe){ TTS._safe=true; TTS._log("⚠ modalita' sicura",""); }
+            try{ ss.cancel(); TTS._cancelT=performance.now(); }catch(e){}
+            if(tent>=2){ fin(false); return; }
+            setTimeout(()=>{ try{ ss.resume(); }catch(e){} try{ parla(null,tent+1); }catch(e){ fin(false); } }, TTS._dopoCancel());
+          }, 3000);
         };
-        // watchdog: alcuni Chrome non emettono onend se la scheda perde il focus
-        setTimeout(()=>fin(true), 2500+testo.length*90);
         /* 9 dic: dopo un cancel (questo o uno appena fatto da stop()) si
            aspetta che il motore l'abbia davvero eseguito: 90 ms non bastano
            sui tablet */
@@ -27319,12 +27347,16 @@ const TTS={
       }catch(e){ res(false); }
     }); },
   /* quanto manca perche' l'ultimo cancel() sia passato (sui tablet arriva in ritardo) */
-  _cancelT:0,
+  _cancelT:0, _stalli:0, _safe:false,
+  /* 9 dic: diario della voce (le ultime 40 cose successe), per il pannello 🔊 di prova */
+  _log(k,x){ const L=this._L||(this._L=[]); let s=false,p=false; try{ s=speechSynthesis.speaking; p=speechSynthesis.pending; }catch(e){}
+    L.push({ t:performance.now(), k:k, x:String(x||"").slice(0,48), s:s, p:p }); if(L.length>40) L.shift();
+    if(this._dbgDraw) try{ this._dbgDraw(); }catch(e){} },
   _dopoCancel(){ const d=performance.now()-(this._cancelT||0); return d<350 ? Math.ceil(350-d) : 0; },
   /* 9 dic: cancel() solo se c'e' davvero qualcosa da fermare: un cancel a
      vuoto, sui tablet, si portava via la battuta della finestra dopo */
   stop(){ this._seq=(this._seq||0)+1; this._busy=false; try{ SpeakLock.unlock(); }catch(e){}
-    if(this.available()) try{ const ss=speechSynthesis; if(ss.speaking||ss.pending){ ss.cancel(); this._cancelT=performance.now(); } }catch(e){} },
+    if(this.available()) try{ const ss=speechSynthesis; if(ss.speaking||ss.pending){ ss.cancel(); this._cancelT=performance.now(); this._log("✖ stop",""); } }catch(e){} },
 };
 TTS.init();
 /* v307: lo sblocco della voce al primo tocco (iPad/iPhone, vedi sopra).
@@ -27332,6 +27364,61 @@ TTS.init();
 ["pointerup","touchend","click","keydown"].forEach(function(t){
   try{ window.addEventListener(t, function(){ TTS.sblocca(); }, { capture:true, passive:true }); }catch(e){}
 });
+/* =====================================================================
+   🔊 PANNELLO DI PROVA DELLA VOCE (9 dic 2026, Giacomo: «sul tablet non si
+   sentono ancora, i dialoghi sono muti»). Sul PC le voci vanno, sul tablet
+   no, e da qui il tablet non si vede: il pannello mostra cosa succede DAVVERO
+   sul dispositivo (voci trovate, voce scelta, ogni frase: partita, finita,
+   errore, stallo). Si apre tenendo premuto 🔊 (in alto) per un secondo,
+   oppure aggiungendo ?voce all'indirizzo. Una foto dello schermo basta a
+   capire dove si ferma. Tre prove: la voce di sistema senza niente del
+   gioco, la voce del gioco, e lo sblocco (svuota la coda e riparte).
+   ===================================================================== */
+function ttsDebug(){
+  let el=document.getElementById("tts-dbg");
+  if(el){ el.remove(); TTS._dbgDraw=null; return; }
+  el=document.createElement("div"); el.id="tts-dbg";
+  el.style.cssText="position:fixed;left:8px;top:8px;right:8px;max-width:560px;max-height:82vh;overflow:auto;z-index:99999;background:rgba(10,14,22,.94);color:#e8eef7;font:12px/1.35 monospace;padding:10px;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,.5)";
+  document.body.appendChild(el);
+  const bt=(t,f)=>{ const b=document.createElement("button"); b.textContent=t; b.style.cssText="margin:0 6px 6px 0;padding:8px 10px;font:600 13px sans-serif;border-radius:8px;border:0;background:#2f6fd6;color:#fff"; b.onclick=ev=>{ ev.stopPropagation(); f(); }; return b; };
+  const bar=document.createElement("div"); el.appendChild(bar);
+  bar.appendChild(bt("\u{1F50A} Voce di sistema",()=>{ try{ const ss=speechSynthesis; TTS._log("prova: sistema",""); ss.cancel(); setTimeout(()=>{ const u=new SpeechSynthesisUtterance("Hello! This is a test."); u.lang="en-GB";
+    u.onstart=()=>TTS._log("prova ▶ start",""); u.onend=()=>TTS._log("prova ■ end",""); u.onerror=e=>TTS._log("prova ✘ "+(e&&e.error),""); ss.speak(u); },400); }catch(e){ TTS._log("prova eccezione "+e.message,""); } }));
+  bar.appendChild(bt("\u{1F5E3}️ Voce del gioco",()=>{ TTS.say("Hi! Can I have a coffee, please?",{gender:"f"}).then(ok=>TTS._log("say() → "+ok,"")); }));
+  bar.appendChild(bt("\u{1F527} Sblocca",()=>{ try{ speechSynthesis.cancel(); speechSynthesis.resume(); }catch(e){} TTS._ko={}; TTS._stalli=0; TTS._safe=false; TTS._pick(); TTS._log("sbloccato",""); }));
+  bar.appendChild(bt("✖ Chiudi",()=>ttsDebug()));
+  const info=document.createElement("div"), log=document.createElement("div"); el.appendChild(info); el.appendChild(log);
+  TTS._dbgDraw=function(){
+    let vs=[]; try{ vs=speechSynthesis.getVoices()||[]; }catch(e){}
+    const nm=v=>v?(v.name+" ("+v.lang+(v.localService===false?", rete":"")+")"):"—";
+    const en=vs.filter(v=>/^en/i.test(v.lang||""));
+    info.innerHTML="";
+    info.textContent=["UA: "+navigator.userAgent.slice(0,140),
+      "speechSynthesis: "+TTS.available()+" · voci: "+vs.length+" (inglesi "+en.length+") · tablet: "+TTS._touch(),
+      "voce: "+nm(TTS.voice)+" · F: "+nm(TTS.voiceF)+" · M: "+nm(TTS.voiceM),
+      "clienti F: "+((TTS.voicesF||[]).length)+" · M: "+((TTS.voicesM||[]).length)+" · scartate: "+Object.keys(TTS._ko||{}).length+" · sbloccata: "+TTS._sbloccato+" · sicura: "+TTS._safe,
+      "ora: speaking "+(function(){ try{ return speechSynthesis.speaking+", pending "+speechSynthesis.pending+", paused "+speechSynthesis.paused; }catch(e){ return "?"; } })(),
+      "inglesi: "+en.slice(0,12).map(v=>v.name+(v.localService===false?"*":"")).join(", ")].join("\n");
+    info.style.whiteSpace="pre-wrap"; info.style.marginBottom="6px";
+    const ora=performance.now(); log.textContent=(TTS._L||[]).slice(-24).reverse().map(r=>((ora-r.t)/1000).toFixed(1)+"s fa  "+r.k+(r.x?" «"+r.x+"»":"")+(r.s||r.p?" [s"+(r.s?1:0)+" p"+(r.p?1:0)+"]":"")).join("\n");
+    log.style.whiteSpace="pre-wrap"; };
+  TTS._dbgDraw();
+}
+(function(){
+  try{ if(/[?&](voce|ttsdebug)\b/.test(location.search)) window.addEventListener("load",()=>setTimeout(ttsDebug,1500)); }catch(e){}
+  /* 🔊 tenuto premuto 1 s: il pannello (e il tocco non cambia il volume) */
+  const b=document.getElementById("au-btn"); if(!b) return;
+  /* il timer apre il pannello mentre si tiene premuto; se il gioco e' lento e
+     il timer arriva tardi, decide la durata vera della pressione al rilascio */
+  let tm=null, lungo=false, t0=0;
+  b.addEventListener("pointerdown",()=>{ lungo=false; t0=performance.now(); clearTimeout(tm); tm=setTimeout(()=>{ lungo=true; ttsDebug(); },900); });
+  ["pointerleave","pointercancel"].forEach(t=>b.addEventListener(t,()=>{ clearTimeout(tm); t0=0; }));
+  b.addEventListener("contextmenu",e=>e.preventDefault());
+  try{ b.style.webkitTouchCallout="none"; b.style.webkitUserSelect="none"; b.style.userSelect="none"; }catch(e){}
+  b.addEventListener("click",e=>{ clearTimeout(tm);
+    const tenuto=t0 && performance.now()-t0>=900; t0=0;
+    if(lungo || tenuto){ if(!lungo) ttsDebug(); lungo=false; e.stopImmediatePropagation(); e.preventDefault(); } },true);
+})();
 
 /* =====================================================================
    FASE 0.2 — SISTEMA NPC (riuso Hoodie_Character, zero asset nuovi)
@@ -44160,9 +44247,21 @@ function _cafeRun(){
         L.scaling.y=f; L.position.y=L.__y0+L.__h*f/2; R.bits.forEach(b=>{ if(b.material!==_cafePickMats().cream||c.sip>1) b.setEnabled(false); }); }
       if(what==="bite" && R.bite){ const f=Math.max(0,1-c.bite/Q.nB); R.bite.scaling.setAll(Math.max(0.001,f)); if(f<=0) R.bite.setEnabled(false); } } })).filter(x=>x.g);
   eatRun(steps,new BABYLON.Vector3(Math.sin(P.face),0,Math.cos(P.face)),()=>{ if(P.st==="eating") _cafeDone(); }); }
+/* 9 dic 2026 (Giacomo: «"it was lovely", quella parte lì: se c'è un ordine
+   di mezzo di un altro customer, viene saltata. Non ha senso, solo se è solo
+   l'alunno avatar»). La barista viene a chiederti «All done?» solo se non
+   sta servendo nessuno e non c'e' nessuno in fila: altrimenti finisci in
+   silenzio (un avviso scritto) e ti alzi quando vuoi. */
+function _cafeBaristaBusy(npc){
+  try{ const site=(typeof THEO!=="undefined" && npc && npc===THEO) ? "airport" : "town", Q=CQ[site];
+    return !!(Q && Q.list && Q.list.some(e=>!e.me && (e.st==="order"||e.st==="line"))); }catch(e){ return false; } }
 function _cafeDone(){ const P=CAFE_PICK;
   P.st="done";
   const npc=P.npc;
+  if(_cafeBaristaBusy(npc) || _dlgOpen()){
+    try{ toast("☕ All done! · Hai finito: "+((npc&&npc.name)||"la barista")+" sta servendo altri clienti. Alzati quando vuoi (muoviti).",5500); }catch(e){}
+    P.timer=setTimeout(()=>{ if(P.node){ try{ P.node.dispose(false,false); }catch(e){} P.node=null; } },4000);
+    return; }
   const bye=()=>{ _cafeStand(); if(P.timer) clearTimeout(P.timer); P.timer=setTimeout(cafeClear,1500); };
   DialogueBox.open({ npc, icon:"☕", sub:(P.o&&P.o.luogo&&P.o.luogo.nome)||"Café",
     text:"All done? I hope you enjoyed it! Have a nice day!",
