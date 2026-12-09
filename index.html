@@ -23218,7 +23218,7 @@ function spkToggleMic(){
   if(!_SpkRec) return;
   const T=SPK.cur, y1=_spkYr1(), note=document.getElementById("spk-note"), btn=document.getElementById("spk-mic");
   let text="";
-  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
   try{
     const r=new _SpkRec(); SPK.rec=r;
     r.lang="en-GB"; r.interimResults=false; r.maxAlternatives=1; r.continuous=true;
@@ -26497,7 +26497,7 @@ function homeTvQuiz(s,run){
 function homeTvOff(){
   HOME_LIFE.tvRun=(HOME_LIFE.tvRun||0)+1;        // 5 dic: ferma letture e domande del programma acceso
   HOME_LIFE.tv=null; HOME_LIFE.tvFree=false; clearInterval(HOME_LIFE.tvTimer);
-  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
   if(HOME_LIFE.tvPlane) HOME_LIFE.tvPlane.setEnabled(false); }
 
 /* =====================================================================
@@ -27223,7 +27223,7 @@ const TTS={
         const ss=speechSynthesis;
         /* stop di qualsiasi lettura precedente — solo se c'e' (vedi 1) */
         const occupato=!!(ss.speaking||ss.pending);
-        if(occupato) ss.cancel();
+        if(occupato){ ss.cancel(); TTS._cancelT=performance.now(); }
         try{ ss.resume(); }catch(e){}            // bug noto Chrome: puo' restare "in pausa" e muto
         /* v306: «got / gotten», «further / farther»: lo slash fra spazi si
            legge «or», non «slash» */
@@ -27278,7 +27278,7 @@ const TTS={
           else if(gen==="m"){ g=this.voiceUSM||this.voiceENM; if(!g){ g=this.voiceUS; pk=0.72; } }
           else g=this.voiceUS;
           v=g||null; if(opts.pitch==null) pit=pk; }
-        let done=false; const fin=ok=>{ if(!done){ done=true; res(ok); } };
+        let done=false, rip=0; const fin=ok=>{ if(!done){ done=true; res(ok); } };
         /* tentativo 0: la voce scelta; 1: voce di sistema en-GB; 2: en-US */
         const parla=(voce,tent)=>{
           if(done) return;
@@ -27292,7 +27292,15 @@ const TTS={
           u.onstart=()=>{ partita=true; TTS._sbloccato=true; };
           u.onend=()=>fin(true);
           u.onerror=ev=>{ const err=(ev&&ev.error)||"";
-            if(err==="interrupted"||err==="canceled"){ fin(false); return; }
+            /* 9 dic 2026 (Giacomo: «su tablet non si sentono più le voci del
+               barista, cliente, avatar, ma anche commesso»). Con le file
+               intorno qualcuno parla quasi sempre, quindi quasi ogni battuta
+               parte dopo un cancel(); sui tablet il cancel arriva in ritardo
+               e si porta via la frase nuova. Interrotta senza che nessuno ne
+               abbia chiesta un'altra (my===_seq) = cancel vecchio: si ridice. */
+            if(err==="interrupted"||err==="canceled"){
+              if(my===TTS._seq && rip<2){ rip++; setTimeout(()=>{ try{ parla(voce,tent); }catch(e){ fin(false); } },TTS._dopoCancel()); return; }
+              fin(false); return; }
             if(!partita && tent<2 && my===TTS._seq){
               if(voce) TTS._segnaKo(voce);
               parla(null,tent+1); return; }
@@ -27301,13 +27309,22 @@ const TTS={
           ss.speak(u);
         };
         // watchdog: alcuni Chrome non emettono onend se la scheda perde il focus
-        setTimeout(()=>fin(true), 1500+testo.length*90);
-        if(occupato) setTimeout(()=>{ try{ ss.resume(); }catch(e){} try{ parla(v,0); }catch(e){ fin(false); } }, 90);
+        setTimeout(()=>fin(true), 2500+testo.length*90);
+        /* 9 dic: dopo un cancel (questo o uno appena fatto da stop()) si
+           aspetta che il motore l'abbia davvero eseguito: 90 ms non bastano
+           sui tablet */
+        const att=TTS._dopoCancel();
+        if(occupato || att>0) setTimeout(()=>{ try{ ss.resume(); }catch(e){} try{ parla(v,0); }catch(e){ fin(false); } }, Math.max(90,att));
         else parla(v,0);
       }catch(e){ res(false); }
     }); },
+  /* quanto manca perche' l'ultimo cancel() sia passato (sui tablet arriva in ritardo) */
+  _cancelT:0,
+  _dopoCancel(){ const d=performance.now()-(this._cancelT||0); return d<350 ? Math.ceil(350-d) : 0; },
+  /* 9 dic: cancel() solo se c'e' davvero qualcosa da fermare: un cancel a
+     vuoto, sui tablet, si portava via la battuta della finestra dopo */
   stop(){ this._seq=(this._seq||0)+1; this._busy=false; try{ SpeakLock.unlock(); }catch(e){}
-    if(this.available()) try{ speechSynthesis.cancel(); }catch(e){} },
+    if(this.available()) try{ const ss=speechSynthesis; if(ss.speaking||ss.pending){ ss.cancel(); this._cancelT=performance.now(); } }catch(e){} },
 };
 TTS.init();
 /* v307: lo sblocco della voce al primo tocco (iPad/iPhone, vedi sopra).
@@ -58039,9 +58056,11 @@ function tryEnterUnit(u){
     setTimeout(()=>{ try{ toast("\u{1F6D2} The Corner Shop is open: talk to Sam to buy something! · Parla con Sam per comprare (la quest si apre più avanti)",5200); }catch(e){} },900);
     return; }
   /* 🧊 2 dic: anche il Market, per fare la spesa (serve per cucinare a casa) */
-  if(!Gate.unlocked(u.id) && u===UNIT6 && townOpen()){ enterUnit(u,true);
-    setTimeout(()=>{ try{ toast("\u{1F6D2} The Market is open: take a trolley at the entrance and do your shopping! · Prendi un carrello e fai la spesa (la quest si apre più avanti)",5600); }catch(e){} },900);
-    return; }
+  /* 9 dic 2026 (Giacomo: «per market, si può entrare a fare la spesa o a
+     lavorare anche se si ha una quest in atto»): la spesa e il turno non
+     avviano nessuna quest, quindi non passano dal «finisci prima la quest»
+     (terzo argomento, come il Job Centre) */
+  if(!Gate.unlocked(u.id) && u===UNIT6 && townOpen()){ marketEnterFree(u); return; }
   /* 💷 5 dic 2026 (Giacomo: «sì a tutto»): anche Clothes Shop e Style
      Salon si aprono per comprare (vestiti da Nina, taglio e colore da Tess),
      come Corner Shop e Market. La quest resta chiusa finche' non la apre il prof. */
@@ -58094,8 +58113,30 @@ function tryEnterUnit(u){
   /* 💼 5 dic 2026 · FASE 5: con la quest aperta, alla porta del Job Centre
      si sceglie come al salone: la quest, oppure cercare lavoro. */
   if(u===UNIT_JOBS && jobsOn()){ jobsDoorAsk(u); return; }
+  /* 🛒 9 dic 2026: con la quest del Market aperta, alla porta si sceglie:
+     la quest, la spesa o il turno da cassiere (gli ultimi due senza quest) */
+  if(u===UNIT6){ let fatta=false; try{ fatta=!!(Progress.get(u.id)||{}).done; }catch(e){}
+    if(!fatta){ marketDoorAsk(u); return; }
+    if(questInProgress(u)){ marketEnterFree(u); return; } }
   enterUnit(u);
 }
+/* nel Market senza quest: la spesa (o il turno, se sei nelle liste) */
+function marketEnterFree(u,work){
+  enterUnit(u,true,true);
+  let job=false; try{ job=jobsOn() && jobReg("market"); }catch(e){}
+  const m=(work||job) ? "\u{1F6D2} The Market is open! Shopping: take a trolley at the entrance. Your shift: talk to Anna at the checkout. · Spesa: prendi un carrello. Turno: parla con Anna alla cassa."
+                      : "\u{1F6D2} The Market is open: take a trolley at the entrance and do your shopping! · Prendi un carrello e fai la spesa";
+  setTimeout(()=>{ try{ toast(m,5600); }catch(e){} },900); }
+function marketDoorAsk(u){
+  let job=false; try{ job=jobsOn() && jobReg("market"); }catch(e){}
+  const bt=[ { label:"\u{1F4D2} The quest", cls:"primary", act:()=>enterUnit(u) },
+             { label:"\u{1F6D2} I'm here to do some shopping", act:()=>marketEnterFree(u) } ];
+  if(job) bt.push({ label:"\u{1F4BC} I'm here for my shift", act:()=>marketEnterFree(u,true) });
+  bt.push({ label:"Not now", cls:"ghost" });
+  QModal.open({ title:"\u{1F6D2} The Market", sub:"What are you here for?",
+    html:"<div style='line-height:1.55;text-align:center'>Sei venuto per la <b>quest</b>, per <b>fare la spesa</b>"+(job?" o per il tuo <b>turno da cassiere</b>":"")+"?"
+      +"<br><span style='opacity:.75'>La spesa"+(job?" e il turno si possono fare":" si può fare")+" anche se hai un'altra quest in corso.</span></div>",
+    buttons:bt }); }
 function salonDoorAsk(u){
   QModal.open({ title:"\u{1F487} Style Salon", sub:"What are you here for?",
     html:"<div style='line-height:1.55;text-align:center'>Sei venuto per la <b>quest</b> o per un <b>nuovo look</b> (taglio o colore, da Tess)?</div>",
@@ -65640,7 +65681,7 @@ const Mic=(function(){
     b.textContent=on?"⏹ Stop":"\u{1F3A4} Speak"; }
   function start(el,btn){
     if(cur){ const same=cur.el===el; stop(); if(same) return; }
-    try{ speechSynthesis.cancel(); }catch(e){}
+    try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
     const area=el.tagName==="TEXTAREA", m=el.dataset.mic, keep=(m==="list"||m==="add");
     const sep=m==="list"?", ":" ";
     const c={ el, btn, stopped:false, heard:false, n:0 }; cur=c;
@@ -76651,13 +76692,14 @@ function cjListen(slow){ const c=SHIFT.cust; if(!c || !c.cafe || !c.n || !c.line
    · TU sei un posto della fila: se chiedi di ordinare mentre c'e' gente
      davanti, il barista ti dice di rispettare la fila e ti mette in coda
      (la freccia ti porta al tuo posto); quando tocca a te ti chiama; se stai
-     ordinando, chi arriva si mette in fila dietro di te. Se te ne vai o non
-     ordini entro 45 s, perdi il posto.
+     ordinando, chi arriva si mette in fila dietro di te. Se te ne vai perdi
+     il posto; se tardi la fila ti ASPETTA e dopo 30 s qualcuno si lamenta
+     (qLate, 9 dic).
    Ganci per i test: window.__cqGap (ms fra un cliente e l'altro),
    __cqServeMs (quanto dura un servizio), __cqOff (spento).
    ===================================================================== */
 const CQ_SPOTS=[{ x:-0.2, z:1.1 },{ x:-0.95, z:1.1 },{ x:-1.7, z:1.1 },{ x:-2.45, z:1.1 }];
-const CQ_MAX=3, CQ_NEAR=45, CQ_TURN_MS=45000;
+const CQ_MAX=3, CQ_NEAR=45;                 // 9 dic: niente piu' tempo massimo per il tuo turno (qLate: la fila ti aspetta)
 const CQ={ town:{ list:[], walk:[], nextT:0, on:false }, airport:{ list:[], walk:[], nextT:0, on:false } };
 function cqC(site){ return CJ_SITES[site]; }
 function cqV(site,P){ const C=cqC(site); return new BABYLON.Vector3(C.x+P.x,0,C.z+P.z); }
@@ -76689,6 +76731,35 @@ function qSpeak(n,t){ return new Promise(res=>{
     p.then(ok=>setTimeout(done,ok?300:est)); setTimeout(done,est+6000); };
   go(); }); }
 function qWait(ms){ return new Promise(r=>setTimeout(r,ms)); }
+/* ⏳ 9 dic 2026 (Giacomo: «l'alunno deve pagare entro 30 secondi, se no
+   blocca la fila e si lamenta qualcuno dietro, quindi il barista non prende
+   gli altri ordini finché non paga. Se ritarda gli viene detto: il posto è
+   qui, si avvicini»). Vale per TE in tutte le file (caffe', negozi, Market):
+   quando tocca a te («turn») o stai ordinando/pagando («order») la fila
+   ASPETTA (nessuno passa avanti, chi serve non prende altri). Dopo 30 s
+   senza fare niente (niente scritto, detto o toccato: JOB_ACT, come nei
+   turni di lavoro) chi e' dietro si lamenta e chi serve ti chiama alla cassa;
+   poi ancora ogni 30 s. Con la finestra aperta la lamentela e' scritta (la
+   voce non copre quella di chi serve). Esci dal locale = perdi il posto.
+   o = { now, boss, behind (l'NPC dietro di te, o null), dlg, far, who }  */
+const QLATE_MS=30000;
+function qLate(me,o){
+  const st=me.st; if(st!=="turn" && st!=="order"){ me.lk=null; return; }
+  if(me.lk!==st){ me.lk=st; me.l0=o.now; me.ln=0; }
+  let act=0; try{ act=JOB_ACT.t||0; }catch(e){}
+  const W=window.__qLateMs||QLATE_MS;
+  if(o.now-Math.max(me.l0,me.ln||0,act)<W) return;
+  me.ln=o.now;
+  const L=["Excuse me… we're waiting!","Come on, please! There's a queue!","Hurry up, please! We're all waiting!"], c=L[(me.lc=(me.lc||0)+1)%L.length];
+  const bl=st==="turn" ? "It's your turn! Over here, please. Come closer!" : "You can pay here, please. Come closer!";
+  const it=st==="turn" ? "Tocca a te: vai alla cassa da "+o.who+" (P). Finché non vieni, la fila è ferma e "+o.who+" non serve nessun altro."
+                       : "La fila è ferma per te: "+(o.far?"torna alla cassa da "+o.who+" e ":"")+"finisci di ordinare e paga.";
+  toast("\u{1F624} “"+c+"” · Chi è in fila dietro di te si lamenta. "+it,6500);
+  if(o.dlg) return;
+  const call=()=>{ if(o.far || st==="turn") return qSpeak(o.boss,bl); };
+  if(o.behind && o.behind.n) qSpeak(o.behind.n,c).then(call); else call(); }
+function qBehind(Q,me){ const i=Q.list.indexOf(me), b=Q.list[i+1]; return (b && !b.me && b.n && b.st==="line") ? b : null; }
+function qFar(boss){ try{ const P=boss.carrier.position; return Math.hypot(P.x-player.position.x,P.z-player.position.z)>2.8; }catch(e){ return false; } }
 /* 💳 7 dic 2026 (Giacomo: «aggiungi il gesto del pagamento per gli NPC in tutti
    i negozi, quindi calcola anche quei secondi»). Il cliente della fila paga
    come i clienti del turno: se c'e' un lettore vicino (caffe', negozi) fa il
@@ -76895,8 +76966,7 @@ setInterval(()=>{ try{
         cqSay(site,B,"Next, please!");
         toast("\u{1F64B} It's your turn! Talk to "+(B&&B.name||"the barista")+". · Tocca a te: parla con "+(B&&B.name||"il barista")+" (P) e ordina.",6000);
         try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
-      if(me.st==="turn" && now-me.t>CQ_TURN_MS){ Q.list.splice(i,1); cqLayout(site);
-        toast("⌛ You didn't order: the next customer goes first. · Non hai ordinato: passa il prossimo.",5000); }
+      { const B=cjSiteBoss(site); if(B) qLate(me,{ now, boss:B, behind:qBehind(Q,me), dlg:_dlgOpen(), far:qFar(B), who:B.name||"il barista" }); }   // 9 dic: la fila aspetta te
       if(me.st==="order" && (typeof _CAFE==="undefined" || !_CAFE) && !_dlgOpen()){ const j=Q.list.indexOf(me); if(j>=0) Q.list.splice(j,1); cqLayout(site); }
     }
     cqLayout(site);                                                    // 7 dic: chi aspettava che il posto si liberasse
@@ -76919,7 +76989,7 @@ setInterval(()=>{ try{
      (clothesAtCounter) mentre c'e' gente davanti, ti si dice di rispettare
      la fila e la freccia ti porta al tuo posto; quando tocca a te ti
      chiamano; mentre compri, chi arriva si mette in fila dietro di te. Se
-     esci dal negozio o non ti fai avanti entro 45 s, perdi il posto.
+     esci dal negozio perdi il posto; se tardi la fila ti aspetta (qLate).
    Spenta durante il turno da commesso (Shoes), la quest della Unit 8 e
    l'Open Day. Ganci per i test: __sqGap, __sqServeMs, __sqOff.
    ===================================================================== */
@@ -76930,7 +77000,7 @@ const SQ_SHOPS={
   shoes:{ def:()=>SHOES_DEF, boss:()=>SHOES_NPC, bag:"#2f5d50", door:{ x:0, z:5.0 }, doorIn:5.8,
     spots:[{ x:3.85, z:1.8 },{ x:3.1, z:1.8 },{ x:2.35, z:1.8 },{ x:1.6, z:1.8 }], headFace:Math.PI/2, lineFace:Math.PI/2, out:{ x:3.4, z:2.95 },
     browse:[{ x:1.4, z:0.4 },{ x:-0.9, z:0.6 },{ x:1.8, z:-1.0 },{ x:-3.0, z:-4.2 }] } };
-const SQ_MAX=3, SQ_TURN_MS=45000;
+const SQ_MAX=3;
 const SQ={ clothes:{ list:[], walk:[], nextT:0, on:false }, shoes:{ list:[], walk:[], nextT:0, on:false } };
 function sqA(shop){ return SQ_SHOPS[shop].def().area; }
 function sqC(shop){ const I=INTERIORS[sqA(shop)]; return I ? I.center : { x:0, z:0 }; }
@@ -77084,8 +77154,7 @@ setInterval(()=>{ try{
         sqSay(shop,B,"Next, please!");
         toast("\u{1F64B} It's your turn! Talk to "+(B&&B.name||"the shop assistant")+". · Tocca a te: parla con "+(B&&B.name||"la commessa")+" (P).",6000);
         try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
-      if(me.st==="turn" && now-me.t>SQ_TURN_MS){ Q.list.splice(i,1); sqLayout(shop);
-        toast("⌛ You didn't come to the till: the next customer goes first. · Non sei andato alla cassa: passa il prossimo.",5000); }
+      if(B) qLate(me,{ now, boss:B, behind:qBehind(Q,me), dlg:_dlgOpen(), far:qFar(B), who:B.name||"la commessa" });   // 9 dic: la fila aspetta te
       /* hai finito (o vai al camerino): il posto alla cassa si libera dopo 3 s senza dialoghi */
       if(me.st==="order"){ if(_dlgOpen()) me.idle=0; else me.idle=(me.idle||0)+1;
         if(me.idle>=3 || CSHOP.stage==="fitting"){ const j=Q.list.indexOf(me); if(j>=0) Q.list.splice(j,1); sqLayout(shop); } }
@@ -77145,7 +77214,7 @@ const MQ_SPOTS=[{ x:-1.5, z:3.15, f:0 },{ x:-1.5, z:1.45, f:0 },{ x:0.4, z:1.85,
 const MQ_BROWSE=[{ x:-2.6, z:-0.95, f:Math.PI/2 },{ x:1.0, z:-0.95, f:Math.PI/2 },{ x:4.4, z:-0.95, f:-Math.PI/2 },
   { x:-1.4, z:-3.85, f:Math.PI/2 },{ x:2.2, z:-3.85, f:-Math.PI/2 },{ x:5.2, z:-3.85, f:-Math.PI/2 }];
 const MQ_ENDS=[-5.5, 7.4];                    // i passaggi in testa alle isole (ovest, est)
-const MQ_MAX=3, MQ_TURN_MS=45000, MQ_CART_Z=0.82;
+const MQ_MAX=3, MQ_CART_Z=0.82;
 const MQ={ list:[], walk:[], nextT:0, on:false };
 function mqC(){ const I=INTERIORS[UNIT6.area]; return I ? I.center : { x:0, z:0 }; }
 function mqV(P){ const C=mqC(); return new BABYLON.Vector3(C.x+P.x,0,C.z+P.z); }
@@ -77534,8 +77603,7 @@ setInterval(()=>{ try{
         qSpeak(B,"Next, please!");
         toast("\u{1F64B} It's your turn! Talk to "+(B&&B.name||"the shop assistant")+" at the checkout. · Tocca a te: vai alla cassa e parla con "+(B&&B.name||"la cassiera")+" (P).",6000);
         try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
-      if(me.st==="turn" && now-me.t>MQ_TURN_MS){ MQ.list.splice(i,1);
-        toast("⌛ You didn't come to the checkout: the next customer goes first. · Non sei andato alla cassa: passa il prossimo.",5000); }
+      if(B && MQ.list.indexOf(me)>=0) qLate(me,{ now, boss:B, behind:qBehind(MQ,me), dlg:_dlgOpen() || (typeof QModal!=="undefined" && QModal.isOpen && QModal.isOpen()), far:qFar(B), who:B.name||"la cassiera" });   // 9 dic: la fila aspetta te
       /* hai pagato: il posto alla cassa si libera dopo 3 s senza finestre */
       if(me.st==="order"){ const busy=_dlgOpen() || SHOP.paying || (typeof QModal!=="undefined" && QModal.isOpen && QModal.isOpen());
         if(busy) me.idle=0; else me.idle=(me.idle||0)+1;
@@ -81421,7 +81489,7 @@ function tlAutoRestButtons(fb){
 function tlAutoMic(inputId,cb,fbId){
   if(!_SpkRec) return;
   const fb=document.getElementById(fbId);
-  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
   try{ const r=new _SpkRec(); r.lang="en-GB"; r.interimResults=false; r.maxAlternatives=1;
     r.onresult=e=>{ const t=(e.results[0]&&e.results[0][0]&&e.results[0][0].transcript)||"";
       const i=document.getElementById(inputId); if(i) i.value=t; if(t) cb(t); };
