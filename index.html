@@ -365,6 +365,12 @@
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
   html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--ink);
     font-family:ui-rounded,"Segoe UI",system-ui,sans-serif;}
+  /* 9 dic 2026 (Giacomo: «disabilitare ... sottolineare, evidenziare il testo
+     del gioco, sia sul tablet che sul computer»): il testo del gioco non si
+     seleziona (niente evidenziato blu, niente menu «copia» tenendo premuto).
+     Restano scrivibili e selezionabili solo i campi dove si scrive. */
+  body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+  input,textarea,select,[contenteditable],[contenteditable] *{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;}
   #game{width:100vw;height:100vh;display:block;touch-action:none;outline:none;}
   .hud{position:fixed;z-index:10;pointer-events:none;}
   #quest-hud button{pointer-events:auto;}
@@ -22083,9 +22089,21 @@ const PARK_STORIES=[
    lo studente non ha ancora sentito (prima la «a», poi la «b»): cosi'
    segue la classe. Finite tutte, una a caso fra quelle aperte. */
 function _pkStoryKey(t){ return t.id||t.u; }
+/* 9 dic 2026 (Giacomo: «le storie di Mr. Oakley non capisco se cambiano
+   veramente. Ho simulato una terza, e mi dice sempre la storia della
+   prima»). La storia del giorno restava FISSATA dalla prima volta (s.sid),
+   anche se poi cambiava la classe (la simulazione del docente, o il docente
+   che apre nuove unit). Ora si tiene fissa solo una volta ASCOLTATA
+   (sDone); prima si ricalcola ogni volta (e' deterministica: la piu'
+   recente non sentita). E se cambia l'anno (s.yr) o la sua unit non e' piu'
+   aperta, si riparte: «di oggi» vale per quella classe. */
+function _pkYear(){ try{ return Gate.cursor().yr; }catch(e){ try{ return studentYear(); }catch(e2){ return 1; } } }
 function parkStoryToday(s){
-  if(s.sid){ const t=PARK_STORIES.find(x=>_pkStoryKey(x)===s.sid); if(t) return t; }
-  const open=parkOpenUnits(), ord=u=>SYLLABUS.findIndex(x=>x.id===u);
+  const open=parkOpenUnits(), ord=u=>SYLLABUS.findIndex(x=>x.id===u), yr=_pkYear();
+  if(s.sid){ const t=PARK_STORIES.find(x=>_pkStoryKey(x)===s.sid);
+    if(!t || open.indexOf(t.u)<0 || (s.yr!=null && s.yr!==yr)){ s.sid=null; s.sDone=false; }
+    else if(s.sDone) return t; }
+  s.yr=yr;
   let pool=PARK_STORIES.filter(t=>open.indexOf(t.u)>=0);
   if(!pool.length) pool=[PARK_STORIES[0]];
   const fresh=pool.filter(t=>s.heard.indexOf(_pkStoryKey(t))<0)
@@ -22126,12 +22144,43 @@ function parkStoryStart(t,again){
      testo c'e' da subito, e non costa niente: non e' colpa dello studente. */
   const voice=(typeof TTS!=="undefined" && TTS.available());
   let subs=!voice;
-  const stop={ label:"✋ Stop", cls:"ghost", act:()=>{ PARKFUN.busy=false; } };
-  const page=(i,quiet)=>{
-    if(i>=n){ ask(0); return; }
-    const btns=[{ label:i<n-1?"▶ Next":"▶ The end", cls:"primary", act:()=>page(i+1) }];
-    if(!subs) btns.push({ label:"\u{1F4AC} Subtitles"+(again?"":" (\u22122 \u2b50)"), cls:"ghost", act:()=>{ subs=true; page(i,true); } });
+  const stop={ label:"✋ Stop", cls:"ghost", act:()=>{ lisStop(); PARKFUN.busy=false; } };
+  /* 9 dic 2026 (Giacomo: «mr. oakley da subito l'audio diviso in parti,
+     invece il primo ascolto deve essere totale. Poi le domande. Poi se
+     chiede di riascoltare, diviso come ora»). LA PRIMA VOLTA la storia si
+     ascolta tutta di fila, in una finestra sola (le frasi una dopo l'altra:
+     una frase unica lunga, su Chrome, si interrompe dopo ~15 s). Poi le
+     domande. Il riascolto (dalle domande, o «Again» il giorno dopo) e' a
+     parti, con ▶ Next, come prima. */
+  const full=()=>{
+    const my=++LIS.seq; LIS.on=true;
+    const btns=[];
+    if(!subs) btns.push({ label:"\u{1F4AC} Subtitles (\u22122 \u2b50)", cls:"ghost", keepOpen:true, act:()=>{ subs=true;
+      try{ const c=document.getElementById("qm-card"), tx=c.querySelector(".dlg-text"); if(tx){ tx.textContent=t.p.join("\n"); tx.style.whiteSpace="pre-line"; tx.classList.remove("dlg-text-hidden"); }
+        c.querySelectorAll("button").forEach(x=>{ if(/Subtitles/.test(x.textContent)) x.remove(); }); }catch(e){} } });
+    btns.push({ label:"❓ Questions", cls:"primary", act:()=>{ lisStop(); ask(0); } });
     btns.push(stop);
+    DialogueBox.open({ npc:O, icon:"\u{1F4D6}", sub:t.t,
+      text:t.p.join(subs?"\n":" "), preLine:subs, hideText:!subs && "\u{1F3A7} Listen to Mr. Oakley… Then answer the questions!",
+      autoSpeak:false,
+      html:'<div style="text-align:center;font-size:46px;line-height:1.1;margin:2px 0 4px">'+t.ic+'</div>',
+      buttons:btns });
+    if(!voice) return;
+    let i=0;
+    const next=()=>{ if(my!==LIS.seq || !LIS.on) return;
+      if(i>=n){ LIS.on=false; return; }
+      const pr=TTS.say(t.p[i++],voceO);
+      try{ SpeakLock.unlock(); }catch(e){}                   // Subtitles / Questions restano premibili
+      pr.then(()=>{ try{ SpeakLock.unlock(); }catch(e){} setTimeout(next,300); }); };
+    next(); };
+  /* back = la domanda a cui tornare (riascolto a parti durante le domande) */
+  const page=(i,quiet,back)=>{
+    if(i>=n){ ask(back!=null?back:0); return; }
+    const ultima=(i>=n-1);
+    const btns=[{ label:ultima?(back!=null?"❓ Back to the question":"▶ The end"):"▶ Next", cls:"primary", act:()=>page(i+1,false,back) }];
+    if(!subs) btns.push({ label:"\u{1F4AC} Subtitles"+(again?"":" (\u22122 \u2b50)"), cls:"ghost", act:()=>{ subs=true; page(i,true,back); } });
+    if(back!=null && !ultima) btns.push({ label:"❓ Back to the question", cls:"ghost", act:()=>ask(back) });
+    else btns.push(stop);
     DialogueBox.open({ npc:O, icon:"\u{1F4D6}", sub:t.t+" · "+(i+1)+"/"+n,
       text:t.p[i], hideText:!subs && "\u{1F3A7} Listen to Mr. Oakley\u2026 (\u{1F50A} to hear it again)",
       autoSpeak:!quiet,
@@ -22148,8 +22197,10 @@ function parkStoryStart(t,again){
   const voceO=(O && O.gender)?{ gender:O.gender }:undefined;
   const LIS={ on:false, seq:0 };
   const lisStop=()=>{ if(!LIS.on) return; LIS.on=false; LIS.seq++; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} };
-  const lisBtn=()=>{
+  const lisBtn=(k)=>{
     const b=document.getElementById("oak-relisten"); if(!b) return;
+    /* 9 dic: dalle domande il riascolto e' a parti (▶ Next), poi si torna alla domanda */
+    if(k!=null){ b.textContent="\u{1F501} Listen to the story again"; b.onclick=()=>{ lisStop(); page(0,false,k); }; return; }
     const lab=(i)=>{ b.textContent=LIS.on?"\u23F9 Stop ("+(i+1)+"/"+n+")":"\u{1F501} Listen to the story again"; };
     lab(0);
     b.onclick=()=>{
@@ -22170,7 +22221,7 @@ function parkStoryStart(t,again){
     const q=t.q[k];
     lisStop();
     DialogueBox.open({ npc:O, icon:"❓", sub:"Question "+(k+1)+"/"+t.q.length, text:q[0],
-      italian:"Scegli la risposta giusta. Con \u{1F501} riascolti tutta la storia.",
+      italian:"Scegli la risposta giusta. Con \u{1F501} riascolti la storia, una parte alla volta.",
       html:voice?'<div style="text-align:center;margin:2px 0 6px"><button type="button" class="dlg-tr-btn oak-relisten" id="oak-relisten"></button></div>':undefined,
       choices:shuffle(q.slice(1)).map(o=>({ label:o, act:()=>{
         lisStop();
@@ -22180,7 +22231,7 @@ function parkStoryStart(t,again){
           html:ok?lesCard("les-ok","✅ "+_escHtml(q[0]),'<div class="les-title">'+_escHtml(q[1])+'</div>')
                  :lesCard("les-no","\u{1F4A1} "+_escHtml(q[0]),'<div class="gem-recast" style="text-align:left">Non <s>'+_escHtml(o)+'</s> — <b>'+_escHtml(q[1])+'</b></div>'),
           buttons:[{ label:"Next", cls:"primary", act:()=>ask(k+1) }] }); } })) });
-    lisBtn();
+    lisBtn(k);
   };
   const done=()=>{
     lisStop();
@@ -22201,7 +22252,7 @@ function parkStoryStart(t,again){
                  +(subs && voice && score===t.q.length?' \u00b7 \u{1F4AC} subtitles: no +2 bonus':'')+'</div>')),
       buttons:[{ label:"Thank you, Mr. Oakley!", cls:"primary", act:()=>{ try{ if(BSIT.b===PARKFUN.storyBench) benchStand(); }catch(e){} } }] });
   };
-  setTimeout(()=>page(0),450);
+  setTimeout(()=>{ if(again) page(0); else full(); },450);
 }
 
 /* ---- 👀 PARK WATCHER -----------------------------------------------------
@@ -26359,9 +26410,21 @@ function homeTvAsk(){
 function _homeTvStory(){
   const L=PARK_STORIES.filter(s=>{ try{ return gemUnitOpen(s.u); }catch(e){ return true; } });
   const pool=L.length?L:PARK_STORIES.filter(s=>s.u==="u0");
-  let C=pool.filter(s=>HOME_LIFE.seen.indexOf(s.id||s.t)<0); if(!C.length){ const ult=HOME_LIFE.seen[HOME_LIFE.seen.length-1];
-    HOME_LIFE.seen=[]; C=pool.filter(s=>(s.id||s.t)!==ult); if(!C.length) C=pool.slice(); }   // 5 dic: mai la stessa due volte di fila
-  const s=C[Math.floor(Math.random()*C.length)]; HOME_LIFE.seen.push(s.id||s.t); if(HOME_LIFE.seen.length>12) HOME_LIFE.seen.shift();
+  /* 9 dic 2026 (Giacomo: «per il TV programme, dev'essere un programma della
+     Unit in corso. Se è stata già svolta, delle unit precedenti a ritroso
+     ... fa tutti i programmi della unit e poi va a ritroso»). Non piu' a
+     caso: prima tutti i programmi della unit in corso (la piu' recente
+     aperta: la «a», poi la «b»), poi quelli della unit prima, e cosi' via
+     all'indietro. Visti tutti, si ricomincia dalla unit in corso (mai lo
+     stesso due volte di fila). */
+  /* i programmi visti restano salvati (et_tv, per studente): domani si riparte da dove si era arrivati */
+  if(!HOME_LIFE.__tvLd){ HOME_LIFE.__tvLd=true; try{ const v=Sync.get("et_tv",null); if(v && Array.isArray(v.seen)) HOME_LIFE.seen=v.seen.slice(-200); }catch(e){} }
+  const ord=u=>SYLLABUS.findIndex(x=>x.id===u);
+  const ordered=pool.slice().sort((a,b)=>(ord(b.u)-ord(a.u)) || ((a.id?1:0)-(b.id?1:0)));
+  let C=ordered.filter(s=>HOME_LIFE.seen.indexOf(s.id||s.t)<0); if(!C.length){ const ult=HOME_LIFE.seen[HOME_LIFE.seen.length-1];
+    HOME_LIFE.seen=[]; C=ordered.filter(s=>(s.id||s.t)!==ult); if(!C.length) C=ordered.slice(); }   // 5 dic: mai la stessa due volte di fila
+  const s=C[0]; HOME_LIFE.seen.push(s.id||s.t); if(HOME_LIFE.seen.length>200) HOME_LIFE.seen.shift();
+  try{ Sync.set("et_tv",{ seen:HOME_LIFE.seen }); }catch(e){}
   return s; }
 function _homeTvMesh(){
   if(HOME_LIFE.tvPlane) return HOME_LIFE.tvPlane;
@@ -27134,9 +27197,7 @@ const TTS={
   /* 9 dic 2026 (Giacomo: «sul tablet non si sentono ancora, i dialoghi sono
      muti»). Su iPad l'elenco delle voci contiene anche quelle «buffe» di
      Apple (Albert, Bells, Whisper, Zarvox…: Whisper si sente appena): non si
-     usano mai. E su un tablet le voci alternative dei clienti (opts.vary)
-     sono solo quelle installate (localService): quelle di rete, se manca la
-     connessione o i dati vocali, restano mute senza dare errore. */
+     usano mai. */
   _NOVITA:/^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|pipe organ|superstar|trinoids|whisper|wobble|zarvox|deranged|hysterical)\b/i,
   /* tablet o telefono (non un Chromebook col touch: quello ha il touchpad) */
   _touch(){ if(this.__tab!=null) return this.__tab;
@@ -27165,8 +27226,7 @@ const TTS={
     this.voiceF=pickGendered("f");
     this.voiceM=pickGendered("m");
     /* 7 dic: TUTTE le voci inglesi per genere (le varianti dei clienti, opts.vary) */
-    const tab=this._touch();
-    const allG=want=>vs.filter(v=>score(v)>0 && (want==="f"?this._isFemale(v):this._isMale(v)) && (!tab || v.localService!==false)).sort((a,b)=>score(b)-score(a));
+    const allG=want=>vs.filter(v=>score(v)>0 && (want==="f"?this._isFemale(v):this._isMale(v))).sort((a,b)=>score(b)-score(a));
     this.voicesF=allG("f"); this.voicesM=allG("m");
     /* v309h: le voci AMERICANE, per chi le chiede (opts.accent="us": la
        crew dello skatepark nel cypher). Stessa logica, punteggio rovesciato:
@@ -27269,18 +27329,14 @@ const TTS={
            numero fisso per cliente): un'ALTRA voce inglese dello stesso genere
            se il dispositivo ce l'ha (mai quella della barista), e comunque un
            tono suo, cosi' due clienti e la barista non suonano uguali */
-        /* ⚠️ 9 dic 2026 (Giacomo: «su tablet non funziona ancora. Avevo chiesto
-           di mettere diverse voci per customer ... Probabilmente questo, nel
-           tablet, non lo fa funzionare»). Sui TABLET niente voci alternative:
-           ogni cliente parla con la voce standard del suo genere e si
-           distingue solo per il TONO (che sui tablet funziona da settembre).
-           Sul computer resta tutto com'era. */
-        const tab=TTS._touch();
+        /* 9 dic 2026: provato a toglierle sui tablet, ma non erano loro a
+           zittire il tablet (Giacomo: «non erano le voci diverse, che possiamo
+           anche ripristinare»): restano ovunque */
         if(opts.vary!=null && (opts.gender==="f"||opts.gender==="m")){
-          const F=opts.gender==="f", base=F?this.voiceF:this.voiceM, L=tab?[]:((F?this.voicesF:this.voicesM)||[]), alt=L.filter(x=>x!==base), k=Math.abs(opts.vary|0);
+          const F=opts.gender==="f", base=F?this.voiceF:this.voiceM, L=(F?this.voicesF:this.voicesM)||[], alt=L.filter(x=>x!==base), k=Math.abs(opts.vary|0);
           if(alt.length) v=alt[k%alt.length];
-          if(opts.pitch==null){ const P=F ? (tab ? (base ? [1.16,0.9,1.26,0.84] : [1.3,1.08,1.38,1.22]) : (base||alt.length ? [1.1,0.92,1.18,0.86,1.04] : [1.3,1.08,1.38,1.22]))
-                                            : (tab ? (base ? [0.86,1.1,0.78,1.18] : [0.82,0.64,0.9,0.76]) : (base||alt.length ? [0.9,1.06,0.82,1.12,0.96] : [0.82,0.64,0.9,0.76]));
+          if(opts.pitch==null){ const P=F ? (base||alt.length ? [1.1,0.92,1.18,0.86,1.04] : [1.3,1.08,1.38,1.22])
+                                            : (base||alt.length ? [0.9,1.06,0.82,1.12,0.96] : [0.82,0.64,0.9,0.76]);
             pit=P[Math.floor(k/Math.max(1,alt.length))%P.length]; } }
         /* v309h: accento americano richiesto, o del personaggio con cui si
            parla (npc.__accent: la crew dello skatepark), se chi chiama non
@@ -27299,9 +27355,10 @@ const TTS={
           else if(gen==="m"){ g=this.voiceUSM||this.voiceENM; if(!g){ g=this.voiceUS; pk=0.72; } }
           else g=this.voiceUS;
           v=g||null; if(opts.pitch==null) pit=pk; }
-        let done=false, rip=0, wd=null; const fin=ok=>{ if(!done){ done=true; clearTimeout(wd); res(ok); } };
+        let done=false, rip=0, wd=null, sentita=false;
+        const fin=ok=>{ if(!done){ done=true; clearTimeout(wd); if(!sentita && my===TTS._seq) TTS._muta(testo); res(ok); } };
         // watchdog: alcuni Chrome non emettono onend se la scheda perde il focus (si riarma a ogni tentativo)
-        const arma=()=>{ clearTimeout(wd); wd=setTimeout(()=>fin(true), 2500+testo.length*90); };
+        const arma=()=>{ clearTimeout(wd); wd=setTimeout(()=>fin(true), 4000+testo.length*90); };   // 9 dic: piu' dello stallo (3 s), se no le frasi corte non si riprovavano
         /* tentativo 0: la voce scelta; 1: voce di sistema en-GB; 2: en-US */
         const parla=(voce,tent)=>{
           if(done) return;
@@ -27311,9 +27368,9 @@ const TTS={
           if(voce) u.voice=voce;
           u.lang=(voce&&voce.lang)||((tent>=2||us)?"en-US":"en-GB");
           u.rate=opts.rate||TTS.rate; u.pitch=pit;
-          if(opts.volume!=null && !TTS._safe && !tab) u.volume=opts.volume;   // 9 dic: sui tablet niente volume ridotto (a volume pieno o niente, vedi qSpeak)   // 5e-3 (7 dic 2026): il cliente del caffe' che parla piano
+          if(opts.volume!=null && !TTS._safe) u.volume=opts.volume;   // 5e-3 (7 dic 2026): il cliente del caffe' che parla piano   // 5e-3 (7 dic 2026): il cliente del caffe' che parla piano
           let partita=false;
-          u.onstart=()=>{ partita=true; TTS._sbloccato=true; TTS._stalli=0; TTS._log("▶ start",testo); };
+          u.onstart=()=>{ partita=true; sentita=true; TTS._sbloccato=true; TTS._stalli=0; TTS._mute=0; TTS._log("▶ start",testo); };
           u.onend=()=>{ TTS._log("■ end",testo); fin(true); };
           u.onerror=ev=>{ const err=(ev&&ev.error)||""; TTS._log("✘ "+(err||"error"),testo);
             /* 9 dic 2026 (Giacomo: «su tablet non si sentono più le voci del
@@ -27345,6 +27402,7 @@ const TTS={
             TTS._log("⏸ stallo (speaking "+sp+", pending "+pe+")",testo);
             u.onstart=u.onend=u.onerror=null;
             TTS._stalli=(TTS._stalli||0)+1; if(TTS._stalli>=2 && !TTS._safe){ TTS._safe=true; TTS._log("⚠ modalita' sicura",""); }
+            if(TTS._stalli>=2 && TTS._touch()) try{ ttsDebugPill(); }catch(e){}
             try{ ss.cancel(); TTS._cancelT=performance.now(); }catch(e){}
             if(tent>=2){ fin(false); return; }
             setTimeout(()=>{ try{ ss.resume(); }catch(e){} try{ parla(null,tent+1); }catch(e){ fin(false); } }, TTS._dopoCancel());
@@ -27359,7 +27417,11 @@ const TTS={
       }catch(e){ res(false); }
     }); },
   /* quanto manca perche' l'ultimo cancel() sia passato (sui tablet arriva in ritardo) */
-  _cancelT:0, _stalli:0, _safe:false,
+  _cancelT:0, _stalli:0, _safe:false, _mute:0,
+  /* 9 dic: una frase finita senza mai partire. Due di fila su un tablet =
+     compare il bottone «🔇 Non senti le voci?» (vedi ttsDebugPill) */
+  _muta(t){ this._mute=(this._mute||0)+1; this._log("\u{1F507} non partita",t);
+    if(this._mute>=2 && this._touch()) try{ ttsDebugPill(); }catch(e){} },
   /* 9 dic: diario della voce (le ultime 40 cose successe), per il pannello 🔊 di prova */
   _log(k,x){ const L=this._L||(this._L=[]); let s=false,p=false; try{ s=speechSynthesis.speaking; p=speechSynthesis.pending; }catch(e){}
     L.push({ t:performance.now(), k:k, x:String(x||"").slice(0,48), s:s, p:p }); if(L.length>40) L.shift();
@@ -27386,7 +27448,23 @@ TTS.init();
    capire dove si ferma. Tre prove: la voce di sistema senza niente del
    gioco, la voce del gioco, e lo sblocco (svuota la coda e riparte).
    ===================================================================== */
+const ET_VOCE_BUILD="9 dic 2026 · voce 5";   // per sapere dal pannello se il tablet ha la versione nuova
+/* il bottone che compare da solo quando sul tablet le frasi non partono. Il
+   tocco e' un GESTO: dentro si prova subito a parlare (su iPad la voce si
+   sblocca solo cosi') e si apre il pannello. */
+function ttsDebugPill(){
+  if(document.getElementById("tts-pill") || document.getElementById("tts-dbg")) return;
+  const b=document.createElement("button"); b.id="tts-pill"; b.type="button";
+  b.textContent="\u{1F507} Non senti le voci? Tocca qui";
+  b.style.cssText="position:fixed;left:12px;bottom:86px;z-index:99998;padding:10px 14px;border:0;border-radius:12px;background:#d6452f;color:#fff;font:700 14px system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)";
+  b.onclick=ev=>{ ev.stopPropagation(); b.remove();
+    try{ const ss=speechSynthesis; ss.cancel(); const u=new SpeechSynthesisUtterance("Hello! Can you hear me?"); u.lang="en-GB";
+      u.onstart=()=>TTS._log("pill ▶ start",""); u.onend=()=>TTS._log("pill ■ end",""); u.onerror=e=>TTS._log("pill ✘ "+(e&&e.error),"");
+      ss.speak(u); TTS._log("pill → speak (dal tocco)",""); }catch(e){ TTS._log("pill eccezione "+e.message,""); }
+    ttsDebug(); };
+  document.body.appendChild(b); }
 function ttsDebug(){
+  try{ const pl=document.getElementById("tts-pill"); if(pl) pl.remove(); }catch(e){}
   let el=document.getElementById("tts-dbg");
   if(el){ el.remove(); TTS._dbgDraw=null; return; }
   el=document.createElement("div"); el.id="tts-dbg";
@@ -27405,7 +27483,7 @@ function ttsDebug(){
     const nm=v=>v?(v.name+" ("+v.lang+(v.localService===false?", rete":"")+")"):"—";
     const en=vs.filter(v=>/^en/i.test(v.lang||""));
     info.innerHTML="";
-    info.textContent=["UA: "+navigator.userAgent.slice(0,140),
+    info.textContent=["versione: "+ET_VOCE_BUILD+" · UA: "+navigator.userAgent.slice(0,140),
       "speechSynthesis: "+TTS.available()+" · voci: "+vs.length+" (inglesi "+en.length+") · tablet: "+TTS._touch(),
       "voce: "+nm(TTS.voice)+" · F: "+nm(TTS.voiceF)+" · M: "+nm(TTS.voiceM),
       "clienti F: "+((TTS.voicesF||[]).length)+" · M: "+((TTS.voicesM||[]).length)+" · scartate: "+Object.keys(TTS._ko||{}).length+" · sbloccata: "+TTS._sbloccato+" · sicura: "+TTS._safe,
@@ -27422,9 +27500,18 @@ function ttsDebug(){
   const b=document.getElementById("au-btn"); if(!b) return;
   /* il timer apre il pannello mentre si tiene premuto; se il gioco e' lento e
      il timer arriva tardi, decide la durata vera della pressione al rilascio */
-  let tm=null, lungo=false, t0=0;
-  b.addEventListener("pointerdown",()=>{ lungo=false; t0=performance.now(); clearTimeout(tm); tm=setTimeout(()=>{ lungo=true; ttsDebug(); },900); });
-  ["pointerleave","pointercancel"].forEach(t=>b.addEventListener(t,()=>{ clearTimeout(tm); t0=0; }));
+  /* 9 dic (Giacomo: «premendo 🔊 non succede niente»): sul tablet una
+     pressione lunga diventa un altro gesto del browser (pointercancel, menu)
+     e il timer veniva annullato. Ora conta anche il tocco (touchstart), non
+     si annulla piu' su pointercancel, e in piu' bastano 5 tocchi veloci. */
+  let tm=null, lungo=false, t0=0, tocchi=[];
+  const giu=()=>{ if(t0 && performance.now()-t0<60) return; lungo=false; t0=performance.now(); clearTimeout(tm); tm=setTimeout(()=>{ lungo=true; ttsDebug(); },900); };
+  b.addEventListener("pointerdown",giu);
+  b.addEventListener("touchstart",giu,{ passive:true });
+  b.addEventListener("touchend",()=>{ if(!lungo && t0 && performance.now()-t0>=900){ lungo=true; clearTimeout(tm); ttsDebug(); } t0=0; },{ passive:true });
+  b.addEventListener("pointerleave",e=>{ if(e.pointerType==="mouse"){ clearTimeout(tm); t0=0; } });
+  b.addEventListener("click",()=>{ const now=performance.now(); tocchi=tocchi.filter(t=>now-t<4000); tocchi.push(now);
+    if(tocchi.length>=5){ tocchi=[]; if(!document.getElementById("tts-dbg")) ttsDebug(); } });
   b.addEventListener("contextmenu",e=>e.preventDefault());
   try{ b.style.webkitTouchCallout="none"; b.style.webkitUserSelect="none"; b.style.userSelect="none"; }catch(e){}
   b.addEventListener("click",e=>{ clearTimeout(tm);
@@ -76837,7 +76924,6 @@ function qSpeak(n,t){ return new Promise(res=>{
   let k=0; const go=()=>{ if(!n || !n.carrier || n.carrier.isDisposed()) return done();
     if((TTS._busy || _dlgOpen()) && k++<12) return setTimeout(go,350);      // prima finisce chi sta parlando
     const vol=qVol(n); if(vol<=0 || _dlgOpen()) return setTimeout(done,est);
-    if(vol<0.3 && TTS._touch()) return setTimeout(done,est);                 // 9 dic: sui tablet chi e' lontano non si sente (niente volume ridotto)
     let p=null; try{ p=n.say(t,{ volume:vol }); }catch(e){ p=null; }
     if(!p || !p.then) return setTimeout(done,est);
     p.then(ok=>setTimeout(done,ok?300:est)); setTimeout(done,est+6000); };
@@ -76991,7 +77077,21 @@ function cqSpawn(site){
 /* 7 dic: si avanza al posto davanti solo quando chi c'era l'ha LIBERATO (chi
    esce dalla cassa e chi arriva non si vengono incontro). Il giro la richiama
    ogni 0,9 s, quindi chi aspetta parte appena si libera. */
-function qSpotFree(Q,P,me){ return !Q.walk.some(o=>o!==me && o.n && o.st==="leave" && Math.hypot(o.n.carrier.position.x-P.x,o.n.carrier.position.z-P.z)<1.1); }
+/* 9 dic 2026 (Giacomo: «quando un cliente esce, gli altri aspettano un
+   pochino ... che lui si tolga dal bancone col vassoio o con la bag, perché,
+   se gli altri avanzano subito, si fermano per un po' perché non riescono a
+   passare né l'uno né l'altro»). Chi e' in fila avanza solo quando chi esce
+   (o va al tavolino col vassoio) e' lontano: a piu' di 2,2 m dal posto da
+   prendere e a piu' di 1,8 m da lui. E appena il primo lascia la cassa
+   (Q.holdT) tutti aspettano un secondo e mezzo prima di muoversi. */
+function qSpotFree(Q,P,me){
+  if(Q.holdT && Date.now()<Q.holdT) return false;
+  let m=null; try{ m=me && me.n && me.n.carrier.position; }catch(e){}
+  return !Q.walk.some(o=>{ if(o===me || !o.n || (o.st!=="leave" && o.st!=="table")) return false;
+    if(o.st==="table" && !o.moving) return false;                    // gia' seduto al tavolino
+    let q=null; try{ q=o.n.carrier.position; }catch(e){ return false; }
+    return Math.hypot(q.x-P.x,q.z-P.z)<2.2 || (m && Math.hypot(q.x-m.x,q.z-m.z)<1.8); }); }
+function qHold(Q,e){ if(e && e.spot===0) Q.holdT=Date.now()+1500; }
 function cqLayout(site){
   const Q=CQ[site];
   Q.list.forEach((e,i)=>{ if(e.me || e.st==="leave") return; const k=Math.min(i,CQ_SPOTS.length-1);
@@ -77038,7 +77138,7 @@ function cqTableFree(site){
     && Math.hypot(n.carrier.position.x-C.x-CJ_TABLES[i].x,n.carrier.position.z-C.z-CJ_TABLES[i].z)<0.6));
   return free.length ? free[Math.floor(Math.random()*free.length)] : null; }
 function cqToTable(site,e){
-  const Q=CQ[site], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  const Q=CQ[site], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); qHold(Q,e);
   e.st="table"; Q.walk.push(e); cqLayout(site);
   const T=CJ_TABLES[e.table], C=cqC(site);
   const away=()=>{ if(!e.n) return; e.st="leave";
@@ -77054,7 +77154,7 @@ function cqToTable(site,e){
       e.t2=setTimeout(away,window.__cqTableMs!=null?window.__cqTableMs:60000); }); },true); };
   if(side) cqWalk(site,e,side,toT); else toT(); }
 function cqLeave(site,e){
-  const Q=CQ[site], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  const Q=CQ[site], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); qHold(Q,e);
   const head=e.spot===0;
   e.st="leave"; Q.walk.push(e); cqLayout(site);
   const F=cqFar(site), go=()=>{ if(e.n) cqWalk(site,e,F,()=>cqDrop(site,e),true); };
@@ -77256,7 +77356,7 @@ async function sqServe(shop,e){
   await sqSay(shop,B,"Thank you! Have a nice day!"); if(!ok()) return;
   sqLeave(shop,e); }
 function sqLeave(shop,e){
-  const Q=SQ[shop], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1);
+  const Q=SQ[shop], i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); qHold(Q,e);
   const head=e.spot===0;
   e.st="leave"; if(Q.walk.indexOf(e)<0) Q.walk.push(e); sqLayout(shop);
   const D=sqDoor(shop), go=()=>{ if(e.n) sqWalk(shop,e,D,()=>sqStep(shop,e,{ x:D.x, z:SQ_SHOPS[shop].doorIn },()=>sqDrop(shop,e))); };
@@ -77694,7 +77794,7 @@ async function mqServe(e){
   mqLeave(e); }
 /* via: riprende il carrello (col sacchetto), lo riporta ai carrelli, esce */
 function mqLeave(e){
-  const i=MQ.list.indexOf(e); if(i>=0) MQ.list.splice(i,1);
+  const i=MQ.list.indexOf(e); if(i>=0) MQ.list.splice(i,1); qHold(MQ,e);
   e.st="leave"; if(MQ.walk.indexOf(e)<0) MQ.walk.push(e); mqLayout();
   const n=e.n; if(!n) return; const C=mqC();
   if(!e.bag){ try{ (e.belt||[]).forEach(m=>m.dispose()); }catch(er){} e.belt=[]; }   // non ha comprato: la merce torna a posto
