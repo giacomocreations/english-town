@@ -77382,6 +77382,38 @@ function qQueueFirst(npc){
       return !sqMayBuy(npc); }
   }catch(e){}
   return false; }
+/* 🚶 10 dic (Giacomo: «se sono in fila, tocca a me, pago e non mi sposto,
+   quando chi e' dietro paga entra nel mio corpo. Che chieda il permesso cosi'
+   l'alunno capisce che deve spostarsi; se non si sposta anche la commessa
+   chiede di spostarsi. Dopo un minuto ti sposti via dalla cassa in
+   automatico»). Se resti sulla cassa mentre il primo della fila (un NPC) deve
+   arrivarci: dopo 1,5 s lui dice «Excuse me!», dopo 15 s lo dice chi serve,
+   dopo 60 s l'avatar si sposta da solo di lato. o = { pts, boss, who }. */
+function qMakeWay(Q,o){
+  try{
+    const now=Date.now(), pl=player.position, P0=o.pts[0], h=Q.list[0];
+    const hit=!!(h && !h.me && h.n && h.st==="line" && !(h.at && h.spot===0) && !Q.list.some(e=>e.me) && !_dlgOpen()
+      && Math.hypot(pl.x-P0.x,pl.z-P0.z)<1.25 && Math.hypot(h.n.carrier.position.x-P0.x,h.n.carrier.position.z-P0.z)<3.2);
+    if(!hit){ Q.__mw=0; Q.__mwS=0; return; }
+    if(!Q.__mw){ Q.__mw=now; Q.__mwS=0; }
+    const t=now-Q.__mw, S=Q.__mwS||0, W=window.__qWayMs||60000;
+    if(S<1 && t>=1500){ Q.__mwS=1;
+      toast("\u{1F64B} “Excuse me!” \u00b7 Chi \u00e8 dietro di te vuole pagare: spostati dalla cassa per farlo passare.",5500);
+      qSpeak(h.n,"Excuse me, may I?"); return; }
+    if(S<2 && t>=15000){ Q.__mwS=2;
+      toast("\u{1F64B} "+(o.who||"Chi serve")+": «Could you move, please?» \u00b7 Spostati, il cliente dietro di te sta aspettando.",5500);
+      if(o.boss) qSpeak(o.boss,"Excuse me, could you move aside, please? Thank you!"); return; }
+    if(S<3 && t>=W){ Q.__mwS=3;
+      /* il punto: lontano dai posti della fila e da chi serve, libero */
+      let best=null, bs=-1;
+      for(const R of [1.7,2.2,2.7]) for(let k=0;k<16;k++){ const a=k*Math.PI/8, x=P0.x+Math.cos(a)*R, z=P0.z+Math.sin(a)*R;
+        if(blocked(x,z)) continue;
+        let m=1e9; for(let j=1;j<o.pts.length;j++) m=Math.min(m,Math.hypot(x-o.pts[j].x,z-o.pts[j].z));
+        if(o.boss && o.boss.carrier){ const b=o.boss.carrier.position; m=Math.min(m,Math.hypot(x-b.x,z-b.z)+0.3); }
+        if(m>bs){ bs=m; best={ x, z }; } }
+      if(best){ moveTarget=new BABYLON.Vector3(best.x,0,best.z); pendingInteract=null;
+        toast("\u{1F6B6} Ti sei spostato dalla cassa per far passare il cliente. \u00b7 You moved away from the till.",4500); } }
+  }catch(e){} }
 /* il giro: ogni 0,9 s, per le due sedi */
 setInterval(()=>{ try{
   ["town","airport"].forEach(site=>{
@@ -77394,6 +77426,7 @@ setInterval(()=>{ try{
     if(now>=Q.nextT && nNpc<CQ_MAX){ cqSpawn(site); const g=window.__cqGap; Q.nextT=now+(g!=null?g:20000+Math.random()*25000); }
     qAutoJoin(Q,{ pts:CQ_SPOTS.map(P=>cqV(site,P)), layout:()=>cqLayout(site), who:(cjSiteBoss(site)||{}).name||"il barista",
       off:_dlgOpen() || (typeof _CAFE!=="undefined" && !!_CAFE) || !!(CAFE_PICK && CAFE_PICK.seated) });   // 9 dic: in fila quando arrivi, non quando parli
+    qMakeWay(Q,{ pts:CQ_SPOTS.map(P=>cqV(site,P)), boss:cjSiteBoss(site), who:(cjSiteBoss(site)||{}).name });
     const me=cqMe(site);
     if(me){
       if(!cqNear(site,20)){ cqClear(site,true); Q.on=true; return; }       // te ne sei andato: perdi il posto (gli altri restano)
@@ -77485,6 +77518,28 @@ function sqPick(shop){
   const c=C[Math.floor(Math.random()*C.length)], it=c.items[Math.floor(Math.random()*c.items.length)];
   let P=0; try{ P=clothesPrice(c,it); }catch(er){ P=c.base||2000; }
   return { c, it, price:P, name:String(it.en).toLowerCase() }; }
+/* 10 dic (Giacomo: «da Shoes & Accessories gli NPC vanno prima proprio vicino
+   all'articolo che vogliono comprare, non solo al centro della stanza»).
+   Cerca fra i punti-merce (SA_SPOTS, gli stessi che tocchi tu) quello del
+   capo che il cliente compra e ritorna un punto libero a ~1 m davanti, in
+   coordinate del negozio (come S.browse). null = nessuno: si ripiega sul giro. */
+function sqItemSpot(shop,buy){
+  try{
+    if(shop!=="shoes" || !buy) return null;
+    const A=SHOES_DEF.area, I=INTERIORS[A]; if(!I || area!==A) return null;
+    const C=I.center, V=BABYLON.Vector3; let best=null;
+    SA_SPOTS.forEach(r=>{ if(r.isDisposed() || !r.__spots) return;
+      let inA=false; for(let a=r;a;a=a.parent) if(a===I.root){ inA=true; break; } if(!inA) return;
+      r.computeWorldMatrix(true); const M=r.getWorldMatrix();
+      r.__spots.forEach(sp=>{ const q=hgResolve(sp.ref); if(!q || q.it.id!==buy.it.id || q.c.id!==buy.c.id) return;
+        const w=V.TransformCoordinates(new V(sp.x,sp.y,sp.z),M); if(!best || Math.random()<0.4) best=w; }); });
+    if(!best) return null;
+    let out=null, bd=1e9;
+    for(const R of [0.9,1.15,1.4]) for(let k=0;k<12;k++){ const a=k*Math.PI/6, x=best.x+Math.cos(a)*R, z=best.z+Math.sin(a)*R;
+      if(blocked(x,z) || Math.hypot(x-(player.position.x),z-(player.position.z))<0.7) continue;
+      const d=Math.hypot(x-C.x,z-C.z)+R*3; if(d<bd){ bd=d; out={ x:x-C.x, z:z-C.z, fx:best.x, fz:best.z }; } }
+    return out;
+  }catch(e){ return null; } }
 /* il sacchetto del negozio, in mano (come quello da asporto del caffe') */
 function sqBag(shop,e){
   const n=e.n; if(!n || !n.holder) return;
@@ -77509,8 +77564,9 @@ function sqSpawn(shop){
   try{ if(n.inter){ n.inter.radius=1.2; n.inter.prio=5; } }catch(er){}   // vicino alla cassa la P e' della commessa, non loro
   n.__vary=(Math.random()*1000)|0; n.__keepTTS=true;                  // 7 dic: la sua voce; uscendo non zittisce nessuno
   e.n=n; Q.walk.push(e);
-  const B=S.browse[Math.floor(Math.random()*S.browse.length)];
+  const IT=sqItemSpot(shop,buy), B=IT||S.browse[Math.floor(Math.random()*S.browse.length)];
   sqStep(shop,e,D,()=>sqWalk(shop,e,B,()=>{ if(!e.n) return; e.st="browse";
+    if(IT){ try{ const p=e.n.carrier.position, f=Math.atan2(IT.fx-p.x,IT.fz-p.z); e.n.carrier.rotation.y=f+NPC_FACE_OFFSET; e.n.baseYaw=e.n.carrier.rotation.y; e.n.watch=false; }catch(er){} }   // guarda l'articolo
     e.t1=setTimeout(()=>{ if(!e.n) return;
       /* l'ordine della fila e' l'ordine d'ARRIVO alla cassa */
       const end=S.spots[Math.min(Q.list.length,S.spots.length-1)];
@@ -77585,6 +77641,7 @@ setInterval(()=>{ try{
     if(now>=Q.nextT && nNpc<SQ_MAX){ sqSpawn(shop); const g=window.__sqGap; Q.nextT=now+(g!=null?g:18000+Math.random()*22000); }
     qAutoJoin(Q,{ pts:SQ_SHOPS[shop].spots.map(P=>sqV(shop,P)), layout:()=>sqLayout(shop), who:(SQ_SHOPS[shop].boss()||{}).name||"la commessa",
       off:_dlgOpen() || (typeof CSHOP!=="undefined" && CSHOP.stage==="fitting") });   // 9 dic: in fila quando arrivi, non quando parli
+    qMakeWay(Q,{ pts:SQ_SHOPS[shop].spots.map(P=>sqV(shop,P)), boss:SQ_SHOPS[shop].boss(), who:(SQ_SHOPS[shop].boss()||{}).name });
     const me=sqMe(shop);
     if(me){
       const i=Q.list.indexOf(me), B=SQ_SHOPS[shop].boss();
@@ -78041,6 +78098,7 @@ setInterval(()=>{ try{
   if(now>=MQ.nextT && nNpc<MQ_MAX && !(shift && SHIFT.card)){ mqSpawn(); const g=window.__mqGap; MQ.nextT=now+(g!=null?g:(shift?8000+Math.random()*8000:20000+Math.random()*25000)); }
   qAutoJoin(MQ,{ pts:MQ_SPOTS.map(P=>mqV(P)), layout:mqLayout, who:(mqBoss()||{}).name||"la cassiera",
     off:shift || !SHOP.cart || SHOP.paying || _dlgOpen() || (typeof QModal!=="undefined" && QModal.isOpen && QModal.isOpen()) });   // 9 dic: in fila quando arrivi (col carrello)
+  if(!shift) qMakeWay(MQ,{ pts:MQ_SPOTS.map(P=>mqV(P)), boss:mqBoss(), who:(mqBoss()||{}).name });   // 10 dic: «Excuse me» alla cassa
   const me=mqMe();
   if(me){
     const i=MQ.list.indexOf(me), B=mqBoss();
