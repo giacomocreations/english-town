@@ -23282,10 +23282,11 @@ function spkToggleMic(){
     r.onend=()=>{ SPK.busy=false; if(SPK.rec===r) SPK.rec=null;
       const b=document.getElementById("spk-mic"); if(b) b.textContent="\u{1F3A4} "+(SPK.tries||text.trim()?(y1?"Riprova":"Try again"):(y1?"Inizia a parlare":"Start speaking"));
       if(text.trim() && SPK.cur===T){ const n=document.getElementById("spk-note"); if(n) n.textContent=""; spkResult(text.trim()); } };
+    r.onaudiostart=()=>{ const n=document.getElementById("spk-note"); if(n && SPK.rec===r) n.textContent=y1?"\u{1F534} Parla adesso! Premi ⏹ quando hai finito.":"\u{1F534} Speak now! Press ⏹ when you've finished."; try{ SFX.tap(); }catch(e){} };
     r.start(); SPK.busy=true;
   }catch(e){ SPK.busy=false; if(note) note.textContent=y1?"⚠️ Microfono non disponibile.":"⚠️ Microphone not available."; return; }
   if(btn) btn.textContent=y1?"⏹ Ho finito":"⏹ I've finished";
-  if(note) note.textContent=y1?"\u{1F534} Ti ascolto… premi ⏹ quando hai finito.":"\u{1F534} I'm listening… press ⏹ when you've finished.";
+  if(note) note.textContent=y1?"⏳ Aspetta un attimo… il microfono si sta aprendo.":"⏳ Wait a moment… the microphone is opening.";
 }
 function spkResult(raw){
   const T=SPK.cur, y1=_spkYr1(), e=_spkEval(T,raw), all=e.frac>=1, score=Math.round(e.frac*10);
@@ -65955,8 +65956,8 @@ const Mic=(function(){
     return el.tagName==="INPUT" && (el.id==="gem-write" || el.id==="wxFinT" || /^(1|list|add)$/.test(el.dataset.mic||""));
   }
   function stop(){ if(cur) cur.stopped=true; try{ if(rec) rec.stop(); }catch(e){} }
-  function setBtn(b,on){ if(!b) return; b.classList.toggle("on",on);
-    b.textContent=on?"⏹ Stop":"\u{1F3A4} Speak"; }
+  function setBtn(b,on,wait){ if(!b) return; b.classList.toggle("on",on);
+    b.textContent=on?(wait?"⏳ Wait…":"\u{1F534} Speak now! ⏹"):"\u{1F3A4} Speak"; }
   function start(el,btn){
     if(cur){ const same=cur.el===el; stop(); if(same) return; }
     try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
@@ -65975,6 +65976,12 @@ const Mic=(function(){
     const run=function(){
       const r=new SR(); rec=r;
       r.lang="en-GB"; r.interimResults=true; r.continuous=false; r.maxAlternatives=1;
+      /* 10 dic (Giacomo: «quando premo Speak non prende le prime parole»): il
+         browser ci mette una frazione di secondo ad aprire il microfono, e chi
+         parla subito perde l'inizio. Ora il pulsante dice «Wait…» finche' il
+         microfono non e' davvero aperto, poi «Speak now!» (e un tic). */
+      if(c.n===0) setBtn(btn,true,true);
+      r.onaudiostart=function(){ setBtn(btn,true,false); if(c.n===0){ try{ SFX.tap(); }catch(e){} } };
       r.onresult=function(ev){
         /* v324b: i pezzi si uniscono con lo SPAZIO. Sul telefono (Android) il
            secondo pezzo arriva senza lo spazio davanti: «light» + «right
@@ -66018,7 +66025,7 @@ const Mic=(function(){
       };
       r.start();
     };
-    try{ run(); setBtn(btn,true); }
+    try{ run(); setBtn(btn,true,true); }
     catch(e){ done(); }
   }
   function attach(el){
@@ -77428,15 +77435,27 @@ function qMakeWay(Q,o){
       qToast("\u{1F64B} "+(o.who||"Chi serve")+": «Could you move, please?» \u00b7 Spostati, il cliente dietro di te sta aspettando.",5500);
       if(o.boss) qSpeak(o.boss,"Excuse me, could you move aside, please? Thank you!"); return; }
     if(S<3 && t>=W){ Q.__mwS=3;
-      /* il punto: lontano dai posti della fila e da chi serve, libero */
-      let best=null, bs=-1;
-      for(const R of [1.7,2.2,2.7]) for(let k=0;k<16;k++){ const a=k*Math.PI/8, x=P0.x+Math.cos(a)*R, z=P0.z+Math.sin(a)*R;
-        if(blocked(x,z)) continue;
-        let m=1e9; for(let j=1;j<o.pts.length;j++) m=Math.min(m,Math.hypot(x-o.pts[j].x,z-o.pts[j].z));
-        if(o.boss && o.boss.carrier){ const b=o.boss.carrier.position; m=Math.min(m,Math.hypot(x-b.x,z-b.z)+0.3); }
-        if(m>bs){ bs=m; best={ x, z }; } }
+      /* 10 dic (Giacomo: «si e' spostato troppo poco, la fila non va avanti:
+         fallo spostare a destra di 3 metri»). A DESTRA di dove guardi, 3 m, fin
+         dove il passaggio e' libero (se a destra c'e' un muro, a sinistra; poi
+         il punto libero piu' lontano dalla fila). Se camminando non arriva fuori
+         dalla cassa entro 4 s, ci si mette direttamente. */
+      const ry=player.rotation.y, rx=Math.cos(ry), rz=-Math.sin(ry);
+      const reach=sg=>{ let d=0; for(let k=0.5;k<=3.001;k+=0.5){ if(blocked(pl.x+rx*sg*k,pl.z+rz*sg*k)) break; d=k; } return d; };
+      let best=null; const dR=reach(1), dL=reach(-1);
+      if(dR>=2) best={ x:pl.x+rx*dR, z:pl.z+rz*dR };
+      else if(dL>=2) best={ x:pl.x-rx*dL, z:pl.z-rz*dL };
+      else if(Math.max(dR,dL)>=1.5) best=dR>=dL ? { x:pl.x+rx*dR, z:pl.z+rz*dR } : { x:pl.x-rx*dL, z:pl.z-rz*dL };
+      if(!best){ let bs=-1;
+        for(const R of [2.5,3,2]) for(let k=0;k<16;k++){ const a=k*Math.PI/8, x=P0.x+Math.cos(a)*R, z=P0.z+Math.sin(a)*R;
+          if(blocked(x,z)) continue;
+          let m=1e9; for(let q=1;q<o.pts.length;q++) m=Math.min(m,Math.hypot(x-o.pts[q].x,z-o.pts[q].z));
+          if(o.boss && o.boss.carrier){ const b=o.boss.carrier.position; m=Math.min(m,Math.hypot(x-b.x,z-b.z)+0.3); }
+          if(m>bs){ bs=m; best={ x, z }; } } }
       if(best){ moveTarget=new BABYLON.Vector3(best.x,0,best.z); pendingInteract=null;
-        qToast("\u{1F6B6} Ti sei spostato dalla cassa per far passare il cliente. \u00b7 You moved away from the till.",4500); }
+        qToast("\u{1F6B6} Ti sei spostato dalla cassa per far passare il cliente. \u00b7 You moved away from the till.",4500);
+        setTimeout(()=>{ try{ if(Math.hypot(player.position.x-P0.x,player.position.z-P0.z)<1.6 && !blocked(best.x,best.z)){
+            player.position.x=best.x; player.position.z=best.z; moveTarget=null; } }catch(e){} },4000); }
       Q.__mw=now; Q.__mwS=1; }
   }catch(e){} }
 /* il giro: ogni 0,9 s, per le due sedi */
