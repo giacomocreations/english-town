@@ -16,7 +16,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="QuestTown">
-<script>window.ET_BUILD="261";</script>
+<script>window.ET_BUILD="262";</script>
 <script>
 /* =====================================================================
    v544 — ⚠️ GLI ERRORI DELL'AVVIO SI VEDONO (Giacomo, 7 nov: «scrivere con
@@ -28799,7 +28799,7 @@ function checkProduzione(text,req){
      sono tre informazioni, e contarle come una penalizzava proprio chi
      scriveva di piu'. Si contano solo i segmenti da 3 parole in su, altrimenti
      un elenco ("a red, blue and green T-shirt") varrebbe tre frasi. */
-  const segCount=String(text||"").split(/[.!?]+|,|\band\b/i)
+  const segCount=String(text||"").split(/[.!?]+|,|\band\b|\bbecause\b/i)
     .map(x=>x.trim()).filter(x=>x.split(/\s+/).filter(Boolean).length>=3).length;
   const sentCount=Math.max(sentences.length||(text?1:0), segCount);
   if(req.minSent){
@@ -31342,6 +31342,10 @@ const QC_ANSWERS={
   mirrorWall:st=>st.mw && qcEntry(st.mw.list, st.mw.idx),
   choreHunt:st=>{ const t=st.ch && st.ch.list[st.ch.idx]; return t ? qcId("hm7chore_"+t.key) : null; },
   whoIsWho:st=>{ const t=st.wi && st.wi.list[st.wi.idx]; return t ? qcId("jblis_"+t.key) : null; },
+  /* 12 dic (Giacomo: «la bussola per attivita' 1 da' indicazioni sbagliate»): senza
+     questa riga la consegna nomina Ms. Okoro e la freccia puntava a lei, non
+     agli annunci. Ora: zona degli annunci, e l'annuncio giusto solo su richiesta. */
+  jobBoard:st=>st.jb && qcEntry(st.jb.list, st.jb.idx),
   repairBench:st=>st.rb && qcEntry(st.rb.list, st.rb.idx),
   missionCall:st=>{ const M=st.ms && TL_MISSION[st.ms.idx]; return M ? qcId("tlmis_"+qcSafe(M.en)) : null; },
   hazardWall:st=>{ const e=st.hw && st.hw.list[st.hw.i]; return e ? qcId("cf_haz_"+e.h.k) : null; },
@@ -56863,6 +56867,11 @@ function hm7Shadow(r,w,d,x,z,y,k){
     c.clearRect(0,0,128,128); c.fillStyle=g; c.fillRect(0,0,128,128); dt.hasAlpha=true; dt.update();
     const m=new BABYLON.StandardMaterial("h7shM",scene); m.diffuseTexture=dt; m.useAlphaFromDiffuseTexture=true;
     m.diffuseColor=new BABYLON.Color3(0,0,0); m.specularColor=new BABYLON.Color3(0,0,0); m.disableLighting=true; m.alpha=0.72;
+    /* 12 dic (Giacomo: «sfarfallio dentro il Job Centre»): le ombre dei mobili si
+       sovrappongono a 1 mm l'una dall'altra (tavolo+sedie, e il clone piu'
+       scuro): con la scrittura di profondita' accesa le facce coplanari
+       lottavano fra loro (z-fighting). Senza, si fondono e basta. */
+    m.disableDepthWrite=true;
     /* ⚠️ 6 dic 2026 (Giacomo: «sia Mrs. Hart che l'avatar camminano con un
        riquadro bianco sotto i piedi»). Il materiale e' UNO per tutte le
        ombre: chi butta via un NPC con dispose(false,true) (i clienti del
@@ -66106,6 +66115,7 @@ let toastT;
      qualche secondo di silenzio. Mentre ascolta, la crew non parla
      (Mic.listening, vedi _cyVoice): se no si trascriverebbe la sua voce.
    ===================================================================== */
+const MIC_SILENCE_MS=3000;   // 12 dic: il microfono si chiude dopo 3 s di silenzio
 const Mic=(function(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   let rec=null, cur=null;
@@ -66114,7 +66124,7 @@ const Mic=(function(){
     if(el.tagName==="TEXTAREA") return true;
     return el.tagName==="INPUT" && (el.id==="gem-write" || el.id==="wxFinT" || /^(1|list|add)$/.test(el.dataset.mic||""));
   }
-  function stop(){ if(cur) cur.stopped=true; try{ if(rec) rec.stop(); }catch(e){} }
+  function stop(){ if(cur){ cur.stopped=true; if(cur.tm){ clearInterval(cur.tm); cur.tm=0; } } try{ if(rec) rec.stop(); }catch(e){} }
   function setBtn(b,on,wait){ if(!b) return; b.classList.toggle("on",on);
     b.textContent=on?(wait?"⏳ Wait…":"\u{1F534} Speak now! ⏹"):"\u{1F3A4} Speak"; }
   function start(el,btn){
@@ -66122,9 +66132,14 @@ const Mic=(function(){
     try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
     const area=el.tagName==="TEXTAREA", m=el.dataset.mic, keep=(m==="list"||m==="add");
     const sep=m==="list"?", ":" ";
-    const c={ el, btn, stopped:false, heard:false, n:0 }; cur=c;
+    const c={ el, btn, stopped:false, heard:false, n:0, last:Date.now(), tm:0 }; cur=c;
+    /* 12 dic (Giacomo: «il microfono deve stare aperto finche' non c'e' silenzio
+       per tre secondi»): nelle textarea (e nei campi list/add) il microfono NON
+       si chiude alla prima pausa del browser: riparte da solo e si ferma solo
+       dopo MIC_SILENCE_MS senza voce (o col ⏹). */
+    const longMic=(area||keep);
     let base=area ? el.value.replace(/\s+$/,"") : (keep ? el.value.replace(/[\s,]+$/,"") : "");
-    const done=function(){ if(cur===c){ cur=null; rec=null; } setBtn(btn,false);
+    const done=function(){ if(c.tm){ clearInterval(c.tm); c.tm=0; } if(cur===c){ cur=null; rec=null; } setBtn(btn,false);
       try{ el.focus(); }catch(e){}
       /* 4 dic (Giacomo: «quando parlo con Homey, al silenzio invia il comando
          senza cliccare Say it»): un campo con data-mic-auto, finito di
@@ -66140,7 +66155,7 @@ const Mic=(function(){
          parla subito perde l'inizio. Ora il pulsante dice «Wait…» finche' il
          microfono non e' davvero aperto, poi «Speak now!» (e un tic). */
       if(c.n===0) setBtn(btn,true,true);
-      r.onaudiostart=function(){ setBtn(btn,true,false); if(c.n===0){ try{ SFX.blip(); }catch(e){} } };
+      r.onaudiostart=function(){ setBtn(btn,true,false); c.last=Date.now(); if(c.n===0){ try{ SFX.blip(); }catch(e){} } };
       r.onresult=function(ev){
         /* v324b: i pezzi si uniscono con lo SPAZIO. Sul telefono (Android) il
            secondo pezzo arriva senza lo spazio davanti: «light» + «right
@@ -66150,7 +66165,7 @@ const Mic=(function(){
         let t="";
         for(let i=0;i<ev.results.length;i++){ const p=String(ev.results[i][0].transcript||"").replace(/\s+/g," ").trim(); if(!p) continue;
           t=(t && p.toLowerCase().indexOf(t.toLowerCase())===0) ? p : (t?t+" "+p:p); }
-        if(!t) return; c.heard=true;
+        if(!t) return; c.heard=true; c.last=Date.now();
         if(area){
           /* in coda, con la maiuscola e il punto se la frase ne e' senza */
           let f=t.charAt(0).toUpperCase()+t.slice(1);
@@ -66167,7 +66182,7 @@ const Mic=(function(){
       r.onerror=function(ev){
         const e=ev&&ev.error;
         c.stopped=true;
-        if(e==="no-speech" && keep && c.heard) return;     // ha finito di parlare
+        if(e==="no-speech" && longMic && c.heard) return;     // ha finito di parlare
         if(e==="not-allowed"||e==="service-not-allowed")
           toast("\u{1F3A4} Il microfono è bloccato: consentilo dall'icona accanto all'indirizzo.");
         else if(e==="no-speech") toast("\u{1F3A4} Non ho sentito niente: riprova, parla vicino al microfono.");
@@ -66176,7 +66191,7 @@ const Mic=(function(){
       r.onend=function(){
         if(rec!==r && cur!==c) { setBtn(btn,false); return; }
         /* dopo una pausa riparte e continua in coda, finche' il campo c'e' */
-        if(keep && cur===c && !c.stopped && document.body.contains(el) && ++c.n<40){
+        if(longMic && cur===c && !c.stopped && document.body.contains(el) && (Date.now()-c.last)<MIC_SILENCE_MS && ++c.n<40){
           base=el.value.replace(/[\s,]+$/,"");
           try{ run(); return; }catch(e){}
         }
@@ -66184,7 +66199,10 @@ const Mic=(function(){
       };
       r.start();
     };
-    try{ run(); setBtn(btn,true,true); }
+    try{ run(); setBtn(btn,true,true);
+      if(longMic) c.tm=setInterval(function(){
+        if(cur!==c){ clearInterval(c.tm); c.tm=0; return; }
+        if(c.heard && Date.now()-c.last>=MIC_SILENCE_MS){ c.stopped=true; try{ if(rec) rec.stop(); }catch(e){} } },300); }
     catch(e){ done(); }
   }
   function attach(el){
@@ -72966,7 +72984,7 @@ const JB_APPS=[
         +"and next summer I'm going to work with horses.",
     note:"Elias is a vet. He works with cows, horses, dogs \u2014 every day is different." },
 ];
-const JB_DESKS={};   // key -> { node, pos }  (riempito da onBuilt)
+const JB_DESKS={}, JB_PORTS={};   // key -> { node, pos }  (riempito da onBuilt)
 function jbApp(key){ for(let i=0;i<JB_APPS.length;i++) if(JB_APPS[i].key===key) return JB_APPS[i]; return null; }
 
 /* =====================================================================
@@ -72999,6 +73017,10 @@ LEXPROPS.jAd=function(id,o){ o=o||{};
   if(line) c.fillText(line,W/2,yy);
   dt.update();
   jbPlane(r,w,h,py,dt,"#3a352c");
+  /* 12 dic (Giacomo: «rendi le risposte cliccabili, non solo con P»): le facce
+     del piano non erano pickable, quindi il clic sull'annuncio finiva sul
+     muro. Ora il clic sull'annuncio vale come P (cammina e sceglie). */
+  r.getChildMeshes().forEach(m=>{ m.isPickable=true; });
   return r; };
 
 /* ritratto del candidato: faccia disegnata (stesso stile del salone) +
@@ -73027,6 +73049,7 @@ LEXPROPS.jPortrait=function(id,o){ o=o||{};
   c.fillText(o.emo||"", bx, by+Math.round(H*0.065));
   dt.update();
   jbPlane(r,w,h,py,dt,"#3a352c");
+  r.getChildMeshes().forEach(m=>{ m.isPickable=true; });   // 12 dic: cliccabile (vale come la scrivania sotto)
   return r; };
 
 /* scrivania del candidato: piano + quattro gambe + portatile + targhetta */
@@ -73246,10 +73269,10 @@ UNIT_JOBS.props=[
   { prop:"jDesk", w:1.90, x:-5.50, z:-1.65, yaw: Math.PI/2, onBuilt:(n,b)=>{ JB_DESKS.priya={node:n,b:b}; } },
   { prop:"jDesk", w:1.90, x:-5.50, z: 1.65, yaw: Math.PI/2, onBuilt:(n,b)=>{ JB_DESKS.alba={node:n,b:b}; } },
   { prop:"jDesk", w:1.90, x:-5.50, z: 4.95, yaw: Math.PI/2, onBuilt:(n,b)=>{ JB_DESKS.elias={node:n,b:b}; } },
-  { prop:"jPortrait", x:-6.38, z:-4.95, yaw: Math.PI/2, solid:false, name:JB_APPS[0].name, emo:JB_APPS[0].emo, face:JB_APPS[0].face },
-  { prop:"jPortrait", x:-6.38, z:-1.65, yaw: Math.PI/2, solid:false, name:JB_APPS[1].name, emo:JB_APPS[1].emo, face:JB_APPS[1].face },
-  { prop:"jPortrait", x:-6.38, z: 1.65, yaw: Math.PI/2, solid:false, name:JB_APPS[2].name, emo:JB_APPS[2].emo, face:JB_APPS[2].face },
-  { prop:"jPortrait", x:-6.38, z: 4.95, yaw: Math.PI/2, solid:false, name:JB_APPS[3].name, emo:JB_APPS[3].emo, face:JB_APPS[3].face },
+  { prop:"jPortrait", x:-6.38, z:-4.95, yaw: Math.PI/2, solid:false, name:JB_APPS[0].name, emo:JB_APPS[0].emo, face:JB_APPS[0].face, onBuilt:(n)=>{ JB_PORTS.ken=n; } },
+  { prop:"jPortrait", x:-6.38, z:-1.65, yaw: Math.PI/2, solid:false, name:JB_APPS[1].name, emo:JB_APPS[1].emo, face:JB_APPS[1].face, onBuilt:(n)=>{ JB_PORTS.priya=n; } },
+  { prop:"jPortrait", x:-6.38, z: 1.65, yaw: Math.PI/2, solid:false, name:JB_APPS[2].name, emo:JB_APPS[2].emo, face:JB_APPS[2].face, onBuilt:(n)=>{ JB_PORTS.alba=n; } },
+  { prop:"jPortrait", x:-6.38, z: 4.95, yaw: Math.PI/2, solid:false, name:JB_APPS[3].name, emo:JB_APPS[3].emo, face:JB_APPS[3].face, onBuilt:(n)=>{ JB_PORTS.elias=n; } },
   { prop:"poster", x:-6.42, z:-7.60, yaw: Math.PI/2, w:1.80, h:0.42, py:2.62, twoSided:true,
     bg:"#3f6b5c", ink:"#f6f1e2", l1:"MEET THE APPLICANTS" },
 
@@ -78549,8 +78572,10 @@ function jbLexHud(){
   const st=Quest.state, jb=st&&st.jb; if(!jb) return;
   const t=jb.list[jb.idx];
   const rev=(jb.revealed && t) ? " \u2014 <i>"+t.it+"</i>" : "";
-  questHudSet("lessico", HOBJ("\u{1F4BC} Job ad "+Math.min(jb.idx+1,jb.list.length)+"/"+jb.list.length +" \u2014 listen to <b>Ms. Okoro</b> \ud83d\udd0a"+rev,"\u{1F4BC} Job ad "+Math.min(jb.idx+1,jb.list.length)+"/"+jb.list.length
-    +" \u2014 ascolta <b>Ms. Okoro</b> \ud83d\udd0a"), Quest.i, Quest.total);
+  const RB=' <button type="button" class="qm-btn ghost listen-replay-btn" style="padding:3px 10px;margin-left:6px;">\ud83d\udd0a</button>';
+  questHudSet("lessico", HOBJ("\u{1F4BC} Job ad "+Math.min(jb.idx+1,jb.list.length)+"/"+jb.list.length +" \u2014 listen to <b>Ms. Okoro</b>"+RB+rev,"\u{1F4BC} Job ad "+Math.min(jb.idx+1,jb.list.length)+"/"+jb.list.length
+    +" \u2014 ascolta <b>Ms. Okoro</b>"+RB+rev), Quest.i, Quest.total);
+  const btn=qhud.obj.querySelector(".listen-replay-btn"); if(btn) btn.onclick=jbSayJob;   // 12 dic: riascolto a volonta'
 }
 function jbSayJob(){
   const st=Quest.state, jb=st&&st.jb; if(!jb) return;
@@ -78764,8 +78789,8 @@ function jbShiftInvite(npc){
   const sh=Quest.state.sh;
   const tokens=["Would","you","like","to","come","with","me","on",sh.day+"?"];
   DialogueBox.open({ npc, icon:"\ud83d\udc8c", sub:"The invitation", autoSpeak:false,
-    text:"Call "+sh.guest+"! How do you invite somebody?",
-    italian:"Formula l'invito a "+sh.guest+" con le tessere.",
+    text:"Send "+sh.guest+" a message! How do you invite somebody?",
+    italian:"Scrivi un messaggino a "+sh.guest+": formula l'invito con le tessere.",
     tiles:{ tokens, distractors:["Do","Are","coming"], checkLabel:"\u2714 Invita",
       onCheck:(w)=>{ if(w.join(" ")===tokens.join(" ")) return {ok:true,msg:"\u2713 That's a real invitation."};
         return {ok:false,msg:"Riprova: un invito gentile comincia con Would you like to\u2026?"}; },
@@ -78798,8 +78823,11 @@ MECH.arrangeShift=function(s){
    ===================================================================== */
 function jbListenHud(){
   const st=Quest.state, wi=st&&st.wi; if(!wi) return;
-  questHudSet("listening", HOBJ("\ud83c\udfa7 Who\'s talking? ("+Math.min(wi.idx+1,wi.list.length) +"/"+wi.list.length+") \u2014 go to the right <b>desk</b>","\ud83c\udfa7 Who\'s talking? ("+Math.min(wi.idx+1,wi.list.length)
-    +"/"+wi.list.length+") \u2014 vai alla <b>scrivania</b> giusta"), Quest.i, Quest.total);
+  const RB=' <button type="button" class="qm-btn ghost listen-replay-btn" style="padding:3px 10px;margin-left:6px;">\ud83d\udd0a</button>';
+  const rev=(wi.revealed && wi.list[wi.idx]) ? '<div style="margin-top:4px;font-style:italic;">&quot;'+_escHtml(wi.list[wi.idx].clue)+'&quot;</div>' : '';
+  questHudSet("listening", HOBJ("\ud83c\udfa7 Who\'s talking? ("+Math.min(wi.idx+1,wi.list.length)+"/"+wi.list.length+") \u2014 go to the right <b>desk</b>"+RB+rev,"\ud83c\udfa7 Who\'s talking? ("+Math.min(wi.idx+1,wi.list.length)
+    +"/"+wi.list.length+") \u2014 vai alla <b>scrivania</b> giusta"+RB+rev), Quest.i, Quest.total);
+  const btn=qhud.obj.querySelector(".listen-replay-btn"); if(btn) btn.onclick=function(){ jbSayApp(); jbListenHud(); };   // 12 dic: riascolto a volonta'
 }
 function jbSayApp(){
   const st=Quest.state, wi=st&&st.wi; if(!wi) return;
@@ -78838,8 +78866,9 @@ MECH.whoIsWho=function(s){
   JB_APPS.forEach(A=>{
     const D=JB_DESKS[A.key]; if(!D||!D.node) return;
     const p=D.node.getAbsolutePosition().clone(); p.y=0;
+    const pm=JB_PORTS[A.key]?JB_PORTS[A.key].getChildMeshes():[];   // 12 dic: anche il ritratto si clicca
     Quest.questInteract({ id:"jblis_"+A.key, area:UNIT_JOBS.area, radius:1.50,
-      pos:()=>p, meshes:D.node.getChildMeshes(), label:A.name,
+      pos:()=>p, meshes:D.node.getChildMeshes().concat(pm), label:A.name,
       prompt:'Press <b>P</b>: is this <b>'+A.name+'</b>\u2019s desk?',
       interact:()=>{
         const cur=wi.list[wi.idx]; if(!cur) return;
@@ -78876,7 +78905,7 @@ MECH.whoIsWho=function(s){
 const JB_WHEN_RE=/\b(tonight|this\s+(weekend|evening|afternoon|summer)|next\s+(week|month|year|summer|weekend|Monday|Saturday|Sunday)|after\s+school|in\s+(July|August|September|the\s+summer))\b/i;
 const JB_WRITE_REQ={ minSent:3,
   patterns:[
-    { re:/\b(am|'m|is|'s|are|'re)\s+(not\s+)?going\s+to\b/i,
+    { re:/\b(am|['\u2019]m|is|['\u2019]s|are|['\u2019]re)\s+(not\s+)?(going\s+to|gonna)\b/i,
       label:"Usa <i>be going to</i> (I'm going to\u2026)" },
     { re:JB_WHEN_RE, label:"Di' <i>quando</i>: this weekend, next month, next summer\u2026" } ],
   vocab:{ pool:["weekend","month","summer","tonight","week","holiday","holidays","friends","family",
@@ -78887,7 +78916,7 @@ const JB_WRITE_REQ={ minSent:3,
    appesa parla di mestieri, non di weekend (deciso con Giacomo). */
 const JB_FINAL_REQ={ minSent:2,
   patterns:[
-    { re:/\b(am|'m|is|'s|are|'re)\s+(not\s+)?going\s+to\b/i,
+    { re:/\b(am|['\u2019]m|is|['\u2019]s|are|['\u2019]re)\s+(not\s+)?(going\s+to|gonna)\b/i,
       label:"Usa <i>be going to</i>" } ],
   passBand:"yellow" };
 try{ UNIT_JOBS.steps.forEach(function(s){ if(s.id==="write") s.req=JB_WRITE_REQ; }); }catch(e){}
@@ -96431,13 +96460,27 @@ const PHRASES=[
 
   /* ---- LET'S GO TOGETHER ---- */
   { id:"go",    g:"go", en:"Let's go to the {P}!",   it:"Andiamo al {P}!",
-    place:true, rep:["ok","busy","whe"] },
+    place:true, rep:["ok","love","busy","whe"] },
   { id:"wait",  g:"go", en:"Wait for me!",           it:"Aspettami!",
     rep:["ok2","hurry"] },
   { id:"foll",  g:"go", en:"Follow me!",             it:"Seguimi!",
     rep:["ok2","wait"] },
   { id:"come",  g:"go", en:"I'm coming!",            it:"Arrivo!",
     rep:["ok2"] },
+
+  /* ---- INVITATIONS (12 dic, Giacomo: «gli inviti tra i compagni in presenza:
+     would you like to go to...? let's go... shall we meet/go..., e le risposte
+     of course, I'd love to, sorry I can't») ---- */
+  { id:"wyl",   g:"invite", en:"Would you like to go to the {P}?", it:"Ti va di andare al {P}?",
+    place:true, rep:["love","course","cant"] },
+  { id:"shgo",  g:"invite", en:"Shall we go to the {P}?",          it:"Andiamo al {P}?",
+    place:true, rep:["love","course","cant"] },
+  { id:"shmeet",g:"invite", en:"Shall we meet at the {P}?",        it:"Ci vediamo al {P}?",
+    place:true, rep:["course","love","cant"] },
+  { id:"wylc",  g:"invite", en:"Would you like to come with me?",  it:"Ti va di venire con me?",
+    rep:["love","course","cant"] },
+  { id:"letsm", g:"invite", en:"Let's meet at the {P}!",           it:"Vediamoci al {P}!",
+    place:true, rep:["ok","busy","cant"] },
 
   /* ---- HELP ME ---- */
   { id:"help",  g:"help", en:"Can you help me?",     it:"Mi aiuti?",
@@ -96469,6 +96512,8 @@ const PHRASES=[
   { id:"sure",    solo:true, en:"Sure!",             it:"Certo!" },
   { id:"helpu",   solo:true, en:"I can help you!",    it:"Ti aiuto io!",     rep:["thx"] },
   { id:"cant",    solo:true, en:"Sorry, I can't.",   it:"Scusa, non posso." },
+  { id:"love",    solo:true, en:"I'd love to!",      it:"Mi piacerebbe tanto!" },
+  { id:"course",  solo:true, en:"Of course!",        it:"Certo, volentieri!" },
   { id:"wel",     solo:true, en:"You're welcome!",   it:"Di niente!" }
 ];
 /* Le risposte sensate a una frase; vuoto = la conversazione finisce li'. */
@@ -96479,6 +96524,7 @@ function risposteA(id){
 const TALK_GRUPPI=[
   { g:"social", ic:"\u{1F44B}", it:"Greetings" },
   { g:"go",     ic:"\u{1F6B6}", it:"Let's go together" },
+  { g:"invite", ic:"\u{1F48C}", it:"Invitations" },
   { g:"help",   ic:"\u{1F64B}", it:"Help me" }
 ];
 function frasePer(id){ for(let i=0;i<PHRASES.length;i++) if(PHRASES[i].id===id) return PHRASES[i]; return null; }
