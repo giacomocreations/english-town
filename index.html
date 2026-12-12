@@ -13874,6 +13874,7 @@ function dinerSit(s){
   toast("\u{1FA91} You sit down. The waiter is coming…");
   /* v291: chi ha gia' mangiato e si risiede: «Still hungry?» */
   const again=DINER.ate;
+  if(typeof _dwOn==="function" && _dwOn() && SHIFT.on){ dwSitWork(s); return; }     // 12 dic: in turno non si mangia
   dinerLater(1400,()=>dinerWaiterTo(s.t,()=>dinerAsk("drink",()=>dinerAsk("main",()=>dinerAsk("side",dinerKitchen)),
     again?"Still hungry? Here's the menu again! Can I get you something to drink?":null,
     again?"Ancora affamato? Ecco di nuovo il menu! Ti porto qualcosa da bere?":null)));
@@ -14029,7 +14030,7 @@ function _dnWalkStart(job){
   const fin=ok=>{ if(DINER.walking===job) DINER.walking=null; DINER.busy=false;
     if(DINER.pending){ const nx=DINER.pending; DINER.pending=null; _dnWalkStart(nx); return; }
     if(ok && !job.cancel) job.done(); else if(job.fail) job.fail(); };
-  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3 },job.xo||{}));   // un cameriere ha fretta
+  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3, people:true },job.xo||{}));   // un cameriere ha fretta
 }
 function dinerWaiterTo(t,then){
   const w=DINER.waiter; if(!w){ then(); return; }
@@ -14069,7 +14070,7 @@ function _dn2Start(job){
   const fin=ok=>{ if(DINER2.walking===job) DINER2.walking=null;
     if(DINER2.pending){ const nx=DINER2.pending; DINER2.pending=null; _dn2Start(nx); return; }
     if(ok && !job.cancel && job.done) job.done(); else if(!ok && job.fail) job.fail(); };
-  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3 },job.xo||{})); }
+  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3, people:true },job.xo||{})); }
 function _dn2Mirror(m){
   const w=DINER2.npc, V=BABYLON.Vector3;
   if(m){
@@ -75242,8 +75243,9 @@ function jobShiftEnd(why){
   if(why==="left" && (_jobDiner() || _jobCinema())){
     const jb=SHIFT.job, boss=S.bossName, wasTray=!!SHIFT.tray; jobFire(jb); try{ dwTrayOff(); dwUniformSync(); }catch(e){}
     toast("\u{1F6AB} "+boss+": “You left in the middle of your shift. You're fired!”",8000);
+    const sat=(SHIFT.firedWhy==="sat"); SHIFT.firedWhy=null;
     QModal.open({ title:"\u{1F6AB} You're fired!", sub:S.name,
-      html:"<div style='line-height:1.55;text-align:center'>"+(wasTray?"You walked out with the tray!<br>":"")+"You left in the middle of your shift: the manager has fired you.<br><span style='opacity:.75'>Sei uscito durante il turno"+(wasTray?" col vassoio in mano":"")+": il manager ti ha licenziato e la tua Job Card per questo lavoro non vale più. Per rifarlo devi rivolgerti di nuovo a Ms. Okoro, al Job Centre.</span></div>",
+      html:"<div style='line-height:1.55;text-align:center'>"+(wasTray?"You walked out with the tray!<br>":"")+(sat?"You sat down to eat during your shift: the manager has fired you.":"You left in the middle of your shift: the manager has fired you.")+"<br><span style='opacity:.75'>"+(sat?"Ti sei seduto a mangiare durante il turno":"Sei uscito durante il turno")+(wasTray?" col vassoio in mano":"")+": il manager ti ha licenziato e la tua Job Card per questo lavoro non vale più. Per rifarlo devi rivolgerti di nuovo a Ms. Okoro, al Job Centre.</span></div>",
       buttons:[{ label:"OK", cls:"primary" }] });
     return; }
   const verdict=()=>{ if(why!=="left" && why!=="closing" && why!=="show") jobHartVerdict(n,lost,tips); };       // 6 dic: Mrs. Hart dice com'e' andata
@@ -78993,14 +78995,46 @@ function dwArrive(opts){
   if(tabs){ const S=dwSeatsFor(p); S.forEach(s=>{ s.taken=p.id; }); p.seats=S; }
   DW.parties.push(p);
   const path=(n,k,pts,done)=>{ try{ npcWalkSeq(n,pts.map(P=>()=>dwV(P)),0.3,done,"town",()=>{ dwDrop(p); },{ path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ done&&done(); } };
+  p.atHost=0;
   p.members.forEach((n,k)=>{
-    const off=k*0.6, S=p.seats&&p.seats[k];
+    const off=k*0.6;
     const pts=p.full ? [DW_DOOR,{ x:DW_HOST.x+(k%2?0.8:-0.4)*(k?1:0), z:DW_HOST.z-(k>1?0.8:0) }]
-      : [DW_DOOR,{ x:DW_HOST.x+off*(k%2?1:-1), z:DW_HOST.z },{ x:S.standX-DINER.x, z:S.standZ }];
+      : [DW_DOOR,{ x:DW_HOST.x+off*(k%2?1:-1), z:DW_HOST.z-(k>1?0.7:0) }];
     path(n,k,pts,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-      if(p.full){ if(k===0) dwHostFull(p); return; }
-      dwSit(n,S); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="seated"; p.seatedAt=Date.now(); dwSeated(p); } }); });
+      p.atHost++; if(p.atHost>=p.members.length){ if(p.full) dwHostFull(p); else dwWelcome(p); } }); });
   return p; }
+/* 12 dic (Giacomo): un cameriere accoglie chi entra, all'ingresso, e lo accompagna; l'altro serve ai tavoli */
+function dwRayGoPt(P,then,fail){
+  const w=DINER.waiter; if(!w){ then(); return; } DW.rayBusy=true; const V=BABYLON.Vector3, T=()=>new V(DINER.x+P.x,0,P.z);
+  const R=waiterRoute(w,T,[()=>new V(DINER.x,0,w.pos().z),()=>new V(DINER.x,0,P.z),T]);
+  _dnWalk(R.targets,0.4,()=>{ try{ w.carrier.rotation.y=Math.PI+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; }catch(e){} then(); },()=>{ DW.rayBusy=false; if(fail) fail(); },R.xo); }
+function dwLucyGoPt(P,then,fail){
+  const w=DINER2.npc; if(!w){ then(); return; } DW.lucyBusy=true; const V=BABYLON.Vector3, T=()=>new V(DINER.x+P.x,0,P.z);
+  const R=waiterRoute(w,T,[()=>new V(DINER.x,0,w.pos().z),()=>new V(DINER.x,0,P.z),T]);
+  _dn2Walk(R.targets,0.4,()=>{ try{ w.carrier.rotation.y=Math.PI+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; }catch(e){} then(); },R.xo,()=>{ DW.lucyBusy=false; if(fail) fail(); }); }
+function dwPtP(W,P){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; (W===DW_RAY?dwRayGoPt:dwLucyGoPt)(P,f,f); setTimeout(f,25000); }); }
+/* chi accoglie: Ray se in turno (Lucy serve), se no il primo libero */
+function dwHostW(shift){ const L=shift?[DW_RAY,DW_LUCY]:(Math.random()<0.5?[DW_LUCY,DW_RAY]:[DW_RAY,DW_LUCY]); return L.find(w=>w.free())||null; }
+function dwGoSit(p){
+  if(!p.members.length) return;
+  const S=dwSeatsFor(p); S.forEach(x=>{ x.taken=p.id; }); p.seats=S; p.full=false; p.sat=0; p.st="walk";
+  p.members.forEach((n,k)=>{ const s=S[k]; if(!n.carrier || n.carrier.isDisposed() || !s) return;
+    try{ npcWalkSeq(n,[()=>dwV({ x:s.standX-DINER.x, z:s.standZ })],0.3,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
+        dwSit(n,s); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="seated"; p.seatedAt=Date.now(); dwSeated(p); } },"town",()=>{ dwDrop(p); },
+        { path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ dwDrop(p); } }); }
+async function dwWelcome(p){
+  const shift=_dwOn(), ok=()=>p.members.length>0 && p.st==="walk";
+  let W=dwHostW(shift); for(let i=0;i<10 && !W && ok();i++){ await qWait(600); W=dwHostW(shift); }
+  if(!ok()) return;
+  if(!W){ dwGoSit(p); return; }
+  W.hold();
+  await dwPtP(W,{ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 }); if(!ok()){ W.home(); return; }
+  try{ const a=W.npc().pos(), b=p.lead.carrier.position; W.npc().carrier.rotation.y=Math.atan2(b.x-a.x,b.z-a.z)+NPC_FACE_OFFSET; }catch(e){}
+  await qSpeak(W.npc(),"Good evening! Welcome to the Sunny Side Diner. A table for "+(p.size===1?"one":_numW(p.size))+"? This way, please!"); if(!ok()){ W.home(); return; }
+  await qSpeak(p.lead,"Yes, please. Thank you!"); if(!ok()){ W.home(); return; }
+  dwGoSit(p);
+  await dwWalkP(W,p.tables[0]); if(p.members.length) await qSpeak(W.npc(),"Here's your table. I'll be with you in a moment!");
+  W.home(); }
 function dwSit(n,s){
   try{ if(!n.__standPins){ n.__standPins=n.pins; n.__holderY=n.holder.position.y; }
     npcSit(n,s); n.watch=false; n.play("Idle"); }catch(e){ console.warn("[diner] seduto",e); } }
@@ -79043,27 +79077,57 @@ function dwLeave(p){
       const fin=()=>{ try{ n.dispose(); }catch(e){} p.members=p.members.filter(m=>m!==n); if(!p.members.length) dwDrop(p); };
       try{ npcWalkSeq(n,abs,0.3,fin,"town",()=>{ fin(); },Object.assign({ detour:true, speed:1.3, people:true, unstick:true },at>=0?{ path:true, pathAt:at }:{})); }catch(e){ dwDrop(p); } },300+k*1500); });
   (p.seats||[]).forEach(s=>{ if(s.taken===p.id) s.taken=null; }); }
+/* da cameriere: «Is everything OK? Can I bring you anything else?» fa capire che e' ora di liberare il posto */
+function dwCheckTable(n,p){
+  const need=DW.parties.some(q=>q.st==="waitq") || (SHIFT.cust && SHIFT.cust.full);
+  shopLine({ npc:n, icon:"\u{1F37D}\ufe0f", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Check on the table.", last:true,
+    italian:need?"Ci sono clienti in attesa di un tavolo: chiedi con gentilezza se va tutto bene e se vogliono altro. Così capiscono che è ora di liberare il posto.":"Chiedi con gentilezza se va tutto bene e se vogliono altro.",
+    right:["Is everything OK? Can I bring you anything else?"], wrong:["Go away, please.","Why you stay here?"],
+    ok:v=>/(everything|all) (is |was )?(ok|okay|alright|all right|fine|good|nice)|how (is|was) (everything|the meal)|enjoy(ed)? (your|the) (meal|food)/.test(v) || /(anything|something) (else|more)|bring you/.test(v),
+    ph:"Is everything OK? ...", model:"Is everything OK? Can I bring you anything else?", hint:"<b>Is everything OK?</b> <b>Can I bring you anything else?</b>", onErr:()=>false,
+    next:(v)=>{ try{ DialogueBox.close(); }catch(e){}
+      const nice=/(anything|something) (else|more)|bring you|(everything|all)/.test(String(v||"").toLowerCase());
+      if(need){ try{ if(nice) Stars.awardShopping(true,"tavolo liberato con garbo"); }catch(e){}
+        dwCall(n,"Oh, no, thank you! We were just leaving. Have a nice evening!"); setTimeout(()=>{ if(p.members.length) dwLeave(p); },1800); }
+      else dwCall(n,"Everything's lovely, thank you! We'd like to stay a little longer."); } }); }
 function dwTalk(n){
   const p=n.__dwP;
   if(p && SHIFT.cust && SHIFT.cust.p===p && n===p.lead){ jobCustTalk(true); return; }
-  if(p && p.st==="seated"){ if(typeof tableGuestBusy==="function" && tableGuestBusy(n,"\u{1F354}","Customer","food")) return; }
+  if(p && _dwOn() && SHIFT.on && !SHIFT.cust && p.billed && p.st==="eating"){ dwCheckTable(n,p); return; }
+  if(p && (p.st==="seated"||p.st==="eating"||p.st==="wait")){ if(typeof tableGuestBusy==="function" && tableGuestBusy(n,"\u{1F354}","Customer","food")) return; }
   const full=p && p.full;
   DialogueBox.open({ npc:n, icon:"\u{1F354}", sub:"Customer",
     text:full?"Hi! I'm looking for a table, but they're all busy.":(p&&p.st==="seated"?"Hello! Mmm, this place is great. I love the milkshakes!":"Hi! I'm coming to eat at the diner."),
     italian:"", buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
 /* chi arriva e non c'e' posto: lo dice chi serve (Ray) e si va via: MAI «non c'e' posto» secco, ma prenotare o tornare dopo */
 const DW_FULL_LINE="I'm sorry, we're very busy right now! Would you like to book a table for another time, or come back a little later?";
+/* fra quanto si libera un tavolo per `size` persone (ms), o null se non si sa */
+function dwSoon(size){
+  const need=dwNeed(size); let have=dwFreeTables().length; if(have>=need) return 0;
+  const L=DW.parties.filter(q=>q.st!=="leave" && q.tables.length && q.seatedAt).map(q=>({ t:Math.max(0,q.seatedAt+q.stayMs-Date.now()), n:q.tables.length })).sort((a,b)=>a.t-b.t);
+  for(const x of L){ have+=x.n; if(have>=need) return x.t; }
+  return null; }
+const DW_SOON_MAX=5*60*1000;
+function dwMinWords(ms){ const m=Math.max(1,Math.ceil(ms/60000)); return m===1?"one minute":_numW(m)+" minutes"; }
 async function dwHostFull(p){
   p.st="host";
   if(_dwOn() && SHIFT.on && !SHIFT.cust && p.shift){ dwShiftFull(p); return; }
   const B=DINER.waiter, ok=()=>p.members.length && p.st==="host";
   if(!dwRayOk()){ dwLeave(p); return; }
+  const soon=dwSoon(p.size), wait=(soon!=null && soon<=DW_SOON_MAX);
   await qSpeak(B,"Good evening!"); if(!ok()) return;
   await qSpeak(p.lead,"Hello! A table for "+(p.size===1?"one":_numW(p.size))+", please."); if(!ok()) return;
+  if(wait){
+    await qSpeak(B,"I'm sorry, all our tables are taken, but one will be free in about "+dwMinWords(soon)+". Would you like to wait?"); if(!ok()) return;
+    await qSpeak(p.lead,"Yes, we'll wait. Thank you!"); if(!ok()) return;
+    await qSpeak(B,"Lovely! I'll call you as soon as it's ready."); if(!ok()) return;
+    dwWaitQ(p); return; }
   await qSpeak(B,DW_FULL_LINE); if(!ok()) return;
   await qSpeak(p.lead,Math.random()<0.5?"Oh, I see. We'll come back later, thank you!":"Could you book us a table for later? Thank you!"); if(!ok()) return;
   await qSpeak(B,"Of course! See you soon. Goodbye!"); if(!ok()) return;
   dwLeave(p); }
+/* in attesa del tavolo: restano all'ingresso; appena c'e' posto vengono accompagnati */
+function dwWaitQ(p){ p.st="waitq"; p.waitT=Date.now(); p.filler=true; p.shift=false; }
 /* ---------- Ray E LUCY servono i tavoli (uno alla volta ciascuno) ---------- */
 function dwRayFree(){ return !DINER.seat && !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk(); }
 function dwRayGo(t,then,fail){
@@ -79174,23 +79238,35 @@ function dwGreet(){
 /* chi arriva e non c'e' posto */
 function dwFullTalk(){
   const cust=SHIFT.cust; cust.st="greet";
-  const who=cust.size===1?"one":_numW(cust.size);
+  const p=cust.p, who=cust.size===1?"one":_numW(cust.size);
+  const soon=dwSoon(cust.size), wait=(soon!=null && soon<=DW_SOON_MAX), mins=wait?dwMinWords(soon):"";
   const busy=v=>/(no (free |more |empty )?(tables?|room|space|seats?)|(we are|we're|it is|it's|is|are) (very |really |so )?(full|busy|booked|packed)|fully booked|no tables? (is|are) (free|available)|haven't got (any )?(a )?(free )?tables?|don't have (any )?(a )?(free )?tables?|not (any )?(free )?tables?)/.test(v);
+  const waitO=v=>/(wait|a (few|couple of) minutes|in (about |around )?(\w+ )?minutes?|a moment|a while)/.test(v) && /(table|free|ready|minute|moment|while|soon)/.test(v);
   const offer=v=>((/(book|reserve|booking)/.test(v) && /(later|another|other|different|tomorrow|tonight|this evening|time|day)/.test(v))
-    || (/(come back|return|wait|try again|see you)/.test(v) && /(later|in a (while|bit)|tomorrow|soon|half an hour|an hour|minutes)/.test(v)));
-  /* 12 dic (Giacomo): da cameriere si puo' dire che non c'e' posto (in varie forme);
-     se si propone di prenotare o tornare dopo ci sono stelle in piu', ma NON blocca: si prosegue comunque */
+    || (/(come back|return|try again|see you)/.test(v) && /(later|in a (while|bit)|tomorrow|soon|half an hour|an hour|minutes)/.test(v)));
+  /* da cameriere si puo' dire che non c'e' posto; se un tavolo sta per liberarsi si dice fra quanto e si invita ad aspettare;
+     altrimenti prenotare/tornare dopo: stelle in piu', ma non blocca */
   shopLine({ npc:cust.n, icon:"\u{1F354}", sub:_JOB_SUB, text:"Hello! A table for "+who+", please.", hideText:cjHide(), last:true,
-    italian:"Tutti i tavoli sono occupati: digli che non c'è posto, con gentilezza. Se aggiungi che può prenotare per un altro orario o tornare dopo, prendi stelle in più!",
-    info:"\u{1FA91} <b>All tables are busy</b>",
-    right:["I'm sorry, we're full. Would you like to book a table for another time, or come back later?","I'm sorry, we're very busy. Please come back later.","I'm sorry, there are no free tables right now."],
+    italian:wait?("Tutti i tavoli sono occupati, ma uno si libera fra circa "+Math.max(1,Math.ceil(soon/60000))+" minuti: digli che può aspettare (con i minuti)! Stelle in più se lo fai."):"Tutti i tavoli sono occupati: digli che non c'è posto, con gentilezza. Se aggiungi che può prenotare per un altro orario o tornare dopo, prendi stelle in più!",
+    info:"\u{1FA91} <b>All tables are busy</b>"+(wait?" · a table will be free in about <b>"+Math.max(1,Math.ceil(soon/60000))+" min</b>":""),
+    right:wait?["I'm sorry, we're full, but a table will be free in about "+mins+". Can you wait?","I'm sorry, we're very busy. Please wait a few minutes: a table will be free soon."]
+              :["I'm sorry, we're full. Would you like to book a table for another time, or come back later?","I'm sorry, we're very busy. Please come back later.","I'm sorry, there are no free tables right now."],
     wrong:["Go away.","Sorry, I don't know."],
-    ok:v=>busy(v)||offer(v), ph:"I'm sorry, we're ...", model:"I'm sorry, we're full. Would you like to book a table for another time, or come back later?",
-    hint:"Di' che siete pieni (<b>we're full / busy</b>, <b>there are no free tables</b>) e, per le stelle in più, <b>book a table for another time</b> o <b>come back later</b>.",
-    onErr:()=>false, next:(v)=>{ const t=String(v||"").toLowerCase(); cust.offered=offer(t);
+    ok:v=>busy(v)||offer(v)||waitO(v), ph:"I'm sorry, we're ...", model:wait?"I'm sorry, we're full, but a table will be free in about "+mins+". Can you wait?":"I'm sorry, we're full. Would you like to book a table for another time, or come back later?",
+    hint:wait?"Di' che siete pieni e che <b>a table will be free in ... minutes</b>: <b>Can you wait?</b>":"Di' che siete pieni (<b>we're full / busy</b>, <b>there are no free tables</b>) e, per le stelle in più, <b>book a table for another time</b> o <b>come back later</b>.",
+    onErr:()=>false, next:(v)=>{ const t=String(v||"").toLowerCase();
+      if(wait && waitO(t)){ try{ DialogueBox.close(); }catch(e){} try{ Stars.awardShopping(true,"attesa proposta"); }catch(e){} dwSendWait(cust); return; }
+      cust.offered=offer(t);
       cust.byePre=cust.offered?"Oh, I see. We'll come back later! ":"Oh, I see. Thank you anyway! ";
       if(cust.offered){ try{ Stars.awardShopping(true,"prenotazione o ritorno proposti"); }catch(e){} }
       dwSend(cust); } }); }
+function dwSendWait(cust){ const p=cust.p;
+  dwCall(cust.n,"Yes, we can wait. Thank you!"); cust.st="out";
+  const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST;
+  try{ Stars.awardShopping(cust.errs===0,"cliente servito"); refreshStarHud(true); }catch(e){}
+  jobServed(fast?100:50); _jobNavOff();
+  toast("\u{1F4B7} +"+gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+" · tip "+gbp(fast?100:50)+(fast?" ⚡":""),5000);
+  SHIFT.cust=null; dwWaitQ(p); jobHud(); }
 function dwSend(cust){ const p=cust.p; cust.st="bye"; cust.lastGo=null;
   const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST;
   try{ cust.n.say(cust.byePre+"Thank you, goodbye!"); }catch(e){}
@@ -79208,7 +79284,6 @@ function dwOrderLine(){
   const a=v=>(/^[aeiou]/i.test(v.en)?"an ":"a ")+v.en.toLowerCase();
   cust.line=(p.size>1?"Hello! We'd like ":(y>=3?"I'd like ":"Can I have "))+per+a(cust.d)+" and "+a(cust.m)+", please"+(p.size>1||y>=3?".":"?");
   cust.st="dpick"; cust.pick=0; jobHud();
-  try{ cust.n.say(cust.line); }catch(e){}
   dwPick(); }
 function dwPick(){
   const cust=SHIFT.cust; if(!cust || cust.st!=="dpick") return;
@@ -79218,8 +79293,16 @@ function dwPick(){
     italian:"Ascolta l'ordine (\u{1F50A} per riascoltare) e scrivilo sul taccuino: "+(drink?"prima la bevanda.":"ora il piatto."),
     html:'<div style="margin:0 0 6px;font:13px system-ui;opacity:.7">\u{1F4DD} '+(cust.pick===0?"Drink?":"Main?")+'</div>',
     choices:opts.map(v=>({ label:v.en+(v.p?" · "+gbp(Math.round(v.p*100)):""), act:()=>{
-      if(v===right){ try{ SFX.correct(); }catch(e){} cust.pick++; if(cust.pick>=2) dwKitchen(); else dwPick(); }
+      if(v===right){ try{ SFX.correct(); }catch(e){} cust.pick++; if(cust.pick>=2) dwReadback(); else dwPick(); }
       else { if(_jobE("pick")) return; toast("❌ Ascolta ancora: \u{1F50A}",2600); dwPick(); } } })) }); }
+/* l'ordine si ripete al cliente («So, a cola and a hot dog. Is that right?»), poi si va in cucina */
+function dwReadback(){
+  const cust=SHIFT.cust; if(!cust) return; try{ DialogueBox.close(); }catch(e){}
+  const a=v=>(/^[aeiou]/i.test(v.en)?"an ":"a ")+v.en.toLowerCase();
+  const t="So, "+(cust.p.size>1?"for each of you, ":"")+a(cust.d)+" and "+a(cust.m)+". Is that right?";
+  try{ avLips(t); }catch(e){} toast("\u{1F5E3}\ufe0f You: “"+t+"”",5200);
+  setTimeout(()=>{ if(SHIFT.cust!==cust) return; dwCall(cust.n,"Yes, that's right. Thank you!");
+    setTimeout(()=>{ if(SHIFT.cust===cust) dwKitchen(); },2300); },Math.min(5000,900+t.length*55)); }
 /* 3 · il bancone della cucina: sul vassoio compare l'ordine, lo prendi (in mano, come Ray) e lo porti al tavolo */
 const DW_PASS2={ x:-1.35, z:35.3 };
 function dwCounterClear(){ try{ if(DW.counterLoad){ DW.counterLoad.dispose(false,true); } }catch(e){} DW.counterLoad=null; }
@@ -79261,7 +79344,7 @@ function dwServeTable(){
       try{ DialogueBox.close(); }catch(e){}                                  // 12 dic: la finestra restava aperta e non si andava avanti
       if(SHIFT.cust!==cust || cust.st!=="dserve") return;
       cust.st="deat"; dwTrayOff(); dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); jobHud(); NAV.target=null; NAV.label="";
-      cust.eatT=Date.now(); const ms=window.__dwEatMs!=null?window.__dwEatMs:30000;
+      cust.eatT=Date.now(); const ms=window.__dwEatMs!=null?window.__dwEatMs:(5*60000+Math.random()*60000);   // 12 dic: il conto dopo almeno 5 minuti
       setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="deat") return; cust.st="dbill";
         dwCall(cust.n,"Excuse me! Can we have the bill, please?"); jobHud();
         toast("\u{1F9FE} The table wants the bill! · Il tavolo chiede il conto: vai da loro (P).",4800); },ms); } }); }
@@ -79312,6 +79395,21 @@ function dwInit(){
 /* il camice bianco di Ray mentre sei in turno; chi esce col vassoio viene rincorso e licenziato */
 function dwUniformSync(){ const want=!!(_dwOn() && SHIFT.on); if(!!window.__uniform===want) return;
   window.__uniform=want?{ hood:"#f4f1ea", legs:"#23262b" }:null; try{ applyLook(); }catch(e){ console.warn("[camice]",e); } }
+/* in turno ti siedi: Ray viene a dirti di alzarti; se entro un minuto sei ancora li', sei licenziato */
+function dwSitWork(s){
+  toast("\u{1FA91} Ray is coming… · Ray arriva…");
+  clearTimeout(DW.sitT); DW.sitT=null; DW.sitTold=false;
+  dinerLater(1400,()=>dinerWaiterTo(s.t,()=>{
+    const w=DINER.waiter; DW.sitTold=true;
+    DialogueBox.open({ npc:w, icon:"\u{1F4BC}", sub:"Your shift",
+      text:"Hey! You're on shift: you can't sit down to eat! Please stand up and get back to work. If you don't, the manager will fire you.",
+      italian:"Sei in turno: non puoi sederti a mangiare! Alzati e torna al lavoro, se no il manager ti licenzia (hai un minuto).",
+      buttons:[{ label:"Sorry! I'm getting up.", cls:"primary", act:()=>{ try{ dinerStand(true); }catch(e){} } }] });
+    DW.sitT=setTimeout(()=>{ DW.sitT=null; if(!DINER.seat || !SHIFT.on) return;
+      dinerWaiterTo(DINER.seat.t,()=>{ try{ DINER.waiter.say("I told you! The manager has fired you!"); }catch(e){}
+        SHIFT.firedWhy="sat"; try{ dinerStand(true); }catch(e){} setTimeout(()=>{ try{ jobShiftEnd("left"); }catch(e){} try{ dinerWaiterHome(); }catch(e){} },1800); }); },60000); }));
+}
+function dwSitTick(){ if(DW.sitT && !DINER.seat){ clearTimeout(DW.sitT); DW.sitT=null; try{ dinerWaiterHome(); }catch(e){} } }
 function dwTrayWatch(){
   if(!DW.carry || DW.firing) return;
   if(!(_dwOn() && SHIFT.on)){ dwTrayOff(); return; }
@@ -79344,7 +79442,7 @@ function dwRayTalk(npc){
 /* il giro: ogni 1,2 s */
 setInterval(()=>{ try{
   if(typeof area==="undefined" || !DINER.built) return;
-  try{ dwUniformSync(); dwTrayWatch(); }catch(e){}
+  try{ dwUniformSync(); dwTrayWatch(); dwSitTick(); }catch(e){}
   const now=Date.now(), shift=_dwOn();
   /* i gruppi gia' seduti: dopo il tempo minimo se ne vanno; fuori turno li serve Ray */
   DW.parties.slice().forEach(p=>{
@@ -79362,6 +79460,12 @@ setInterval(()=>{ try{
   /* in turno: ogni tanto arriva anche un altro tavolo, che serve Lucy (si vede lavorare la collega) */
   try{ if(shift && SHIFT.on && !SHIFT.card && dwActive() && now>=(DW.fillerNext||0) && !DW.fillT && DW.parties.filter(p=>p.filler&&p.st!=="leave"&&!p.billed).length<1 && dwFreeTables().length>=3 && DW.parties.filter(p=>p.st==="walk").length===0){
     DW.fillerNext=now+40000+Math.random()*30000; dwArrive({ filler:true, size:1+Math.floor(Math.random()*3) }); } }catch(e){}
+  DW.parties.slice().forEach(p=>{ if(p.st!=="waitq") return;
+    if(!p.members.length){ dwDrop(p); return; }
+    const tabs=dwPickTables(p.size);
+    if(tabs){ p.tables=tabs; p.st="walk"; const W=dwHostW(shift);
+      if(W){ W.hold(); qSpeak(W.npc(),"Your table is ready! This way, please.").then(()=>{ dwGoSit(p); return dwWalkP(W,p.tables[0]); }).then(()=>W.home()); } else dwGoSit(p); }
+    else if(now-p.waitT>9*60000){ dwLeave(p); } });
   const act=dwActive();
   try{ if(act) dwSign(!DINER.seat && !dwFreeTables().length); }catch(e){}
   if(!act){ if(DW.on){ DW.on=false; } return; }
