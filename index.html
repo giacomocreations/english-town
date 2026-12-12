@@ -14059,8 +14059,8 @@ function dinerMirror(){
 }
 /* Lucy cammina come Ray (stessa regola: una camminata alla volta, la nuova
    annulla la vecchia), ma con il suo stato: non tocca mai DINER.walking. */
-function _dn2Walk(targets,arrive,done){
-  const job={ targets, arrive, done, cancel:false };
+function _dn2Walk(targets,arrive,done,xo,fail){
+  const job={ targets, arrive, done, cancel:false, xo, fail };
   if(DINER2.walking){ DINER2.pending=job; DINER2.walking.cancel=true; return; }
   _dn2Start(job); }
 function _dn2Start(job){
@@ -14068,8 +14068,8 @@ function _dn2Start(job){
   const T=job.targets.map(fn=>()=>job.cancel?w.pos():fn());
   const fin=ok=>{ if(DINER2.walking===job) DINER2.walking=null;
     if(DINER2.pending){ const nx=DINER2.pending; DINER2.pending=null; _dn2Start(nx); return; }
-    if(ok && !job.cancel && job.done) job.done(); };
-  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),{ detour:true, speed:2.3 }); }
+    if(ok && !job.cancel && job.done) job.done(); else if(!ok && job.fail) job.fail(); };
+  npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3 },job.xo||{})); }
 function _dn2Mirror(m){
   const w=DINER2.npc, V=BABYLON.Vector3;
   if(m){
@@ -27942,7 +27942,7 @@ function spawnNPC(cfg){
       g.start(true); this.cur=g; },
     say(text,opts){ if(!this.__noPin) this.play("Interact");
       TTS._spk=this;                                   // 7 dic: chi sta parlando (vedi dispose)
-      const p=TTS.say(text, Object.assign({gender:this.gender, vary:this.__vary}, opts));
+      TTS.__lipN=this; let p; try{ p=TTS.say(text, Object.assign({gender:this.gender, vary:this.__vary}, opts)); } finally{ TTS.__lipN=null; }
       /* 6 dic 2026: chi parla CAMMINANDO (npcWalkSeq accende __noPin) non si
          ferma: prima a fine frase tornava «Idle» e scivolava fino alla meta */
       p.then(()=>{ if(!this.__noPin) this.play("Idle"); }); return p; },
@@ -33047,6 +33047,7 @@ function marketOnLeave(){
    tentativo si passa sempre; ogni errore porta le stelle da 10 a 5. */
 function _mktNorm(t){ return String(t||"").toLowerCase().replace(/[’']/g,"'").replace(/[^a-z0-9£' ]/g," ").replace(/\s+/g," ").trim(); }
 function mktTyped(o){
+  try{ const nx=o.next; if(nx && !o.__lipW){ o.__lipW=1; o.next=function(v){ try{ avLips(typeof v==='string'&&v.length>2?v:o.model); }catch(e){} return nx.apply(this,arguments); }; } }catch(e){}
   let tries=0;
   DialogueBox.open({ npc:o.npc, icon:o.icon, sub:o.sub, text:o.text, italian:o.italian, autoSpeak:o.autoSpeak, hideText:o.hideText, ttsOpts:o.ttsOpts,   // 7 dic: hideText = si ascolta e basta (il caffe') · 5e-3: ttsOpts = come parla (piano)
     html:(o.info?'<div style="margin:0 0 8px;padding:6px 10px;border-radius:9px;background:#f3ecdc;border:1px solid #e0d3b5;font-size:.92em;line-height:1.45">'+o.info+'</div>':'')   // 5c-3: i dati che servono (in inglese: negli Anni 2-3 l'italiano non si vede)
@@ -33260,6 +33261,7 @@ function shopNearNote(o){
   const t="✍️ OK, il cliente ha capito"+(o.nearIt?" — "+o.nearIt:"")+". Si dice: «"+String(o.model||"").replace(/<[^>]+>/g,"")+"» (meno stelle).";
   setTimeout(()=>{ try{ toast(t,7500); }catch(e){} },300); }
 function shopLine(o){
+  try{ const nx=o.next; if(nx && !o.__lipW){ o.__lipW=1; o.next=function(v){ try{ avLips(typeof v==='string'&&v.length>2?v:o.model); }catch(e){} return nx.apply(this,arguments); }; } }catch(e){}
   try{ if(SHIFT.on && SHIFT.cust && o.model) SHIFT.cust.lastModel=o.model; }catch(e){}   // 7 dic: la frase giusta, per spiegare perche' il cliente se ne va
   const OD=odShopSimple(o);
   if(OD){ let errs=0;
@@ -78937,7 +78939,7 @@ function dwActive(){
   return dwRayOk(); }
 function dwTableFree(t){
   if(DINER.seat && DINER.seat.t===t) return false;
-  return DINER.seats.filter(s=>s.t===t).every(s=>!s.taken && !classmateSeatedAt(s.x,s.z)) && !DW.parties.some(p=>p.tables.indexOf(t)>=0); }
+  return DINER.seats.filter(s=>s.t===t).every(s=>!s.taken && !classmateSeatedAt(s.x,s.z)) && !DW.parties.some(p=>p.st!=="leave" && p.tables.indexOf(t)>=0); }
 function dwFreeTables(){ return DINER.tables.filter(dwTableFree); }
 /* quanti tavoli servono: 1-2 persone uno, 3-4 due */
 function dwNeed(size){ return size>2 ? 2 : 1; }
@@ -78991,18 +78993,27 @@ function dwStand(n,s){
 function dwDrop(p){
   const i=DW.parties.indexOf(p); if(i>=0) DW.parties.splice(i,1);
   (p.seats||[]).forEach(s=>{ if(s.taken===p.id) s.taken=null; });
-  clearTimeout(p.t1);
+  dwFoodClear(p); clearTimeout(p.t1);
   if(SHIFT.cust && SHIFT.cust.p===p){ SHIFT.cust=null; try{ _jobNavOff(); jobHud(); }catch(er){} }
   p.members.forEach(n=>{ try{ n.dispose(); }catch(e){} }); p.members=[]; }
-/* se ne va dalla porta (da seduto: prima si alza) */
+/* se ne va dalla porta (da seduto: prima si alza). 12 dic (Giacomo: «quando
+   vanno via non camminano bene, a scatti, si scontrano»): uno alla volta (a
+   mezzo secondo-uno e mezzo uno dall'altro), per il corridoio al centro e
+   poi la porta, a tappe fisse (niente percorso rifatto ogni secondo). */
+function dwFoodClear(p){ (p.food||[]).forEach(f=>{ try{ f.dispose(false,true); }catch(e){} }); p.food=[]; }
 function dwLeave(p){
-  if(p.st==="leave") return; p.st="leave";
-  const S=p.seats||[];
+  if(p.st==="leave") return; p.st="leave"; dwFoodClear(p);
+  const S=p.seats||[], far=dwFar();
   p.members.forEach((n,k)=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-    dwStand(n,S[k]||{ standX:n.carrier.position.x, standZ:n.carrier.position.z });
-    try{ n.play("Idle"); }catch(e){}
-    setTimeout(()=>{ try{ npcWalkSeq(n,[()=>dwV({ x:DW_HOST.x+(k-1)*0.5, z:DW_HOST.z }),()=>dwV(DW_DOOR),()=>dwV(dwFar())],0.3,()=>{ try{ n.dispose(); }catch(e){}
-        p.members=p.members.filter(m=>m!==n); if(!p.members.length) dwDrop(p); },"town",()=>{ dwDrop(p); },{ path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ dwDrop(p); } },400+k*500); });
+    const sat=!!n.__seated, s=S[k];
+    const sz=(sat&&s)?s.standZ:null;
+    setTimeout(()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
+      if(sat && s) dwStand(n,s);
+      try{ n.play("Idle"); }catch(e){}
+      const ox=(k%2?0.35:-0.35)*(k>0?1:0);
+      const pts=[]; if(sz!=null) pts.push({ x:ox, z:sz }); pts.push({ x:ox, z:DW_HOST.z },DW_DOOR,far);
+      try{ npcWalkSeq(n,pts.map(P=>()=>dwV(P)),0.3,()=>{ try{ n.dispose(); }catch(e){}
+          p.members=p.members.filter(m=>m!==n); if(!p.members.length) dwDrop(p); },"town",()=>{ dwDrop(p); },{ detour:true, speed:1.25, people:true, unstick:true }); }catch(e){ dwDrop(p); } },300+k*1500); });
   (p.seats||[]).forEach(s=>{ if(s.taken===p.id) s.taken=null; }); }
 function dwTalk(n){
   const p=n.__dwP;
@@ -79025,45 +79036,84 @@ async function dwHostFull(p){
   await qSpeak(p.lead,Math.random()<0.5?"Oh, I see. We'll come back later, thank you!":"Could you book us a table for later? Thank you!"); if(!ok()) return;
   await qSpeak(B,"Of course! See you soon. Goodbye!"); if(!ok()) return;
   dwLeave(p); }
-/* ---------- fuori turno: Ray serve i tavoli ---------- */
+/* ---------- Ray E LUCY servono i tavoli (uno alla volta ciascuno) ---------- */
 function dwRayFree(){ return !DINER.seat && !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk(); }
-function dwRayGo(t,then){
+function dwRayGo(t,then,fail){
   const w=DINER.waiter; if(!w){ then(); return; }
   DW.rayBusy=true;
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
-  _dnWalk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },()=>{ DW.rayBusy=false; },R.xo); }
+  _dnWalk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },()=>{ DW.rayBusy=false; if(fail) fail(); },R.xo); }
 function dwRayHome(then){ DW.rayBusy=false; dinerWaiterHome(then); }
+function dwLucyOk(){ const w=DINER2.npc; return !!(DINER.built && w && w.holder && w.holder.isEnabled() && w.carrier && !w.carrier.isDisposed()); }
+function dwLucyFree(){ return dwLucyOk() && !DINER2.walking && !DINER2.pending && !DINER2.mir && !DW.lucyBusy; }
+function dwLucyGo(t,then,fail){
+  const w=DINER2.npc; if(!w){ then(); return; }
+  DW.lucyBusy=true;
+  const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
+  _dn2Walk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },R.xo,()=>{ DW.lucyBusy=false; if(fail) fail(); }); }
+function dwLucyHome(then){
+  const w=DINER2.npc, V=BABYLON.Vector3; if(!w){ DW.lucyBusy=false; if(then) then(); return; }
+  const p=w.pos(), T=new V(DINER.x+DINER_WAITER2_HOME.x,0,DINER_WAITER2_HOME.z);
+  const R=waiterRoute(w,()=>T,[()=>new V(DINER.x,0,p.z),()=>new V(DINER.x,0,DINER_WAITER2_HOME.z),()=>T],()=>new V(DINER.x,0,DINER_WAITER2_HOME.z));
+  _dn2Walk(R.targets,0.3,()=>{ w.carrier.rotation.y=Math.PI; w.baseYaw=Math.PI; w.watch=true; DW.lucyBusy=false; if(then) then(); },R.xo,()=>{ DW.lucyBusy=false; }); }
+const DW_RAY={ id:"ray", npc:()=>DINER.waiter, free:()=>dwRayFree(), hold:()=>{ DW.rayBusy=true; }, go:dwRayGo, home:dwRayHome };
+const DW_LUCY={ id:"lucy", npc:()=>DINER2.npc, free:()=>dwLucyFree(), hold:()=>{ DW.lucyBusy=true; }, go:dwLucyGo, home:dwLucyHome };
+/* chi e' libero: in turno Ray fa il capo (resta al bancone) e Lucy serve gli altri tavoli */
+function dwWFree(shift){ return (shift?[DW_LUCY]:(Math.random()<0.5?[DW_RAY,DW_LUCY]:[DW_LUCY,DW_RAY])).find(w=>w.free())||null; }
+function dwWalkP(W,t){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.go(t,f,f); setTimeout(f,30000); }); }
+function dwHomeP(W){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.home(f); setTimeout(f,30000); }); }
+/* 12 dic: il cibo VERO sul tavolo (gli stessi piatti e bicchieri del diner) */
+function dwFood(p,d,m){
+  dwFoodClear(p); const keep=DINER.o;
+  try{ DINER.o={ slip:{ drink:d, main:m }, __srv:{} };
+    dwSeatsFor(p).forEach(s=>{ const t=s.t; if(!t) return;
+      const set=_dinerFoodSet(["drink","main"],townRoot,t.x+s.sd*0.2,t.top,t.z); if(!set) return;
+      set.computeWorldMatrix(true);
+      const dw=BABYLON.Vector3.TransformNormal(new BABYLON.Vector3(0,0,1),set.getWorldMatrix());
+      if(dw.x*Math.cos(s.face)-dw.z*Math.sin(s.face)<0){ set.rotation.y+=Math.PI; set.computeWorldMatrix(true); }
+      p.food.push(set); }); }catch(e){ console.warn("[diner cibo]",e); }
+  finally{ DINER.o=keep; } }
 async function dwSeated(p){
-  /* in turno: se e' il cliente del turno aspetta TE; i riempitivi (filler) mangiano da soli */
+  /* in turno: se e' il cliente del turno aspetta TE; i riempitivi li serve Lucy */
   if(p.shift && p.lead){ dwShiftSeated(p); return; }
-  if(p.filler){ p.served=true; p.st="eating"; return; }
   p.st="wait";
 }
-async function dwServe(p){
-  const B=DINER.waiter, ok=()=>p.members.length && p.st==="serving";
+async function dwServe(p,W){
+  W=W||DW_RAY; W.hold(); const B=W.npc(), ok=()=>p.members.length && p.st==="serving";
   p.st="serving"; const ms=window.__dwServeMs!=null?window.__dwServeMs:7000;
   const t=p.tables[0], lead=p.lead;
-  await new Promise(res=>dwRayGo(t,res)); if(!ok()) return dwRayHome();
-  await qSpeak(B,"Hi there, welcome to the Sunny Side Diner! What would you like?"); if(!ok()) return dwRayHome();
-  const d=DINER_MENU.drinks[Math.floor(Math.random()*5)], m=DINER_MENU.mains[Math.floor(Math.random()*DINER_MENU.mains.length)];
-  await qSpeak(lead,"Can we have "+(p.size>1?"for each of us ":"")+"a "+d.en.toLowerCase()+" and a "+m.en.toLowerCase()+", please?"); if(!ok()) return dwRayHome();
-  await qSpeak(B,"Coming right up!"); if(!ok()) return dwRayHome();
-  await new Promise(res=>dwRayHome(res)); if(!ok()) return;
-  await qWait(ms); if(!ok()) return;
-  await new Promise(res=>dwRayGo(t,res)); if(!ok()) return dwRayHome();
-  await qSpeak(B,"Here you are! Enjoy your meal!"); if(!ok()) return dwRayHome();
-  await qSpeak(lead,"Thank you! It looks delicious!"); if(!ok()) return dwRayHome();
-  p.served=true; p.st="eating"; dwRayHome(); }
-function dwBill(p){
-  const B=DINER.waiter; p.st="billing";
-  new Promise(res=>dwRayGo(p.tables[0],res)).then(async()=>{
+  await dwWalkP(W,t); if(!ok()) return W.home();
+  await qSpeak(B,"Hi there, welcome to the Sunny Side Diner! What would you like?"); if(!ok()) return W.home();
+  const d=DINER_MENU.drinks.filter(v=>v.p>0)[Math.floor(Math.random()*4)]||DINER_MENU.drinks[1], m=DINER_MENU.mains[Math.floor(Math.random()*DINER_MENU.mains.length)];
+  await qSpeak(lead,"Can we have "+(p.size>1?"for each of us ":"")+"a "+d.en.toLowerCase()+" and a "+m.en.toLowerCase()+", please?"); if(!ok()) return W.home();
+  await qSpeak(B,"Coming right up!"); if(!ok()) return W.home();
+  await dwHomeP(W); if(!ok()) return; W.hold();
+  await qWait(ms); if(!ok()) return W.home();
+  await dwWalkP(W,t); if(!ok()) return W.home();
+  dwFood(p,d,m);
+  await qSpeak(B,"Here you are! Enjoy your meal!"); if(!ok()) return W.home();
+  await qSpeak(lead,"Thank you! It looks delicious!"); if(!ok()) return W.home();
+  p.served=true; p.st="eating"; W.home(); }
+function dwBill(p,W){
+  W=W||DW_RAY; W.hold(); const B=W.npc(); p.st="billing";
+  dwWalkP(W,p.tables[0]).then(async()=>{
     const ok=()=>p.members.length && p.st==="billing";
-    if(!ok()) return dwRayHome();
-    await qSpeak(p.lead,"Can we have the bill, please?"); if(!ok()) return dwRayHome();
-    await qSpeak(B,"Of course. That's "+priceWords(Math.round(p.size*1100))+", please."); if(!ok()) return dwRayHome();
-    await qSpeak(p.lead,p.cash?"In cash, please. Here you are.":"By card, please."); if(!ok()) return dwRayHome();
-    await qSpeak(B,"Thank you very much! Goodbye!"); if(!ok()) return dwRayHome();
-    p.billed=true; p.st="eating"; dwRayHome(); }); }
+    if(!ok()) return W.home();
+    await qSpeak(p.lead,"Can we have the bill, please?"); if(!ok()) return W.home();
+    await qSpeak(B,"Of course. That's "+priceWords(Math.round(p.size*1100))+", please."); if(!ok()) return W.home();
+    await qSpeak(p.lead,p.cash?"In cash, please. Here you are.":"By card, please."); if(!ok()) return W.home();
+    await qSpeak(B,"Thank you very much! Goodbye!"); if(!ok()) return W.home();
+    p.billed=true; p.st="eating"; W.home(); }); }
+function dwCall(n,t){ try{ if(n && n.carrier && Math.hypot(n.carrier.position.x-player.position.x,n.carrier.position.z-player.position.z)<6) qSpeak(n,t); }catch(e){} }
+/* il cartello all'ingresso dice quando e' tutto pieno */
+function dwSign(full){ try{ const t=scene.getTextureByName("dn_seatT"); if(!t || t.__full===full) return; t.__full=full;
+  const c=t.getContext(), W=256, H=170;
+  c.fillStyle="#f7f5ef"; c.fillRect(0,0,W,H); c.fillStyle=full?"#8a1c22":"#c8323a"; c.fillRect(0,0,W,40);
+  c.fillStyle="#f7f5ef"; c.font="bold 26px Segoe UI"; c.textAlign="center"; c.fillText(full?"SORRY!":"WELCOME!",W/2,29);
+  c.fillStyle="#23262b";
+  if(full){ c.font="bold 30px Segoe UI"; c.fillText("We're full",W/2,80); c.font="bold 19px Segoe UI"; c.fillText("Book for later or",W/2,116); c.fillText("come back soon",W/2,142); }
+  else { c.font="bold 30px Segoe UI"; c.fillText("Please",W/2,84); c.fillText("seat yourself",W/2,124); }
+  t.update(); }catch(e){} }
 /* ---------- in turno: i tuoi clienti ---------- */
 function dwShiftSeated(p){
   if(!_dwOn() || !SHIFT.on || SHIFT.cust){ p.st="eating"; return; }
@@ -79159,10 +79209,10 @@ function dwServeTable(){
     right:["Here you are. Enjoy your meal!"], wrong:["Here are you. Enjoy your meal!","There you are me. Enjoy!"],
     ok:v=>/here you are|here you go|here it is|here they are|here's your/.test(v) && !/here are you/.test(v), ph:"Here ...",
     model:"Here you are. Enjoy your meal!", hint:"<b>Here you are.</b> Enjoy your meal!",
-    onErr:_jobE, next:()=>{ cust.st="deat"; try{ cust.n.say("Thank you! It looks delicious!"); }catch(e){} jobHud(); NAV.target=null; NAV.label="";
+    onErr:_jobE, next:()=>{ cust.st="deat"; dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); jobHud(); NAV.target=null; NAV.label="";
       cust.eatT=Date.now(); const ms=window.__dwEatMs!=null?window.__dwEatMs:30000;
       setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="deat") return; cust.st="dbill";
-        try{ cust.n.say("Excuse me! Can we have the bill, please?"); }catch(e){} jobHud();
+        dwCall(cust.n,"Excuse me! Can we have the bill, please?"); jobHud();
         toast("\u{1F9FE} The table wants the bill! · Il tavolo chiede il conto: vai da loro (P).",4800); },ms); } }); }
 /* 5 · il conto */
 function dwBillAsk(){
@@ -79236,11 +79286,14 @@ setInterval(()=>{ try{
       if(!p.members.length || p.members.some(n=>!n.carrier || n.carrier.isDisposed())){ dwDrop(p); return; }
       if(p.st==="wait" && SHIFT.cust && SHIFT.cust.p===p) return;                      // lo sta servendo il giocatore
       if(since>=stay && p.st==="eating" && !(SHIFT.cust && SHIFT.cust.p===p)){ dwLeave(p); return; }
-      if(!shift && p.st==="wait" && !p.filler && dwRayFree()) dwServe(p);
-      else if(!shift && p.st==="eating" && p.served && !p.billed && since>=stay*0.55 && dwRayFree()) dwBill(p);
+      const quiet=!SHIFT.cust || /^(deat|dkit|dwait)$/.test(SHIFT.cust.st);       // Lucy non serve mentre parli con un cliente tuo
+      let W=null;
+      if(p.st==="wait" && (!shift || (p.filler && quiet)) && !(SHIFT.cust && SHIFT.cust.p===p)){ W=dwWFree(shift); if(W) dwServe(p,W); }
+      else if(p.st==="eating" && p.served && !p.billed && since>=stay*0.55 && (!shift || (p.filler && quiet))){ W=dwWFree(shift); if(W) dwBill(p,W); }
       else if(shift && p.st==="wait" && !p.filler && !p.shift && !SHIFT.cust && SHIFT.on){ p.shift=true; dwShiftSeated(p); }
     } });
   const act=dwActive();
+  try{ if(act) dwSign(!DINER.seat && !dwFreeTables().length); }catch(e){}
   if(!act){ if(DW.on){ DW.on=false; } return; }
   if(!DW.on){ DW.on=true; DW.nextT=now+(shift?3000:12000); }
   /* niente cinque minuti di coda di arrivi: si arriva solo se ci sono pochi gruppi in giro */
@@ -94117,6 +94170,7 @@ function dressFace(meshes,face,holder){
   g.getChildMeshes().forEach(m=>{ if(!m.getTotalVertices()) return;
     try{ const o=_accSkin(m,H,M,Math.max(0,hi)); o.__noTint=true; o.receiveShadows=false; out.push(o); }catch(e){ console.warn("faceSkin",e); } });
   g.dispose(false,false);
+  try{ const lp=_lipBuild(F,M,H,Math.max(0,hi)); lp.forEach(L=>L.forEach(m=>out.push(m))); H.__lips=lp; H.__lipSt=0; }catch(e){}
   /* le scatolette originali si spengono solo se gli occhi nuovi ci sono davvero */
   const ok=!custom || out.length>0; eyeM.forEach(m=>m.setEnabled(!(custom&&ok)));
   if(holder) out.forEach(m=>holder.push(m));
@@ -94313,6 +94367,33 @@ function _faceVC(g){
 function _faceEyesFor(F){ return Object.assign({},F,{ eyes:F.eyes.map(e=>Object.assign({},e,{ h:Math.max(e.h,e.w*0.6) })) }); }
 /* costruisce il viso (tutti i rig): H = la mesh della testa con lo
    scheletro, M = il suo sistema, F = le misure, skinM = la pelle (naso) */
+/* 12 dic (Giacomo: «quando parlano gli NPC o l'avatar, deve muovere le
+   labbra»): due bocche APERTE (ovale scuro piccolo e grande) legate all'osso
+   della testa come le palpebre, spente: mentre uno parla se ne accende una
+   a caso ogni ~0,1 s (npcLipTick), a bocca chiusa si vedono le labbra di sempre. */
+function _lipBuild(F,M,H,hi){
+  const shapes=[];
+  try{ const mt=_faceMat("#3a0e12");
+    [[0.0108,0.0036],[0.0128,0.0078]].forEach(d=>{ const g=new BABYLON.TransformNode("lipO",scene), L=[];
+      _faceBlob(g,F,0,F.my-0.0008,d[0],d[1],2,0,0.0031,mt);
+      g.getChildMeshes().forEach(m=>{ if(!m.getTotalVertices()) return;
+        try{ const o=_accSkin(m,H,M,hi); o.__noTint=true; o.receiveShadows=false; o.isVisible=false; o.isPickable=false; o.applyFog=true; o.alwaysSelectAsActiveMesh=true; o.__npcCast=false; L.push(o); }catch(e){} });
+      g.dispose(false,false); shapes.push(L); }); }catch(e){ console.warn("[labbra]",e); }
+  return shapes; }
+function _lipSet(shapes,st){ for(let i=0;i<shapes.length;i++){ const on=(st===i+1); for(let k=0;k<shapes[i].length;k++) if(!shapes[i][k].isDisposed()) shapes[i][k].isVisible=on; } }
+function _lipSt(now,vary){ const ph=Math.floor(now/105); return [0,1,2,1,2,0,2,1,1,2,0,1][(ph*5+(vary|0))%12]; }
+function avLips(txt){ const ms=Math.min(9000,700+String(txt||"").length*62); window.__avTalkUntil=Math.max(window.__avTalkUntil||0,performance.now()+ms); }
+scene.onBeforeRenderObservable.add(()=>{ try{ const now=performance.now();
+  for(let i=0;i<NPCS.length;i++){ const n=NPCS[i], L=n.__lipMs; if(!L||!L.length) continue;
+    const st=(n.__talk>0 && n.__faceVis===true)?_lipSt(now,n.__vary||0):0;
+    if(n.__lipSt===st) continue; n.__lipSt=st; _lipSet(L,st); }
+  const H=(typeof avatarMeshes!=="undefined" && avatarMeshes)?avatarMeshes.find(m=>/Casual_Head/.test(m.name)&&m.skeleton):null;
+  if(H && H.__lips){ const st=(now<(window.__avTalkUntil||0))?_lipSt(now,3):0; if(H.__lipSt!==st){ H.__lipSt=st; _lipSet(H.__lips,st); } }
+}catch(e){} });
+(function(){ const o=TTS.say; TTS.say=function(text,opts){ const p=o.apply(this,arguments);
+  try{ const el=document.getElementById("quest-modal"), n=TTS.__lipN||((el&&el.classList.contains("show"))?el.__npc:null);
+    if(n && p && p.then){ n.__talk=(n.__talk||0)+1; let d=false; const f=()=>{ if(!d){ d=true; n.__talk=Math.max(0,(n.__talk||1)-1); } }; p.then(f,f); setTimeout(f,12000); } }catch(e){}
+  return p; }; })();
 function _npcFaceBuild(H,M,F,hi,skinM,face){
   const out=[];
   try{ if(skinM) _faceNose(skinM,M,F,face.nose||""); }catch(e){ console.warn("[npc] naso",e); }
@@ -94345,6 +94426,7 @@ function _npcFaceBuild(H,M,F,hi,skinM,face){
       try{ const o=_accSkin(m,H,M,hi); o.__noTint=true; o.receiveShadows=false; o.isVisible=false; lids.push(o); }catch(e){ console.warn("[npc] palpebre",e); } });
     gl.dispose(false,false); }catch(e){ console.warn("[npc] palpebre",e); }
   out.lids=lids;
+  try{ out.lips=_lipBuild(F2,M,H,hi); }catch(e){ out.lips=[]; }
   return out;
 }
 /* il battito: ogni 2,5-7 s gli occhi si chiudono per ~0,14 s (ogni tanto due
@@ -94395,6 +94477,7 @@ function _npcFaceDo(npc){
   const lids=out.lids||[];                                             // v639: le palpebre (npcBlinkTick)
   lids.forEach(m=>{ m.isPickable=false; m.applyFog=true; m.alwaysSelectAsActiveMesh=true; m.__npcCast=false; if(ms.indexOf(m)<0) ms.push(m); });
   npc.__lidMs=lids; npc.__lidOn=false;
+  const lips=out.lips||[]; lips.forEach(L=>L.forEach(m=>{ if(ms.indexOf(m)<0) ms.push(m); })); npc.__lipMs=lips; npc.__lipSt=0;
   npc.__faceMs=out; npc.__faceVis=undefined;
   try{ _octDirty(); }catch(e){}
 }
