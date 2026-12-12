@@ -79001,7 +79001,7 @@ function dwArrive(opts){
     const pts=p.full ? [DW_DOOR,{ x:DW_HOST.x+(k%2?0.8:-0.4)*(k?1:0), z:DW_HOST.z-(k>1?0.8:0) }]
       : [DW_DOOR,{ x:DW_HOST.x+off*(k%2?1:-1), z:DW_HOST.z-(k>1?0.7:0) }];
     path(n,k,pts,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-      p.atHost++; if(p.atHost>=p.members.length){ if(p.full) dwHostFull(p); else dwWelcome(p); } }); });
+      p.atHost++; if(p.atHost>=p.members.length){ if(p.full) dwHostFull(p); else { p.hostWait=true; dwWelcome(p); } } }); });
   return p; }
 /* 12 dic (Giacomo): un cameriere accoglie chi entra, all'ingresso, e lo accompagna; l'altro serve ai tavoli */
 function dwRayGoPt(P,then,fail){
@@ -79024,7 +79024,9 @@ function dwGoSit(p){
         { path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ dwDrop(p); } }); }
 async function dwWelcome(p){
   const shift=_dwOn(), ok=()=>p.members.length>0 && p.st==="walk";
-  let W=dwHostW(shift); for(let i=0;i<10 && !W && ok();i++){ await qWait(600); W=dwHostW(shift); }
+  /* l'ingresso ha la precedenza: chi e' impegnato (ordine, conto) finisce, poi va chi e' libero */
+  let W=dwHostW(shift); for(let i=0;i<100 && !W && ok();i++){ await qWait(600); W=dwHostW(shift); }
+  p.hostWait=false;
   if(!ok()) return;
   if(!W){ dwGoSit(p); return; }
   W.hold();
@@ -79135,7 +79137,7 @@ function dwRayGo(t,then,fail){
   DW.rayBusy=true;
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
   _dnWalk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },()=>{ DW.rayBusy=false; if(fail) fail(); },R.xo); }
-function dwRayHome(then){ DW.rayBusy=false; dinerWaiterHome(then); }
+function dwRayHome(then){ DW.rayBusy=false; try{ dwCarryOff(DW_RAY); }catch(e){} dinerWaiterHome(then); }
 function dwLucyOk(){ const w=DINER2.npc; return !!(DINER.built && w && w.holder && w.holder.isEnabled() && w.carrier && !w.carrier.isDisposed()); }
 function dwLucyFree(){ return dwLucyOk() && !DINER2.walking && !DINER2.pending && !DINER2.mir && !DW.lucyBusy; }
 function dwLucyGo(t,then,fail){
@@ -79144,6 +79146,7 @@ function dwLucyGo(t,then,fail){
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
   _dn2Walk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },R.xo,()=>{ DW.lucyBusy=false; if(fail) fail(); }); }
 function dwLucyHome(then){
+  try{ dwCarryOff(DW_LUCY); }catch(e){}
   const w=DINER2.npc, V=BABYLON.Vector3; if(!w){ DW.lucyBusy=false; if(then) then(); return; }
   const p=w.pos(), T=new V(DINER.x+DINER_WAITER2_HOME.x,0,DINER_WAITER2_HOME.z);
   const R=waiterRoute(w,()=>T,[()=>new V(DINER.x,0,p.z),()=>new V(DINER.x,0,DINER_WAITER2_HOME.z),()=>T],()=>new V(DINER.x,0,DINER_WAITER2_HOME.z));
@@ -79152,6 +79155,38 @@ const DW_RAY={ id:"ray", npc:()=>DINER.waiter, free:()=>dwRayFree(), hold:()=>{ 
 const DW_LUCY={ id:"lucy", npc:()=>DINER2.npc, free:()=>dwLucyFree(), hold:()=>{ DW.lucyBusy=true; }, go:dwLucyGo, home:dwLucyHome };
 /* chi e' libero: in turno Ray fa il capo (resta al bancone) e Lucy serve gli altri tavoli */
 function dwWFree(shift){ return (shift?[DW_LUCY]:(Math.random()<0.5?[DW_RAY,DW_LUCY]:[DW_LUCY,DW_RAY])).find(w=>w.free())||null; }
+/* il vassoio in mano ai camerieri (Ray e Lucy ognuno il suo): stesse mani di dinerCarry */
+function dwCarryOff(W){ const C=W.cy; if(!C) return; W.cy=null;
+  try{ if(C.obs) scene.onBeforeRenderObservable.remove(C.obs); }catch(e){} try{ if(C.fol) scene.onAfterAnimationsObservable.remove(C.fol); }catch(e){}
+  try{ C.tray.dispose(false,true); }catch(e){} }
+function dwCarryOn(W,d,m){
+  dwCarryOff(W); const w=W.npc(); if(!w || !w.carrier || typeof carryPoseFor!=="function") return;
+  const keep=DINER.o, V=BABYLON.Vector3;
+  try{ DINER.o={ slip:{ drink:d, main:m }, __srv:{} };
+    const ry=w.carrier.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry));
+    w.carrier.computeWorldMatrix(true); _sitRefresh(w.carrier);
+    const cp=carryPoseFor(w.holder,f,-0.1,0.25); if(!cp) return;
+    const tray=_dnTrayMesh(w.carrier), inv=w.carrier.getWorldMatrix().clone().invert();
+    const hl=cp.hand?V.TransformCoordinates(cp.hand,inv):new V(0,1.0,0.35);
+    let ty=hl.y+0.02;
+    try{ if(cp.top!=null && cp.hand) ty=V.TransformCoordinates(new V(cp.hand.x,cp.top,cp.hand.z),inv).y+0.009+CARRY_TRAY_LIFT; }catch(e){}
+    tray.position.set(hl.x,ty,hl.z);
+    const load=_dinerFoodSet(["drink","main"],tray,0,0.01,0); if(load) load.scaling.set(0.82,0.82,0.82);
+    const C=W.cy={ tray, load, pins:cp.pins, obs:null, fol:null };
+    const hn=w.holder.getDescendants(false).filter(x=>/(^|_)(MiddleHand|Hand|Palm|Wrist)\.[LR]$/.test(x.name)), hb=[];
+    ["L","R"].forEach(sd=>{ const c=hn.filter(x=>x.name.endsWith("."+sd)); const pk=c.find(x=>/MiddleHand|Palm/.test(x.name))||c.find(x=>/Hand/.test(x.name))||c[0]; if(pk) hb.push(pk); });
+    C.obs=scene.onBeforeRenderObservable.add(()=>{ if(C.pins) _carryApply(C.pins,hb.length===2?hb:null); });
+    if(hb.length===2){ let off=null, fr=0; const tmp=new V();
+      C.fol=scene.onAfterAnimationsObservable.add(()=>{ if(W.cy!==C || !w.carrier) return;
+        try{ if(C.pins) _carryApply(C.pins,hb);
+          w.carrier.computeWorldMatrix(true); const iv=w.carrier.getWorldMatrix().clone().invert(), mid=new V(0,0,0);
+          hb.forEach(h=>{ _eatChain(h); mid.addInPlace(h.getAbsolutePosition()); }); mid.scaleInPlace(0.5);
+          V.TransformCoordinatesToRef(mid,iv,tmp);
+          if(!off) off=tray.position.subtract(tmp);
+          if(++fr===6){ const F=_carryTrayFit(w.carrier,w.holder,tray,0.25,0.009,hb); if(F && Math.abs(F.dy)<0.12){ off.y+=F.dy; tray.position.y+=F.dy; } }
+          V.LerpToRef(tray.position,tmp.add(off),0.6,tray.position); }catch(e){} }); }
+  }catch(e){ console.warn("[cameriere vassoio]",e); }
+  finally{ DINER.o=keep; } }
 function dwWalkP(W,t){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.go(t,f,f); setTimeout(f,30000); }); }
 function dwHomeP(W){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.home(f); setTimeout(f,30000); }); }
 /* 12 dic: il cibo VERO sul tavolo (gli stessi piatti e bicchieri del diner) */
@@ -79175,14 +79210,15 @@ async function dwServe(p,W){
   p.st="serving"; const ms=window.__dwServeMs!=null?window.__dwServeMs:7000;
   const t=p.tables[0], lead=p.lead;
   await dwWalkP(W,t); if(!ok()) return W.home();
-  await qSpeak(B,"Hi there, welcome to the Sunny Side Diner! What would you like?"); if(!ok()) return W.home();
+  await qSpeak(B,"Hi! Are you ready to order? What would you like?"); if(!ok()) return W.home();
   const d=DINER_MENU.drinks.filter(v=>v.p>0)[Math.floor(Math.random()*4)]||DINER_MENU.drinks[1], m=DINER_MENU.mains[Math.floor(Math.random()*DINER_MENU.mains.length)];
   await qSpeak(lead,"Can we have "+(p.size>1?"for each of us ":"")+"a "+d.en.toLowerCase()+" and a "+m.en.toLowerCase()+", please?"); if(!ok()) return W.home();
   await qSpeak(B,"Coming right up!"); if(!ok()) return W.home();
   await dwHomeP(W); if(!ok()) return; W.hold();
   await qWait(ms); if(!ok()) return W.home();
+  dwCarryOn(W,d,m);                                                             // 12 dic: prende il vassoio in cucina e lo porta
   await dwWalkP(W,t); if(!ok()) return W.home();
-  dwFood(p,d,m);
+  dwCarryOff(W); dwFood(p,d,m);
   await qSpeak(B,"Here you are! Enjoy your meal!"); if(!ok()) return W.home();
   await qSpeak(lead,"Thank you! It looks delicious!"); if(!ok()) return W.home();
   p.served=true; p.st="eating"; W.home(); }
@@ -79225,15 +79261,15 @@ function dwShiftFull(p){                                  // il tuo cliente non 
   toast("\u{1F64B} Some customers are at the door! · Qualcuno è all'ingresso: parlaci (P).",3500); }
 function dwNear(cust){ const n=cust && cust.n; if(!n || !n.carrier) return false;
   return Math.hypot(n.carrier.position.x-player.position.x,n.carrier.position.z-player.position.z)<3.0; }
-const DW_HELLO_RE=/(welcome|hello|hi there|good (morning|afternoon|evening)|hi!)|what would you like|what can i get|can i get you|are you ready to order|ready to order|can i help/;
+const DW_HELLO_RE=/what would you like|what can i get|can i get you|are you ready (to order|for)|ready to order|can i take your order|take your order|what will you have|what would you both like/;   // 12 dic: al tavolo si chiede l'ordine (il benvenuto e' stato detto all'ingresso)
 function dwGreet(){
   const cust=SHIFT.cust; cust.st="greet"; if(!cust.t0) cust.t0=Date.now();
   if(cust.full) return dwFullTalk();
-  shopLine({ npc:cust.n, icon:"\u{1F354}", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Welcome the customers.",
-    italian:"Tocca a te: dai il benvenuto al tavolo e chiedi che cosa vogliono.",
-    right:["Hello! Welcome to the Sunny Side Diner. What would you like?"], wrong:["Hello! What do you like?","Hello! What you would like?"],
-    ok:v=>DW_HELLO_RE.test(v) && !/what do you like|what you would like/.test(v), ph:"Hello! What ...?",
-    model:"Hello! What would you like?", hint:"Hello! <b>What would you like?</b> («What do you like?» vuol dire «che cosa ti piace?»)",
+  shopLine({ npc:cust.n, icon:"\u{1F354}", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Ask the customers what they'd like.",
+    italian:"Tocca a te: il benvenuto l'hanno già avuto all'ingresso. Chiedi direttamente che cosa vogliono ordinare.",
+    right:["Hi! Are you ready to order? What would you like?"], wrong:["Hello! What do you like?","Hello! What you would like?"],
+    ok:v=>DW_HELLO_RE.test(v) && !/what do you like|what you would like/.test(v), ph:"Are you ready to order? ...",
+    model:"Are you ready to order? What would you like?", hint:"<b>Are you ready to order?</b> <b>What would you like?</b> («What do you like?» vuol dire «che cosa ti piace?»)",
     onErr:_jobE, next:()=>dwOrderLine() }); }
 /* chi arriva e non c'e' posto */
 function dwFullTalk(){
@@ -79453,8 +79489,9 @@ setInterval(()=>{ try{
       if(since>=stay && p.st==="eating" && !(SHIFT.cust && SHIFT.cust.p===p)){ dwLeave(p); return; }
       const quiet=!SHIFT.cust || /^(deat|dkit|dwait)$/.test(SHIFT.cust.st);       // Lucy non serve mentre parli con un cliente tuo
       let W=null;
-      if(p.st==="wait" && (!shift || (p.filler && quiet)) && !(SHIFT.cust && SHIFT.cust.p===p)){ W=dwWFree(shift); if(W) dwServe(p,W); }
-      else if(p.st==="eating" && p.served && !p.billed && since>=stay*0.55 && (!shift || (p.filler && quiet))){ W=dwWFree(shift); if(W) dwBill(p,W); }
+      const door=DW.parties.some(q=>q.hostWait);                                   // qualcuno aspetta all'ingresso: ha la precedenza
+      if(p.st==="wait" && !door && (!shift || (p.filler && quiet)) && !(SHIFT.cust && SHIFT.cust.p===p)){ W=dwWFree(shift); if(W) dwServe(p,W); }
+      else if(p.st==="eating" && p.served && !p.billed && !door && since>=stay*0.55 && (!shift || (p.filler && quiet))){ W=dwWFree(shift); if(W) dwBill(p,W); }
       else if(shift && p.st==="wait" && !p.filler && !p.shift && !SHIFT.cust && SHIFT.on){ p.shift=true; dwShiftSeated(p); }
     } });
   /* in turno: ogni tanto arriva anche un altro tavolo, che serve Lucy (si vede lavorare la collega) */
