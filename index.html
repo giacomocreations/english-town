@@ -14722,9 +14722,9 @@ function dinerCounterTray(){
   const t=_dnTrayMesh(townRoot); t.position.set(DINER.x-1.95,DINER.gy+1.03,36.45);
   return (DINER.counterTray=t);
 }
-function dinerCarry(keys){
+function dinerCarry(keys,who){
   dinerDrop();
-  const w=DINER.waiter; if(!w||!w.carrier) return;
+  const w=who||DINER.waiter; if(!w||!w.carrier) return;
   const ry=w.carrier.rotation.y, f=new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry));
   w.carrier.computeWorldMatrix(true); _sitRefresh(w.carrier);
   /* 1 dic: -0.1 = avambracci un filo verso il centro. Col vecchio 0.4 (prima
@@ -51265,6 +51265,8 @@ function cinemaMode(){
   return "closed";
 }
 function showOpen(){ return cinemaMode()!=="closed"; }
+/* 12 dic: con F (prova proiezione) il cinema e' aperto anche di notte: arrivano i clienti e si puo' timbrare */
+function showForced(){ return !!(SHOW.force && SHOW.force!=="closed"); }
 function showTimeLabel(){ return cinemaMode()==="matinee" ? "5 p.m." : "8 p.m."; }
 function cinDoorPrompt(){
   const m=cinemaMode();
@@ -58574,7 +58576,7 @@ function shopCloseList(){
 function shopCloseTick(){
   try{
     if(typeof started==="undefined" || !started) return;
-    const open=townOpen();
+    const open=townOpen() || (area==="cinema" && showForced());
     if(open){ if(SHOP_CLOSE.hidden.length){ SHOP_CLOSE.hidden.forEach(n=>{ try{ setNPCPopVisible(n,true); }catch(e){} }); SHOP_CLOSE.hidden=[]; } SHOP_CLOSE.st=null; return; }
     if(odOn()) return;
     if(SHIFT.on || SHIFT.card){ try{ jobShiftEnd("closing"); }catch(e){} }          // il turno finisce (anche al caffe')
@@ -75016,7 +75018,7 @@ function _jobProf(){ try{ return !!Student.teacher; }catch(e){ return false; } }
 function jobShiftOffer(job){ return (JOB_SHIFT_LIVE || _jobProf()) && jobsOn() && (_jobProf() || jobReg(job||"shoes")); }
 function jobShiftCheck(job){
   if(!jobsOn()) return { en:"Not today, sorry!", it:"Oggi non si lavora." };
-  try{ if(!townOpen()) return { en:"Sorry, it's too late: we're closed. Come back tomorrow!", it:"È tardi, dopo le 22 è chiuso: niente turni. Torna domani!" }; }catch(e){}   // 10 dic
+  try{ if(!townOpen() && !(job==="cinema" && showForced())) return { en:"Sorry, it's too late: we're closed. Come back tomorrow!", it:"È tardi, dopo le 22 è chiuso: niente turni. Torna domani!" }; }catch(e){}   // 10 dic
   if(SHIFT.on || SHIFT.card) return { en:"You're already on a shift!", it:"Hai già un turno in corso." };
   if(job==="cinema"){ let o=false; try{ o=showOpen(); }catch(e){}
     if(!o) return { en:"The box office is busy before the films: come back at five or at eight o'clock!", it:"Al botteghino si lavora solo prima dei film: torna tra le 17 e le 18 (matin\u00e9e) o tra le 20 e le 22 (serale)." }; }
@@ -75093,7 +75095,7 @@ function jobShiftStart(npc,again){
 }
 /* 2 · Clock in: l'ora vera sul cartellino, Mrs. Hart lascia la cassa */
 function jobClockIn(){
-  try{ if(!townOpen()){ SHIFT.card=false; try{ hartStepAside(false); }catch(e){} toast("\u{1F319} Sorry, we're closed: no shifts after 10 p.m. \u00b7 Dopo le 22 non si timbra."); return; } }catch(e){}   // 10 dic
+  try{ if(!townOpen() && !(showForced() && area==="cinema")){ SHIFT.card=false; try{ hartStepAside(false); }catch(e){} toast("\u{1F319} Sorry, we're closed: no shifts after 10 p.m. \u00b7 Dopo le 22 non si timbra."); return; } }catch(e){}   // 10 dic
   const now=new Date();
   SHIFT.on=true; SHIFT.card=false; SHIFT.inAt=now.getTime(); SHIFT.served=0; SHIFT.pay=0; SHIFT.tips=0; SHIFT.lost=0; SHIFT.dayMarked=false;
   try{ SFX.correct(); }catch(e){}
@@ -75221,6 +75223,12 @@ function jobClockOut(){
           setTimeout(()=>{ try{ toast("\u{1F620} “Next time, please finish the order before you go!” · La manager non è contenta: la prossima volta finisci l'ordine prima di andare via.",7000); }catch(e){} },1200); } } },
       { label:mid?"No, sorry! I'll finish the order.":"No, I'm staying.", cls:"ghost", act:stay } ] });
 }
+/* perdere il lavoro: l'iscrizione a quel lavoro si azzera (e la card passa a un altro lavoro, se c'e') */
+function jobFire(id){ try{
+  const a=Sync.get("et_progress",{})||{}, J=Object.assign({}, a.__job||{});
+  J.reg=Object.assign({}, J.reg||{}); J.reg[id]=0; a.__job=J; Sync.set("et_progress",a);
+  const c=Sync.get("et_job_card",null);
+  if(c && c.job===id){ const o=JOBS.find(x=>x.open && x.id!==id && jobReg(x.id)); Sync.set("et_job_card", o?Object.assign({},c,{job:o.id}):null); } }catch(e){ console.warn("[licenziato]",e); } }
 function jobShiftEnd(why){
   if(!SHIFT.on && !SHIFT.card) return;
   const wasOn=SHIFT.on, tin=SHIFT.inAt, tout=Date.now(), n=SHIFT.served, pay=SHIFT.pay, tips=SHIFT.tips, lost=SHIFT.lost||0;
@@ -75230,6 +75238,14 @@ function jobShiftEnd(why){
   if(_jobCafe()){ cjRosaAside(false); cjLeaveCounter(true); } else if(_jobMarket()) mjAnnaAside(false); else if(_jobCinema()) bxVanceAside(false); else if(_jobDiner()){} else hartStepAside(false);   // 5e: Rosa torna al suo posto, tu esci dal bancone
   if(!wasOn) return;
   SHIFT.endedAt=tout;
+  /* 12 dic (Giacomo): se al diner o all'ODEON esci durante il turno il manager ti licenzia: perdi il lavoro (la card) */
+  if(why==="left" && (_jobDiner() || _jobCinema())){
+    const jb=SHIFT.job, boss=S.bossName, wasTray=!!SHIFT.tray; jobFire(jb); try{ dwTrayOff(); dwUniformSync(); }catch(e){}
+    toast("\u{1F6AB} "+boss+": “You left in the middle of your shift. You're fired!”",8000);
+    QModal.open({ title:"\u{1F6AB} You're fired!", sub:S.name,
+      html:"<div style='line-height:1.55;text-align:center'>"+(wasTray?"You walked out with the tray!<br>":"")+"You left in the middle of your shift: the manager has fired you.<br><span style='opacity:.75'>Sei uscito durante il turno"+(wasTray?" col vassoio in mano":"")+": il manager ti ha licenziato e la tua Job Card per questo lavoro non vale più. Per rifarlo devi rivolgerti di nuovo a Ms. Okoro, al Job Centre.</span></div>",
+      buttons:[{ label:"OK", cls:"primary" }] });
+    return; }
   const verdict=()=>{ if(why!=="left" && why!=="closing" && why!=="show") jobHartVerdict(n,lost,tips); };       // 6 dic: Mrs. Hart dice com'e' andata
   if(!n){ QModal.open({ title:"\u{1F552} Shift over", sub:S.name,
       html:"<div style='line-height:1.55;text-align:center'>No customers today.<br><span style='opacity:.75'>Il turno è finito senza clienti serviti: non conta, puoi rifarlo oggi.</span></div>",
@@ -78633,7 +78649,7 @@ function bxFaceTo(n,f){ try{ n.carrier.rotation.y=f+NPC_FACE_OFFSET; n.baseYaw=n
 /* le file e il turno ci sono SOLO negli orari dei film e se sei nel cinema */
 function bxActive(){
   if(window.__bxOff || typeof area==="undefined" || area!=="cinema") return false;
-  try{ if(!showOpen() || !townOpen()) return false; }catch(e){ return false; }
+  try{ if(!showOpen() || (!townOpen() && !showForced())) return false; }catch(e){ return false; }
   try{ if(SHOW.seated) return false; }catch(e){}
   try{ if(typeof Quest!=="undefined" && Quest.unit===UNIT_SCREENS && Quest.step) return false; }catch(e){}   // la quest dell'ODEON ha i suoi personaggi
   try{ if(odOn()) return false; }catch(e){}
@@ -78954,7 +78970,7 @@ function dwSize(){ const r=Math.random(); return r<0.25?1:r<0.6?2:r<0.82?3:4; }
 function dwFar(){ const d=P=>Math.hypot(DINER.x+P.x-player.position.x,P.z-player.position.z);
   const L=DW_START.slice().sort((a,b)=>d(b)-d(a)).slice(0,2); return L[Math.floor(Math.random()*L.length)]; }
 function dwMember(def,k,size,start,id){
-  const n=spawnNPC({ id:id+"_"+k, name:(k===0?def.name:def.name+" ("+(k+1)+")"), sub:"Customer", area:"town", model:def.models?def.models[k]:def.model,
+  const n=spawnNPC({ id:id+"_"+k, name:def.name, sub:"Customer", area:"town", model:def.models?def.models[k]:def.model,
     height:1.70, x:DINER.x+start.x, y:DINER.gy, z:start.z+k*0.7, face:Math.PI/2, snap:false, radius:2.4, watch:false, interact:nn=>dwTalk(nn) });
   if(n){ n.__vary=(Math.random()*1000)|0; n.__keepTTS=true; n.__dwP=null; try{ if(n.inter){ n.inter.prio=3; } }catch(e){} }
   return n; }
@@ -78968,8 +78984,9 @@ function dwArrive(opts){
   const def=JOB_CUSTOMERS[Math.floor(Math.random()*JOB_CUSTOMERS.length)], start=dwFar();
   const p={ id:"dw"+Date.now()+Math.floor(Math.random()*999), size, def, tables:tabs||[], members:[], st:"walk", t0:Date.now(), cash:Math.random()<0.5,
     filler:!!opts.filler, shift:!!opts.shift, full:!tabs, stayMs:(window.__dwStayMs!=null?window.__dwStayMs:DW_STAY+Math.random()*3*60000), lead:null };
+  const usedN=NPCS.map(x=>x.name).concat([def.name]), pool=shuffle(JOB_CUSTOMERS.filter(d=>usedN.indexOf(d.name)<0));
   for(let k=0;k<size;k++){ const mdl=DW_MODELS[(Math.floor(Math.random()*DW_MODELS.length)+k)%DW_MODELS.length];
-    const n=dwMember({ name:def.name, model:k===0?def.model:mdl },k,size,start,p.id); if(!n) continue; n.__dwP=p; p.members.push(n); }
+    const md=k===0?def:(pool.shift()||{ name:"Guest" }), n=dwMember({ name:md.name, model:k===0?def.model:(md.model||mdl) },k,size,start,p.id); if(!n) continue; n.__dwP=p; p.members.push(n); }
   if(!p.members.length) return null;
   p.lead=p.members[0];
   if(tabs){ const S=dwSeatsFor(p); S.forEach(s=>{ s.taken=p.id; }); p.seats=S; }
@@ -79000,6 +79017,11 @@ function dwDrop(p){
    vanno via non camminano bene, a scatti, si scontrano»): uno alla volta (a
    mezzo secondo-uno e mezzo uno dall'altro), per il corridoio al centro e
    poi la porta, a tappe fisse (niente percorso rifatto ogni secondo). */
+/* la casa libera piu' vicina al diner (come il caffe': FILLER_DOORS) */
+function dwHomeDoor(){ const now=Date.now(); try{
+  const L=FILLER_DOORS.filter(d=>now-d.used>25000 && Math.hypot(d.x-player.position.x,d.z-player.position.z)>2.5)
+    .sort((a,b)=>Math.hypot(a.x-DINER.x,a.z-30)-Math.hypot(b.x-DINER.x,b.z-30)).slice(0,3);
+  if(!L.length) return null; const D=L[Math.floor(Math.random()*L.length)]; D.used=now; return D; }catch(e){ return null; } }
 function dwFoodClear(p){ (p.food||[]).forEach(f=>{ try{ f.dispose(false,true); }catch(e){} }); p.food=[]; }
 function dwLeave(p){
   if(p.st==="leave") return; p.st="leave"; dwFoodClear(p);
@@ -79011,9 +79033,14 @@ function dwLeave(p){
       if(sat && s) dwStand(n,s);
       try{ n.play("Idle"); }catch(e){}
       const ox=(k%2?0.35:-0.35)*(k>0?1:0);
-      const pts=[]; if(sz!=null) pts.push({ x:ox, z:sz }); pts.push({ x:ox, z:DW_HOST.z },DW_DOOR,far);
-      try{ npcWalkSeq(n,pts.map(P=>()=>dwV(P)),0.3,()=>{ try{ n.dispose(); }catch(e){}
-          p.members=p.members.filter(m=>m!==n); if(!p.members.length) dwDrop(p); },"town",()=>{ dwDrop(p); },{ detour:true, speed:1.25, people:true, unstick:true }); }catch(e){ dwDrop(p); } },300+k*1500); });
+      const pts=[]; if(sz!=null) pts.push({ x:ox, z:sz }); pts.push({ x:ox, z:DW_HOST.z },DW_DOOR);
+      const D=p.home||(p.home=dwHomeDoor());
+      let at=-1;
+      const abs=pts.map(P=>()=>dwV(P));
+      if(D){ at=abs.length; abs.push(()=>new BABYLON.Vector3(D.x+D.nx*0.9,0,D.z+D.nz*0.9),()=>new BABYLON.Vector3(D.x-D.nx*0.45,0,D.z-D.nz*0.45)); }
+      else abs.push(()=>dwV(far));
+      const fin=()=>{ try{ n.dispose(); }catch(e){} p.members=p.members.filter(m=>m!==n); if(!p.members.length) dwDrop(p); };
+      try{ npcWalkSeq(n,abs,0.3,fin,"town",()=>{ fin(); },Object.assign({ detour:true, speed:1.3, people:true, unstick:true },at>=0?{ path:true, pathAt:at }:{})); }catch(e){ dwDrop(p); } },300+k*1500); });
   (p.seats||[]).forEach(s=>{ if(s.taken===p.id) s.taken=null; }); }
 function dwTalk(n){
   const p=n.__dwP;
@@ -79192,30 +79219,47 @@ function dwPick(){
     choices:opts.map(v=>({ label:v.en+(v.p?" · "+gbp(Math.round(v.p*100)):""), act:()=>{
       if(v===right){ try{ SFX.correct(); }catch(e){} cust.pick++; if(cust.pick>=2) dwKitchen(); else dwPick(); }
       else { if(_jobE("pick")) return; toast("❌ Ascolta ancora: \u{1F50A}",2600); dwPick(); } } })) }); }
-/* 3 · il bancone della cucina: si prende il vassoio */
+/* 3 · il bancone della cucina: sul vassoio compare l'ordine, lo prendi (in mano, come Ray) e lo porti al tavolo */
+const DW_PASS2={ x:-1.35, z:35.3 };
+function dwCounterClear(){ try{ if(DW.counterLoad){ DW.counterLoad.dispose(false,true); } }catch(e){} DW.counterLoad=null; }
 function dwKitchen(){
-  const cust=SHIFT.cust; cust.st="dkit"; jobHud();
+  const cust=SHIFT.cust; cust.st="dwait"; jobHud();
   try{ DialogueBox.close(); }catch(e){}
-  toast("\u{1F4DD} Order taken! Go to the kitchen counter and pick up the tray. · Ordine preso: vai al bancone della cucina a prendere il vassoio.",5200);
-  _jobNav(DW_PASS.x,DW_PASS.z,"The kitchen counter"); }
+  toast("\u{1F4DD} Order taken! The kitchen is preparing it: wait at the kitchen counter. · Ordine preso: la cucina lo prepara, vai al bancone della cucina.",5200);
+  _jobNav(DW_PASS2.x,DW_PASS2.z,"The kitchen counter");
+  setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="dwait") return;
+    const keep=DINER.o;
+    try{ DINER.o={ slip:{ drink:cust.d, main:cust.m }, __srv:{} }; const tr=dinerCounterTray(); tr.setEnabled(true);
+      const ld=_dinerFoodSet(["drink","main"],tr,0,0.01,0); if(ld){ ld.scaling.set(0.82,0.82,0.82); DW.counterLoad=ld; } }catch(e){ console.warn("[diner vassoio]",e); }
+    finally{ DINER.o=keep; }
+    cust.st="dkit"; try{ SFX.tap(); }catch(e){} jobHud();
+    toast("\u{1F37D}\ufe0f The tray is ready! Pick it up at the kitchen counter (P). · Il vassoio è pronto: prendilo (P).",4800); },window.__dwKitchenMs!=null?window.__dwKitchenMs:3500); }
+function dwTrayOff(){ try{ dinerDrop(); }catch(e){} dwCounterClear(); DW.carry=false; SHIFT.tray=false; }
 function dwPass(){
   const cust=SHIFT.cust; if(!cust || cust.st!=="dkit") return;
-  cust.st="dwait"; jobHud();
-  toast("\u{1F373} The kitchen is preparing the order… · La cucina prepara l'ordine…",2600);
-  setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="dwait") return; cust.st="dserve"; try{ SFX.tap(); }catch(e){} jobHud();
-    toast("\u{1F37D}️ Tray ready! Bring it to the table. · Vassoio pronto: portalo al tavolo (P sul cliente).",4800);
-    const t=cust.p.tables[0]; _jobNav(t.x-DINER.x,t.z,"The customers' table"); },window.__dwKitchenMs!=null?window.__dwKitchenMs:3500); }
-/* 4 · «Here you are» */
+  dwCounterClear();
+  const keep=DINER.o;
+  try{ DINER.o={ slip:{ drink:cust.d, main:cust.m }, __srv:{} };
+    dinerCarry(["drink","main"],{ carrier:player, holder:avatarRoot, pos:()=>player.position }); DW.carry=true; SHIFT.tray=true; }
+  catch(e){ console.warn("[diner vassoio in mano]",e); }
+  finally{ DINER.o=keep; }
+  cust.st="dserve"; jobHud();
+  toast("\u{1F37D}\ufe0f You've got the tray! Bring it to the table (P on the customer). · Porta il vassoio al tavolo.",4800);
+  const t=cust.p.tables[0]; _jobNav(t.x-DINER.x,t.z,"The customers' table"); }
+/* 4 · «Here you are»: il vassoio si posa sul tavolo */
 function dwServeTable(){
-  const cust=SHIFT.cust; if(!cust) return; cust.st="dserve";
+  const cust=SHIFT.cust; if(!cust || cust.st!=="dserve") return;
   const d=cust.d, m=cust.m;
-  shopLine({ npc:cust.n, icon:"\u{1F37D}️", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Give the customers their order.",
+  shopLine({ npc:cust.n, icon:"\u{1F37D}\ufe0f", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Give the customers their order.",
     italian:"Metti il vassoio sul tavolo: «Ecco a voi, buon appetito!»",
-    info:"\u{1F37D}️ "+_escHtml(d.en)+" + "+_escHtml(m.en)+(cust.p.size>1?" × "+cust.p.size:""),
+    info:"\u{1F37D}\ufe0f "+_escHtml(d.en)+" + "+_escHtml(m.en)+(cust.p.size>1?" × "+cust.p.size:""),
     right:["Here you are. Enjoy your meal!"], wrong:["Here are you. Enjoy your meal!","There you are me. Enjoy!"],
-    ok:v=>/here you are|here you go|here it is|here they are|here's your/.test(v) && !/here are you/.test(v), ph:"Here ...",
+    ok:v=>/here you are|here you go|here it is|here they are|here's your|here is your/.test(v) && !/here are you/.test(v), ph:"Here ...",
     model:"Here you are. Enjoy your meal!", hint:"<b>Here you are.</b> Enjoy your meal!",
-    onErr:_jobE, next:()=>{ cust.st="deat"; dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); jobHud(); NAV.target=null; NAV.label="";
+    onErr:_jobE, next:()=>{
+      try{ DialogueBox.close(); }catch(e){}                                  // 12 dic: la finestra restava aperta e non si andava avanti
+      if(SHIFT.cust!==cust || cust.st!=="dserve") return;
+      cust.st="deat"; dwTrayOff(); dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); jobHud(); NAV.target=null; NAV.label="";
       cust.eatT=Date.now(); const ms=window.__dwEatMs!=null?window.__dwEatMs:30000;
       setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="deat") return; cust.st="dbill";
         dwCall(cust.n,"Excuse me! Can we have the bill, please?"); jobHud();
@@ -79261,9 +79305,24 @@ function dwInit(){
     interact:()=>{ if(SHIFT.on) jobClockOut(); else if(SHIFT.card) jobClockIn(); } });
   Object.defineProperty(DW.clock,"enabled",{ get:()=>_dwOn(), set:()=>{}, configurable:true });
   DW.pass=addInteract({ id:"diner_pass", area:"town", radius:1.7, label:"Kitchen counter",
-    pos:()=>new BABYLON.Vector3(DINER.x+DW_PASS.x,1.0,DW_PASS.z), meshes:[],
+    pos:()=>new BABYLON.Vector3(DINER.x+DW_PASS2.x,1.0,DW_PASS2.z), meshes:[],
     prompt:()=>'\u{1F373} Press <b>P</b> to <b>pick up the tray</b>', interact:()=>dwPass() });
   Object.defineProperty(DW.pass,"enabled",{ get:()=>_dwOn() && !!SHIFT.cust && SHIFT.cust.st==="dkit", set:()=>{}, configurable:true }); }
+/* il camice bianco di Ray mentre sei in turno; chi esce col vassoio viene rincorso e licenziato */
+function dwUniformSync(){ const want=!!(_dwOn() && SHIFT.on); if(!!window.__uniform===want) return;
+  window.__uniform=want?{ hood:"#f4f1ea", legs:"#23262b" }:null; try{ applyLook(); }catch(e){ console.warn("[camice]",e); } }
+function dwTrayWatch(){
+  if(!DW.carry || DW.firing) return;
+  if(!(_dwOn() && SHIFT.on)){ dwTrayOff(); return; }
+  if(area==="town" && _dinerInside(player.position)) return;
+  DW.firing=true; const w=DINER.waiter; let fin=false;
+  const end=()=>{ if(fin) return; fin=true; DW.firing=false; try{ jobShiftEnd("left"); }catch(e){} try{ dinerWaiterHome(); }catch(e){} };
+  const say=()=>{ try{ w.carrier.rotation.y=Math.atan2(player.position.x-w.pos().x,player.position.z-w.pos().z)+NPC_FACE_OFFSET; }catch(e){}
+    try{ w.say("Hey! Stop! You can't leave with the tray! The manager has fired you!"); }catch(e){}
+    toast("\u{1F6AB} Ray: “You can't leave with the tray! The manager has fired you!”",6000); setTimeout(end,3200); };
+  if(!w || area!=="town"){ end(); return; }
+  try{ _dnWalk([()=>player.position],1.8,say,end,{ steer:true, path:true, stuckFrames:320 }); }catch(e){ end(); }
+  setTimeout(()=>{ if(!fin) say(); },14000); }
 function dwShiftStart(npc,again){
   const no=jobShiftCheck("diner");
   if(no){ DialogueBox.open({ npc, icon:"\u{1F354}", sub:DINER.name, text:no.en, italian:no.it, buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); return; }
@@ -79284,6 +79343,7 @@ function dwRayTalk(npc){
 /* il giro: ogni 1,2 s */
 setInterval(()=>{ try{
   if(typeof area==="undefined" || !DINER.built) return;
+  try{ dwUniformSync(); dwTrayWatch(); }catch(e){}
   const now=Date.now(), shift=_dwOn();
   /* i gruppi gia' seduti: dopo il tempo minimo se ne vanno; fuori turno li serve Ray */
   DW.parties.slice().forEach(p=>{
@@ -79298,6 +79358,9 @@ setInterval(()=>{ try{
       else if(p.st==="eating" && p.served && !p.billed && since>=stay*0.55 && (!shift || (p.filler && quiet))){ W=dwWFree(shift); if(W) dwBill(p,W); }
       else if(shift && p.st==="wait" && !p.filler && !p.shift && !SHIFT.cust && SHIFT.on){ p.shift=true; dwShiftSeated(p); }
     } });
+  /* in turno: ogni tanto arriva anche un altro tavolo, che serve Lucy (si vede lavorare la collega) */
+  try{ if(shift && SHIFT.on && !SHIFT.card && dwActive() && now>=(DW.fillerNext||0) && !DW.fillT && DW.parties.filter(p=>p.filler&&p.st!=="leave"&&!p.billed).length<1 && dwFreeTables().length>=3 && DW.parties.filter(p=>p.st==="walk").length===0){
+    DW.fillerNext=now+40000+Math.random()*30000; dwArrive({ filler:true, size:1+Math.floor(Math.random()*3) }); } }catch(e){}
   const act=dwActive();
   try{ if(act) dwSign(!DINER.seat && !dwFreeTables().length); }catch(e){}
   if(!act){ if(DW.on){ DW.on=false; } return; }
@@ -79313,6 +79376,7 @@ setInterval(()=>{ try{
     } else { dwArrive({}); const g=window.__dwGap; DW.nextT=now+(g!=null?g:55000+Math.random()*50000); } }
 }catch(e){ console.warn("[diner gruppi]",e); } },1200);
 
+setInterval(()=>{ try{ if(DW.carry) dwTrayWatch(); }catch(e){} },400);
 /* ---------- la riga in alto ---------- */
 function cjHudLine(){
   const cu=SHIFT.cust, till=jobAtTill();
@@ -96347,6 +96411,7 @@ function applyPlayerFit(id){
   const _sh=(LOOK_SHOES.find(x=>x.id===_L.shoes)||LOOK_SHOES[0]).hex;
   const _bc=(LOOK_BCOL.find(x=>x.id===_L.bcol)||LOOK_BCOL[0]).hex;      // v277: colore del sotto, null = come la felpa
   const TINTA={ hood:f.hood, legs:_bc||f.legs, skin:_sk, hair:_hr, shoes:_sh };
+  if(window.__uniform){ TINTA.hood=window.__uniform.hood; TINTA.legs=window.__uniform.legs; }   // 12 dic: il camice bianco del cameriere
   (typeof avatarMeshes==="undefined"?[]:avatarMeshes||[]).forEach(m=>{
     /* v279: le mesh dei tagli non si tingono qui. Il cranio della ragazza usa
        il materiale della pelle della faccia: clonarlo col suo nome di mesh
@@ -96409,7 +96474,7 @@ function applyPlayerFit(id){
   /* v279: prima il taglio (i cappelli si misurano su quello), poi gli accessori */
   let _ombre=false;
   /* v280: la giacca prima di tutto: la collana ci si appoggia sopra */
-  try{ if(dressCoat(avatarMeshes, _L.coat, _L.coatc, avatarMeshes)) _ombre=true; }
+  try{ if(dressCoat(avatarMeshes, window.__uniform?"":_L.coat, _L.coatc, avatarMeshes)) _ombre=true; }
   catch(e){ console.warn("dressCoat:",e); }
   try{ if(dressHair(avatarMeshes, (_L.rig==="f"?"f":"m"), _L.cut, _hr, avatarMeshes)) _ombre=true; }
   catch(e){ console.warn("dressHair:",e); }
