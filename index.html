@@ -14638,7 +14638,10 @@ function foodCut(G,eaten,from){
       m.getBoundingInfo().boundingBox.vectorsWorld.forEach(v=>{ const d=V.Dot(V.TransformCoordinates(v,inv),uL); if(d<mn) mn=d; if(d>mx) mx=d; }); });
     if(mn>mx){ mn=-0.05; mx=0.05; }
     const cut=G.cut={ uL, mn, mx, e:0, plane:new BABYLON.Plane(0,1,0,0) }, uW=new V(), p0=new V();
-    ms.forEach(m=>{ const mt=m.material; if(mt && !mt.__cutOk){ mt.__cutOk=true; mt.backFaceCulling=false; mt.twoSidedLighting=true; }
+    /* 12 dic (Giacomo: «hamburger grigi, non sembra roba vera»): i materiali del cibo sono CONDIVISI da tutti i piatti uguali; toccare backFaceCulling/twoSidedLighting su quello comune cambiava l'aspetto di tutti gli altri piatti dello stesso tipo. Ora il taglio lavora su una COPIA del materiale, solo per il piatto che si mangia. */
+    ms.forEach(m=>{ const mt0=m.material; if(mt0 && !mt0.__cutOk){ let c2=null; try{ c2=mt0.clone(mt0.name); }catch(e){}
+        if(c2){ c2.__cutOk=true; c2.backFaceCulling=false; c2.twoSidedLighting=true; m.material=c2; m.onDisposeObservable.add(()=>{ try{ c2.dispose(); }catch(e){} }); }
+        else { mt0.__cutOk=true; mt0.backFaceCulling=false; mt0.twoSidedLighting=true; } }
       m.onBeforeRenderObservable.add(()=>{ if(cut.e<=0.001) return;
         const W=g.getWorldMatrix(); V.TransformNormalToRef(cut.uL,W,uW); uW.normalize();
         V.TransformCoordinatesToRef(cut.uL.scale(cut.mn+cut.e*(cut.mx-cut.mn)),W,p0);
@@ -52066,7 +52069,7 @@ function showAudience(on,walkIn){
     const sit=k=>{ try{ n.carrier.position.y=0; if(n.pins && n.pins.length && npcSitAt(n,p.x,p.z,Math.PI,SHOW_AUD_SEAT_Y,0,0.06)){ n.play("Idle"); return; } }catch(e){}
       if(k<10) setTimeout(()=>sit(k+1),300); };
     if(walk){ const rz=showRowZ(Math.max(0,SHOW_ROWS.indexOf(S.row))), V=BABYLON.Vector3;
-      try{ npcWalkSeq(n,[()=>new V(p.x,0,rz)],0.3,()=>{ if(n.carrier && !n.carrier.isDisposed()) sit(0); },"cinema",()=>{ try{ n.carrier.position.x=p.x; n.carrier.position.z=p.z; sit(0); }catch(er){} },{ path:true, detour:true, speed:1.1, people:true, unstick:true }); }
+      try{ npcWalkSeq(n,showSeatRoute(n.carrier.position.x,n.carrier.position.z,S.row,S.seat).map(q=>()=>new V(q.x,0,q.z)),0.3,()=>{ if(n.carrier && !n.carrier.isDisposed()) sit(0); },"cinema",()=>{ try{ n.carrier.position.x=p.x; n.carrier.position.z=p.z; sit(0); }catch(er){} },{ path:true, detour:true, speed:1.1, people:true, unstick:true }); }
       catch(er){ try{ n.carrier.position.x=p.x; n.carrier.position.z=p.z; }catch(e2){} sit(0); } }
     else sit(0); }); }
 setInterval(()=>{ try{ if(typeof area!=="undefined" && area==="cinema" && showOpen() && SHOW.aud.length<showAudK()) showAudience(true,true); }catch(e){} },15000);
@@ -78739,12 +78742,21 @@ function bxTalk(e){
     italian:(e.st==="line" && !shift) ? "È in fila per il biglietto. Se lo vuoi anche tu, mettiti in fila dietro l'ultimo e aspetta che Mr. Vance ti chiami." : "",
     buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
 /* 12 dic (Giacomo: «se prendono i biglietti devono andare a sedersi nei posti che gli ho dato, invece prendono e se ne escono»): col biglietto in mano si va al POSTO (fila e numero) e ci si siede */
+/* 12 dic (Giacomo: «intendevo corsie laterali»): al posto si arriva dal corridoio PIU' CORTO fra il centrale e quello laterale (lungo il muro), poi si entra nella fila fino alla poltrona */
+function showSeatRoute(fx,fz,row,seat){
+  const C=CINEMA_C, i=Math.max(0,SHOW_ROWS.indexOf(row)), rz=showRowZ(i), sx=showSeatX(seat), zb=showRowZ(SHOW_ROWS.length-1)+1.0, sg=seat<=4?-1:1;
+  let best=null;
+  [C.x+sg*1.0, C.x+sg*6.0].forEach(ax=>{
+    const pts=[{ x:ax, z:Math.max(zb,rz) },{ x:ax, z:rz },{ x:sx, z:rz }];
+    let L=0, px=fx, pz=fz; pts.forEach(q=>{ L+=Math.hypot(q.x-px,q.z-pz); px=q.x; pz=q.z; });
+    if(!best || L<best.L) best={ L, pts }; });
+  return best.pts; }
 function bxSeatUsed(row,s){ return SHOW_AUD.some(a=>a.row===row && a.seat===s) || BX.seat.some(e=>e.seat && e.seat.row===row && e.seat.seats.indexOf(s)>=0); }
 function bxGoSeat(e,T){
   const n=e.n; if(!n) return;
   const C=CINEMA_C, i=SHOW_ROWS.indexOf(T.row), rz=showRowZ(i<0?0:i)-C.z, sx=showSeatX(T.seats[0])-C.x;
   e.seat=T; e.st="leave";
-  bxWalk(e,[{ x:sx, z:rz }],()=>{ if(!e.n) return;   // 12 dic: dritti al posto col percorso piu' breve (niente tappa verso l'uscita ne' giro per il corridoio)
+  bxWalk(e,showSeatRoute(n.carrier.position.x,n.carrier.position.z,T.row,T.seats[0]).map(q=>({ x:q.x-C.x, z:q.z-C.z })),()=>{ if(!e.n) return;   // 12 dic: dritti al posto dal corridoio piu' corto (centrale o laterale)
     const p=showSeatPos(T.row,T.seats[0]);
     const sit=k=>{ if(!e.n) return; try{ n.carrier.position.y=0; if(n.pins && n.pins.length && npcSitAt(n,p.x,p.z,Math.PI,SHOW_AUD_SEAT_Y,0,0.06)){ n.play("Idle"); return; } }catch(er){}
       if(k<10) setTimeout(()=>sit(k+1),300); };
