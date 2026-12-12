@@ -13517,9 +13517,16 @@ function buildDiner(){
     [[-1,0],[1,0],[0,-1],[0,1]].forEach(([ox,oz])=>{
       const cx=tx+ox*D, cz=tz+oz*D;
       chair(cx,cz,ox,oz);
-      /* dove ci si alza: per le sedie ai lati, accanto alla sedia verso sud
-         (come prima); per quelle a nord e a sud, all'angolo esterno */
-      const st=ox ? { x:cx, z:cz-0.8 } : { x:tx+outer*0.75, z:tz+oz*1.5 };
+      /* dove si sta in piedi prima di sedersi (e dopo essersi alzati). 12 dic
+         (Giacomo: «alcuni clienti prima di sedersi camminano a vuoto»): i punti
+         di prima stavano DENTRO il margine del tavolo o della sedia, dove chi
+         cammina non puo' entrare: restava a camminare sul posto. Ora sono
+         tutti liberi (>= 0,55 m da tavolo e sedie), uno per angolo e lontani
+         fra loro; l'angolo nord verso il corridoio e' del cameriere (_dnSpot).
+         Da li' l'ultimo passo fino alla sedia (dwGlide). */
+      const st = ox===inner ? { x:tx+inner*1.2, z:tz-0.85 }
+               : ox===outer ? { x:tx+outer*1.35, z:tz-0.9 }
+               : { x:tx+outer*0.85, z:tz+oz*1.2 };
       DINER.seats.push({ t:T, sd:ox, sn:oz, ox, oz, x:X+cx, z:cz, seatY:gy+0.50,
         face:Math.atan2(-ox,-oz), standX:X+st.x, standZ:st.z, taken:null });
     });
@@ -13865,15 +13872,62 @@ function dinerSeatInteracts(){
     s.inter=addInteract({ id:"diner_seat_"+i, area:"town", radius:1.25,
       pos:()=>new BABYLON.Vector3(s.x,0,s.z),
       prompt:()=>(dinerNearestSeat()!==s)?'':!dinerOpen()?'\u{1F319} The diner is closed now'
-        :dinerSeatTaken(s)?'\u{1FA91} This seat is taken':'Press <b>P</b> to <b>sit down</b>',
+        :dinerSeatTaken(s)?'\u{1FA91} This seat is taken'
+        :(dinerTableMates(s).length?'Press <b>P</b> to ask: <b>can I sit here?</b>':'Press <b>P</b> to <b>sit down</b>'),
       interact:()=>dinerSit(s) });
   });
   /* mentre sei seduto: una sola E, sempre la piu' vicina (e' su di te) */
   DINER.meInter=addInteract({ id:"diner_me", area:"town", radius:3.0, enabled:false, prio:-2, solo:true,
     pos:()=>player.position, prompt:()=>dinerMePrompt(), interact:()=>dinerMeAction() });
 }
+/* 🪑 12 dic (Giacomo: «se l'avatar vede una sedia libera a un tavolo dove c'e'
+   gente, chiede il permesso di sedersi all'NPC; se dice che vuole stare
+   tranquillo da solo, non ti puoi sedere»). Gli NPC estranei non si siedono
+   mai al tavolo di altri (dwTableFree); tu puoi, ma chiedendo. Chi siede
+   gia' a quel tavolo (un gruppo DW, o Hank e June) sono i «vicini»: la P sulla
+   sedia libera apre la domanda (si sceglie la frase giusta, educata); il
+   primo del gruppo risponde si' o no. La risposta resta quella (__share sul
+   gruppo): richiedendo, dice di nuovo di no. */
+function dinerTableMates(s){
+  const out=[], add=n=>{ if(n && n.carrier && !n.carrier.isDisposed() && out.indexOf(n)<0) out.push(n); };
+  DINER.seats.forEach(q=>{ if(q.t!==s.t || q===s || !q.taken) return;
+    const p=(typeof DW!=="undefined")?DW.parties.find(p=>p.id===q.taken && p.st!=="leave"):null;
+    if(p){ (p.members||[]).forEach(add); return; }
+    add(NPCS.find(n=>n.id===q.taken)); });
+  return out; }
+function dinerAskShare(s,mates){
+  const lead=mates[0], many=mates.length>1;
+  const p=(typeof DW!=="undefined")?DW.parties.find(p=>p.members && p.members.indexOf(lead)>=0):null, key=p||lead;
+  const arriving=!!(p && /^(walk|host|waitq)$/.test(p.st||""));
+  if(key.__share==null) key.__share=!arriving && Math.random()<0.6;
+  const no=()=>{ key.__share=false;
+    const en=arriving ? "Sorry, these seats are taken. We're sitting here."
+      : many ? "Sorry, we'd like to be on our own, please." : "Sorry, I'd like to be on my own, please.";
+    DialogueBox.open({ npc:lead, icon:"\u{1FA91}", sub:DINER.name, text:en,
+      italian:(many?"Preferiscono":"Preferisce")+" stare tranquill"+(many?"i":"o")+": a questo tavolo non puoi sederti. Cerca un tavolo libero, oppure chiedi a Ray di prenotare.",
+      buttons:[{ label:"OK, no problem!", cls:"primary", act:()=>{} }] }); };
+  const yes=()=>{
+    DialogueBox.open({ npc:lead, icon:"\u{1FA91}", sub:DINER.name, text:many?"Sure! Please, sit down.":"Of course! Go ahead.",
+      italian:"Ti puoi sedere: "+(many?"sono d'accordo.":"è d'accordo."),
+      buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ s.__ok=true; dinerSit(s); } }] }); };
+  const rude=()=>{ key.__share=false;
+    DialogueBox.open({ npc:lead, icon:"\u{1F620}", sub:DINER.name, text:"Excuse me?! That's not very polite. No, you can't!",
+      italian:"Non è un modo educato di chiedere: si dice «Excuse me, is this seat free?» oppure «Excuse me, can I sit here?».",
+      buttons:[{ label:"Sorry!", cls:"primary", act:()=>{} }] }); };
+  const ans=()=>{ if(key.__share===false) return no(); if(key.__share) return yes(); };
+  if(key.__asked && key.__share===false){ no(); return; }
+  key.__asked=true;
+  const ok=["Excuse me, is this seat free?","Excuse me, can I sit here?"], ko=["Hey! I sit here.","Move, this is my seat!"];
+  const L=[ok[0],ok[1],ko[Math.floor(Math.random()*ko.length)]].sort(()=>Math.random()-0.5);
+  DialogueBox.open({ name:"\u{1F64B} You", icon:"\u{1FA91}", sub:DINER.name, autoSpeak:false,
+    text:"\u{1F4AC} "+(many?"There are people at this table.":"Someone is sitting at this table.")+" Ask politely!",
+    italian:"A questo tavolo c'è già "+(many?"gente":"qualcuno")+": chiedi educatamente se puoi sederti.",
+    choices:L.map(t=>({ label:t, act:()=>{ try{ if(typeof TTS!=="undefined" && TTS.say) TTS.say(t); }catch(e){} setTimeout(ok.indexOf(t)>=0?ans:rude,700); } })) }); }
 function dinerSit(s){
   if(DINER.seat) return;
+  if(dinerOpen() && !DINER.debt && !(typeof SHIFT!=="undefined" && SHIFT.on && typeof _dwOn==="function" && _dwOn())){   // 12 dic: c'e' gente? si chiede (vedi dinerAskShare)
+    if(s.__ok) s.__ok=false;
+    else { const M=dinerTableMates(s); if(M.length){ dinerAskShare(s,M); return; } } }
   /* v590: c'e' seduto un compagno -> la sedia libera piu' vicina, o l'asporto */
   if(dinerOpen() && !DINER.debt && dinerSeatTaken(s)){
     const f=dinerFreeSeats()[0];
@@ -79272,6 +79326,13 @@ const DW_MODELS=["npcMan2","npcWoman","npcWomanB","avatar","avatarW","npcSuit"];
 function dwSeatsFor(p){  // [{ s, n }] : i posti dei tavoli del gruppo, nell'ordine dei membri
   const out=[]; p.tables.forEach(t=>DINER.seats.filter(s=>s.t===t).forEach(s=>out.push(s))); return out.slice(0,p.members.length); }
 /* arriva, entra, si siede (o, senza tavoli, viene al banco e se ne va) */
+/* un punto (coordinate del diner) dove chi cammina puo' davvero stare: se cade nel
+   margine di un arredo, il punto libero piu' vicino (anelli da 10 cm) */
+function dwFreePt(P){
+  try{ const X=DINER.x; if(!blocked(X+P.x,P.z,0,true)) return P;
+    for(let r=0.1;r<=1.2;r+=0.1) for(let a=0;a<16;a++){ const x=P.x+Math.cos(a*Math.PI/8)*r, z=P.z+Math.sin(a*Math.PI/8)*r;
+      if(!blocked(X+x,z,0,true)) return { x, z }; } }catch(e){}
+  return P; }
 function dwArrive(opts){
   opts=opts||{};
   const size=opts.size||dwSize(), tabs=dwPickTables(size);
@@ -79293,8 +79354,15 @@ function dwArrive(opts){
     const off=k*0.6;
     /* 12 dic (Giacomo: «c'e' un Babbo Natale fuori che fa bloccare alcuni clienti che arrivano»): il Babbo Natale del diner (XM_SANTAS, solido 0,8 m a x 4,2 z 23) stava sulla retta fra il marciapiede e la porta di chi partiva sfalsato verso il diner (z 22,6 e 23,3): ci si piantava contro. Ora si cammina lungo il marciapiede (z DW_WALK_Z) fino davanti alla porta e poi si entra dritti. */
     const pre={ x:(k%2?0.35:-0.35)*(k?1:0), z:DW_WALK_Z };
-    const pts=p.full ? [pre,DW_DOOR,{ x:DW_HOST.x+(k%2?0.8:-0.4)*(k?1:0), z:DW_HOST.z-(k>1?0.8:0) }]
-      : [pre,DW_DOOR,{ x:DW_HOST.x+off*(k%2?1:-1), z:DW_HOST.z-(k>1?0.7:0) }];
+    /* 12 dic (Giacomo: «alcuni clienti prima di sedersi camminano a vuoto»): il
+       quarto del gruppo aspettava a x 1,8 z 24,6, DENTRO il margine della pianta
+       in vaso dell'ingresso (x 1,8-2,4 z 23,9-24,5): non ci arrivava mai e
+       camminava sul posto, e il gruppo (che aspetta tutti) non veniva mai
+       accompagnato. Ora si aspetta in un 2x2 davanti all'ingresso, e ogni meta
+       che cade in un ingombro si sposta al punto libero piu' vicino (dwFreePt). */
+    const hp=p.full ? { x:DW_HOST.x+(k%2?0.8:-0.4)*(k?1:0), z:DW_HOST.z-(k>1?0.8:0) }
+      : { x:DW_HOST.x+(k%2?0.4:-0.4), z:DW_HOST.z-(k>1?0.75:0) };
+    const pts=[pre,DW_DOOR,dwFreePt(hp)];
     path(n,k,pts,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
       p.atHost++; if(p.atHost>=p.members.length){ if(p.full) dwHostFull(p); else { p.hostWait=true; dwWelcome(p); } } }); });
   return p; }
@@ -79314,8 +79382,8 @@ function dwGoSit(p){
   if(!p.members.length) return;
   const S=dwSeatsFor(p); S.forEach(x=>{ x.taken=p.id; }); p.seats=S; p.full=false; p.sat=0; p.st="walk";
   p.members.forEach((n,k)=>{ const s=S[k]; if(!n.carrier || n.carrier.isDisposed() || !s) return;
-    try{ npcWalkSeq(n,[()=>dwV({ x:s.standX-DINER.x, z:s.standZ })],0.3,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-        dwSit(n,s); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="seated"; p.seatedAt=Date.now(); dwSeated(p); } },"town",()=>{ dwDrop(p); },
+    try{ npcWalkSeq(n,[()=>dwV({ x:s.standX-DINER.x, z:s.standZ })],0.3,()=>dwGlide(n,s.x,s.z,()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
+        dwSit(n,s); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="seated"; p.seatedAt=Date.now(); dwSeated(p); } }),"town",()=>{ dwDrop(p); },
         { path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ dwDrop(p); } }); }
 /* 12 dic (Giacomo: «quando arriva il waiter, il cliente che aspetta in piedi si gira verso di lui se non e' davanti a lui»): arrivato il cameriere all'ingresso, chi aspetta in piedi si gira a guardarlo (a poco a poco, non di scatto) */
 function dwFaceW(p,W){ try{ const w=W.npc(); if(!w || !w.carrier) return; const a=w.carrier.position;
@@ -79332,7 +79400,7 @@ async function dwWelcome(p){
   if(!ok()) return;
   if(!W){ dwGoSit(p); return; }
   W.hold(); if(!shift) p.hostW=W.id;
-  await dwPtP(W,{ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 }); if(!ok()){ W.home(); return; }
+  await dwPtP(W,dwFreePt({ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 })); if(!ok()){ W.home(); return; }
   try{ const a=W.npc().pos(), b=p.lead.carrier.position; W.npc().carrier.rotation.y=Math.atan2(b.x-a.x,b.z-a.z)+NPC_FACE_OFFSET; }catch(e){}
   dwFaceW(p,W);
   /* 12 dic (Giacomo: «"a table for 2" lo deve dire il cliente, non il cameriere»): prima il cameriere saluta, poi il cliente chiede il tavolo, poi il cameriere accompagna */
@@ -79343,6 +79411,16 @@ async function dwWelcome(p){
   dwGoSit(p);
   await dwWalkP(W,p.tables[0]); if(p.members.length) await qSpeak(W.npc(),"Here's your table. I'll be with you in a moment!");
   W.home(); }
+/* 12 dic: l'ultimo passo, dal punto libero accanto al tavolo fino alla sedia (dritto,
+   senza collisioni: si entra nel margine della sedia, dove npcWalkSeq non va) */
+function dwGlide(n,x,z,done){
+  const p=n.carrier&&n.carrier.position; if(!p){ done(); return; } let fin=false;
+  try{ n.__noPin=true; n.play("Walk"); n.carrier.rotation.y=Math.atan2(x-p.x,z-p.z)+NPC_FACE_OFFSET; }catch(e){}
+  const end=()=>{ if(fin) return; fin=true; scene.onBeforeRenderObservable.remove(obs); try{ n.__noPin=false; }catch(e){} done(); };
+  const obs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed()){ fin=true; scene.onBeforeRenderObservable.remove(obs); return; }
+    const dt=Math.min((engine.getDeltaTime()||16)/1000,0.05), dx=x-p.x, dz=z-p.z, d=Math.hypot(dx,dz);
+    if(d<0.04){ end(); return; } const st=Math.min(1.0*dt,d); p.x+=dx/d*st; p.z+=dz/d*st; });
+  setTimeout(end,4000); }
 function dwSit(n,s){
   try{ if(!n.__standPins){ n.__standPins=n.pins; n.__holderY=n.holder.position.y; }
     npcSit(n,s); n.watch=false; n.play("Idle"); }catch(e){ console.warn("[diner] seduto",e); } }
@@ -79433,7 +79511,7 @@ async function dwHostFull(p){
   if(!ok()) return;
   if(!W){ dwLeave(p); return; }
   W.hold();
-  await dwPtP(W,{ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 }); if(!ok()){ W.home(); return; }
+  await dwPtP(W,dwFreePt({ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 })); if(!ok()){ W.home(); return; }
   try{ const a=W.npc().pos(), c=p.lead.carrier.position; W.npc().carrier.rotation.y=Math.atan2(c.x-a.x,c.z-a.z)+NPC_FACE_OFFSET; }catch(e){}
   dwFaceW(p,W);
   const B=W.npc(), soon=dwSoon(p.size), wait=(soon!=null && soon<=DW_SOON_MAX);
@@ -79868,7 +79946,7 @@ setInterval(()=>{ try{
     if(!p.members.length){ dwDrop(p); return; }
     const tabs=dwPickTables(p.size);
     if(tabs){ p.tables=tabs; p.st="walk"; const W=dwHostW(shift);
-      if(W){ W.hold(); if(!shift) p.hostW=W.id; dwPtP(W,{ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 }).then(()=>{ dwFaceW(p,W); return qSpeak(W.npc(),"Your table is ready! This way, please."); }).then(()=>{ dwGoSit(p); return dwWalkP(W,p.tables[0]); }).then(()=>W.home()); } else dwGoSit(p); }
+      if(W){ W.hold(); if(!shift) p.hostW=W.id; dwPtP(W,dwFreePt({ x:DW_HOST.x+1.3, z:DW_HOST.z-0.6 })).then(()=>{ dwFaceW(p,W); return qSpeak(W.npc(),"Your table is ready! This way, please."); }).then(()=>{ dwGoSit(p); return dwWalkP(W,p.tables[0]); }).then(()=>W.home()); } else dwGoSit(p); }
     else if(now-p.waitT>9*60000){ dwLeave(p); } });
   const act=dwActive();
   try{ if(act) dwSign(!DINER.seat && !dwFreeTables().length); }catch(e){}
