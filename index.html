@@ -14032,8 +14032,17 @@ function _dnWalkStart(job){
     if(ok && !job.cancel) job.done(); else if(job.fail) job.fail(); };
   npcWalkSeq(w,T,job.arrive,()=>fin(true),"town",()=>fin(false),Object.assign({ detour:true, speed:2.3, people:true },job.xo||{}));   // un cameriere ha fretta
 }
-function dinerWaiterTo(t,then){
+/* 12 dic (Giacomo: «il cameriere stava servendo qualcuno, mi sono seduto io e ha lasciato subito i clienti per venire da me: anch'io devo aspettare che finisca l'ordine dell'altro tavolo»). La camminata verso di te (_dnWalk) annullava quella verso il tavolo degli altri clienti, anche a meta' ordine. Ora, se Ray sta servendo un tavolo (DW.rayBusy: accoglienza, ordine, cibo, conto), si ASPETTA che finisca; intanto nessun altro tavolo gli passa davanti (DINER.wantRay, vedi dwRayHostFree). Dopo 90 s viene comunque. */
+function _dinerRayTaken(){ try{ return !!(typeof DW!=="undefined" && DW.rayBusy); }catch(e){ return false; } }
+function dinerWaiterTo(t,then,_t0){
   const w=DINER.waiter; if(!w){ then(); return; }
+  if(DINER.seat && _dinerRayTaken()){
+    const t0=_t0||Date.now(), seat=DINER.seat;
+    if(Date.now()-t0<90000){
+      if(!DINER.wantRay) toast("⏳ Ray is serving another table. Please wait a moment! · Ray sta servendo un altro tavolo: aspetta il tuo turno");
+      DINER.wantRay=true;
+      setTimeout(()=>{ if(DINER.seat!==seat){ DINER.wantRay=false; return; } dinerWaiterTo(t,then,t0); },500); return; } }
+  DINER.wantRay=false; DINER.atMe=true;
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);   // 1 dic: dritto al tavolo (vedi waiterRoute)
   _dnWalk(R.targets,0.35,()=>{
     const p=w.pos(); w.carrier.rotation.y=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET;
@@ -14082,14 +14091,17 @@ function _dn2Mirror(m){
     const p=w.pos(), T=new V(DINER.x+DINER_WAITER2_HOME.x,0,DINER_WAITER2_HOME.z);
     _dn2Walk([()=>new V(DINER.x,0,p.z),()=>new V(DINER.x,0,DINER_WAITER2_HOME.z),()=>T],0.3,()=>{
       w.carrier.rotation.y=Math.PI; w.baseYaw=Math.PI; w.watch=true; }); } }
-function dinerWaiterHome(then){
+function dinerWaiterHome(then,fromDW){
   const w=DINER.waiter; if(!w){ if(then) then(); return; }
+  if(!fromDW) DINER.atMe=false;
+  if(!fromDW && _dinerRayTaken()){ if(then) then(); return; }      // 12 dic: sta servendo un altro tavolo: non lo si richiama al bancone
   const p=w.pos(), T=new BABYLON.Vector3(DINER.x+DINER_WAITER_HOME.x,0,DINER_WAITER_HOME.z);
   const R=waiterRoute(w,()=>T,[()=>new BABYLON.Vector3(DINER.x,0,p.z),()=>new BABYLON.Vector3(DINER.x,0,DINER_WAITER_HOME.z),()=>T],
     ()=>new BABYLON.Vector3(DINER.x,0,DINER_WAITER_HOME.z));   // 1 dic: dritto al bancone
   _dnWalk(R.targets,0.3,()=>{
     w.carrier.rotation.y=Math.PI; w.baseYaw=Math.PI; w.watch=true;
     if(DINER.tray) dinerDrop();                     // il vassoio (vuoto) torna sul bancone
+    if(then && !fromDW && DINER.seat) DINER.claimT=Date.now()+4000;   // 12 dic: il seguito del tuo servizio (cucina, dolce) non se lo prende un altro tavolo
     if(then) then(); },null,R.xo);
 }
 
@@ -14623,7 +14635,7 @@ function dinerTableCode(){
    ogni boccone sparisce la parte dalla parte di chi mangia (un piano di
    taglio che avanza: dopo un boccone su tre manca il primo terzo della
    bistecca, della pasta, dell'hamburger...). Il taglio e' solo di questo
-   cibo (scene.clipPlane acceso prima di disegnarlo e spento subito dopo) e
+   cibo (il piano sta sul materiale del cibo, material.clipPlane) e
    segue il gruppo anche quando sale alla bocca. Dentro il taglio si vede
    l'interno del cibo, dello stesso colore (facce posteriori illuminate).
    G = { g:il gruppo del cibo }, eaten 0..1, from = dove sta chi mangia. */
@@ -14639,14 +14651,16 @@ function foodCut(G,eaten,from){
     if(mn>mx){ mn=-0.05; mx=0.05; }
     const cut=G.cut={ uL, mn, mx, e:0, plane:new BABYLON.Plane(0,1,0,0) }, uW=new V(), p0=new V();
     /* 12 dic (Giacomo: «hamburger grigi, non sembra roba vera»): i materiali del cibo sono CONDIVISI da tutti i piatti uguali; toccare backFaceCulling/twoSidedLighting su quello comune cambiava l'aspetto di tutti gli altri piatti dello stesso tipo. Ora il taglio lavora su una COPIA del materiale, solo per il piatto che si mangia. */
-    ms.forEach(m=>{ const mt0=m.material; if(mt0 && !mt0.__cutOk){ let c2=null; try{ c2=mt0.clone(mt0.name); }catch(e){}
-        if(c2){ c2.__cutOk=true; c2.backFaceCulling=false; c2.twoSidedLighting=true; m.material=c2; m.onDisposeObservable.add(()=>{ try{ c2.dispose(); }catch(e){} }); }
+    /* 12 dic (Giacomo: «schermo buggato, per la terza volta, mentre mangio al diner»): il taglio era scene.clipPlane, acceso in onBeforeRender e spento in onAfterRender. Ma Babylon (Mesh.render) esce SENZA chiamare onAfterRender quando il materiale non e' ancora pronto — e la copia appena fatta va compilata (compilazione parallela, piu' fotogrammi): il piano restava acceso e tagliava MEZZO MONDO (muri, persone, tavoli spariti dietro una linea diagonale, resta solo il cielo). Ora il piano sta sul MATERIALE di quel cibo (material.clipPlane, Babylon 8): taglia solo lui, qualunque cosa succeda. */
+    ms.forEach(m=>{ const mt0=m.material; if(!mt0) return; let mt=mt0;
+      if(!mt0.__cutOk){ let c2=null; try{ c2=mt0.clone(mt0.name); }catch(e){}
+        if(c2){ c2.__cutOk=true; c2.backFaceCulling=false; c2.twoSidedLighting=true; m.material=mt=c2; m.onDisposeObservable.add(()=>{ try{ c2.dispose(); }catch(e){} }); }
         else { mt0.__cutOk=true; mt0.backFaceCulling=false; mt0.twoSidedLighting=true; } }
-      m.onBeforeRenderObservable.add(()=>{ if(cut.e<=0.001) return;
+      /* il piano resta SEMPRE sul materiale (prima del primo boccone e' spostato oltre il cibo e non taglia niente): cosi' lo shader col taglio si compila una volta sola, quando il piatto arriva, e al primo boccone il cibo non sparisce per qualche fotogramma */
+      m.onBeforeRenderObservable.add(()=>{ const M=m.material||mt;
         const W=g.getWorldMatrix(); V.TransformNormalToRef(cut.uL,W,uW); uW.normalize();
-        V.TransformCoordinatesToRef(cut.uL.scale(cut.mn+cut.e*(cut.mx-cut.mn)),W,p0);
-        cut.plane.normal.set(-uW.x,-uW.y,-uW.z); cut.plane.d=V.Dot(uW,p0); scene.clipPlane=cut.plane; });
-      m.onAfterRenderObservable.add(()=>{ if(scene.clipPlane===cut.plane) scene.clipPlane=null; }); });
+        V.TransformCoordinatesToRef(cut.uL.scale(cut.e<=0.001 ? cut.mn-1 : cut.mn+cut.e*(cut.mx-cut.mn)),W,p0);
+        cut.plane.normal.set(-uW.x,-uW.y,-uW.z); cut.plane.d=V.Dot(uW,p0); if(M.clipPlane!==cut.plane) M.clipPlane=cut.plane; }); });
   }
   G.cut.e=Math.max(0,Math.min(1,eaten||0));
   g.scaling.setAll(1); g.setEnabled(G.cut.e<0.999);
@@ -79214,16 +79228,18 @@ function dwWaitQ(p){ p.st="waitq"; p.waitT=Date.now(); p.filler=true; p.shift=fa
 /* ---------- Ray E LUCY servono i tavoli (uno alla volta ciascuno) ---------- */
 /* 12 dic (Giacomo: «Ray non accoglie sempre i clienti quando e' libero»): per ACCOGLIERE basta che non stia gia' servendo; anche se tu sei seduto e non hai ancora ordinato */
 /* 12 dic (Giacomo: «Ray non si avvicina ai clienti... forse quando c'e' gente seduta a mangiare?»): SI', era cosi'. Ray era «non libero» per tutto il tempo in cui TU eri seduto (anche solo a mangiare), quindi non accoglieva e non serviva nessuno. Ora e' occupato solo se stai ordinando/aspettando il cibo o il conto, non mentre mangi. */
-function dwRayHostFree(){ return !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk() && (!DINER.seat || DINER.st==="eating"); }
+/* 12 dic: e non e' libero se ti sta servendo al tavolo (atMe), se lo stai aspettando (wantRay) o se sta per tornare da te (claimT) */
+function dwRayHostFree(){ return !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk() && (!DINER.seat || DINER.st==="eating")
+  && !(DINER.seat && (DINER.wantRay || DINER.atMe || Date.now()<(DINER.claimT||0))); }
 function dwRayFree(){ return dwRayHostFree(); }
 function dwRayGo(t,then,fail){
   const w=DINER.waiter; if(!w){ then(); return; }
   DW.rayBusy=true;
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
   _dnWalk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },()=>{ DW.rayBusy=false; if(fail) fail(); },R.xo); }
-function dwRayHome(then){ DW.rayBusy=false; try{ dwCarryOff(DW_RAY); }catch(e){}
+function dwRayHome(then,keep){ DW.rayBusy=!!keep; try{ dwCarryOff(DW_RAY); }catch(e){}   // keep: torna al bancone a meta' servizio (l'ordine in cucina) e resta impegnato
   if(DINER.seat && (DINER.walking || DINER.pending)){ if(then) then(); return; }        // 12 dic: se ti sta servendo (o va da te) non lo si rimanda al bancone
-  dinerWaiterHome(then); }
+  dinerWaiterHome(then,true); }
 function dwLucyOk(){ const w=DINER2.npc; return !!(DINER.built && w && w.holder && w.holder.isEnabled() && w.carrier && !w.carrier.isDisposed()); }
 function dwLucyFree(){ return dwLucyOk() && !DINER2.walking && !DINER2.pending && !DINER2.mir && !DW.lucyBusy; }
 function dwLucyGo(t,then,fail){
@@ -79286,7 +79302,7 @@ async function dwWalkNear(W,t){
   for(let i=0;i<25;i++){ await qWait(600); if(near()) return true; }
   try{ const a=W.npc().pos(), q=_dnSpot(t); console.warn("[diner] il cameriere "+W.id+" non e' arrivato al tavolo: a "+Math.hypot(a.x-q.x,a.z-q.z).toFixed(1)+" m"); }catch(e){}
   return false; }
-function dwHomeP(W){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.home(f); setTimeout(f,30000); }); }
+function dwHomeP(W,keep){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.home(f,keep); setTimeout(f,30000); }); }
 /* 12 dic: il cibo VERO sul tavolo (gli stessi piatti e bicchieri del diner) */
 function dwFood(p,d,m){
   dwFoodClear(p); const keep=DINER.o;
@@ -79313,7 +79329,7 @@ async function dwServe(p,W){
   const d=DINER_MENU.drinks.filter(v=>v.p>0)[Math.floor(Math.random()*4)]||DINER_MENU.drinks[1], m=DINER_MENU.mains[Math.floor(Math.random()*DINER_MENU.mains.length)];
   await qSpeak(lead,(p.size>1?"Can we have for each of us ":"Can I have ")+"a "+d.en.toLowerCase()+" and a "+m.en.toLowerCase()+", please?"); if(!ok()) return W.home();
   await qSpeak(B,"Coming right up!"); if(!ok()) return W.home();
-  await dwHomeP(W); if(!ok()) return; W.hold();
+  await dwHomeP(W,true); if(!ok()) return W.home(); W.hold();          // 12 dic: l'ordine e' in cucina: Ray resta impegnato con questo tavolo fino al piatto servito
   await qWait(ms); if(!ok()) return W.home();
   dwCarryOn(W,d,m);                                                             // 12 dic: prende il vassoio in cucina e lo porta
   if(!(await dwWalkNear(W,t))){ dwCarryOff(W); if(p.st==="serving") p.st="wait"; return W.home(); }
