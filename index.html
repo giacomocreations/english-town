@@ -52033,7 +52033,8 @@ function showAudSeats(){
 function showSeatTaken(row,seat){
   if(!showOpen()) return false;
   const T=SHOW.ticket; if(T && T.row===row && T.seat===seat) return false;   // il tuo posto e' tuo
-  const A=SHOW.aud.length ? SHOW.aud.map(n=>n.__seat).filter(Boolean) : showAudSeats();   // chi e' seduto davvero
+  let A=SHOW.aud.length ? SHOW.aud.map(n=>n.__seat).filter(Boolean) : showAudSeats();   // chi e' seduto davvero
+  try{ (BX.seat||[]).forEach(e=>{ if(e.seat) e.seat.seats.forEach(q=>A.push({ row:e.seat.row, seat:q })); }); }catch(er){}
   return A.some(a=>a.row===row && a.seat===seat); }
 /* il pubblico si risiede se il biglietto e' cambiato e qualcuno occupa il tuo posto */
 function showAudFix(){
@@ -78643,7 +78644,7 @@ const BX_POS={ spot:{ x:3.9, z:8.4 }, up:{ x:4.35, z:8.4 }, reader:{ x:5.1, z:8.
 const BX_TILL={ x:6.5, z:8.4 }, BX_CLOCK={ x:7.45, z:6.0 };
 const BX_VANCE_HOME={ x:6.6, z:8.4, face:-Math.PI/2 }, BX_VANCE_ASIDE={ x:6.6, z:10.1, face:Math.PI };
 const BX_MAX=3, BX_CAP=32;
-const BX={ list:[], walk:[], nextT:0, on:false, clock:null, sold:{}, book:null, aw:0 };
+const BX={ list:[], walk:[], seat:[], nextT:0, on:false, clock:null, sold:{}, book:null, aw:0 };
 function bxV(P){ return new BABYLON.Vector3(CINEMA_C.x+P.x,0,CINEMA_C.z+P.z); }
 function bxMe(){ return BX.list.find(e=>e.me)||null; }
 function bxBossOk(){ return !!(typeof VANCE!=="undefined" && VANCE && VANCE.holder && VANCE.carrier && !VANCE.carrier.isDisposed()); }
@@ -78690,7 +78691,7 @@ function bxWalk(e,pts,done){
   try{ npcWalkSeq(n,L.map(P=>()=>(e.wk===my ? bxV(P) : n.carrier.position)),0.25,ok,"cinema",()=>{ if(e.wk!==my || fin) return; clearTimeout(T); clearInterval(W); bxDrop(e); },{ path:true, detour:true, speed:1.1, people:true, unstick:true }); }
   catch(er){ ok(); } }
 function bxDrop(e){
-  let i=BX.list.indexOf(e); if(i>=0) BX.list.splice(i,1); i=BX.walk.indexOf(e); if(i>=0) BX.walk.splice(i,1);
+  let i=BX.list.indexOf(e); if(i>=0) BX.list.splice(i,1); i=BX.walk.indexOf(e); if(i>=0) BX.walk.splice(i,1); i=BX.seat.indexOf(e); if(i>=0) BX.seat.splice(i,1);
   e.wk=(e.wk||0)+1; clearTimeout(e.t1);
   if(SHIFT.cust && SHIFT.cust.e===e){ SHIFT.cust=null; try{ _jobNavOff(); jobHud(); }catch(er){} }
   try{ e.n && e.n.dispose(); }catch(er){} e.n=null; }
@@ -78718,26 +78719,43 @@ function bxLayout(){
 function bxTalk(e){
   if(SHIFT.cust && SHIFT.cust.e===e){ jobCustTalk(true); return; }
   const shift=_bxOn();
-  const txt=e.st==="leave" ? "Bye! Enjoy the film!" : e.st==="order" ? "I'm buying my ticket now. Just a moment!"
+  const txt=e.st==="seated" ? "Shh! The film is going to start soon." : e.st==="leave" ? "Bye! Enjoy the film!" : e.st==="order" ? "I'm buying my ticket now. Just a moment!"
     : e.st==="line" ? (shift?"Hi! I'm in the queue for the tickets. Take your time!":"Hi! I'm in the queue for the tickets.") : "Hi! I'm going to see the film!";
   DialogueBox.open({ npc:e.n, icon:"\u{1F9CD}", sub:"A customer", text:txt,
     italian:(e.st==="line" && !shift) ? "È in fila per il biglietto. Se lo vuoi anche tu, mettiti in fila dietro l'ultimo e aspetta che Mr. Vance ti chiami." : "",
     buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
-function bxLeave(e){
+/* 12 dic (Giacomo: «se prendono i biglietti devono andare a sedersi nei posti che gli ho dato, invece prendono e se ne escono»): col biglietto in mano si va al POSTO (fila e numero) e ci si siede */
+function bxSeatUsed(row,s){ return SHOW_AUD.some(a=>a.row===row && a.seat===s) || BX.seat.some(e=>e.seat && e.seat.row===row && e.seat.seats.indexOf(s)>=0); }
+function bxGoSeat(e,T){
+  const n=e.n; if(!n) return;
+  const C=CINEMA_C, i=SHOW_ROWS.indexOf(T.row), rz=showRowZ(i<0?0:i)-C.z, sx=showSeatX(T.seats[0])-C.x;
+  e.seat=T; e.st="leave";
+  bxWalk(e,[BX_IN,{ x:0, z:rz },{ x:sx, z:rz }],()=>{ if(!e.n) return;
+    const p=showSeatPos(T.row,T.seats[0]);
+    const sit=k=>{ if(!e.n) return; try{ n.carrier.position.y=0; if(n.pins && n.pins.length && npcSitAt(n,p.x,p.z,Math.PI,SHOW_AUD_SEAT_Y,0,0.06)){ n.play("Idle"); return; } }catch(er){}
+      if(k<10) setTimeout(()=>sit(k+1),300); };
+    sit(0); n.watch=false;
+    const j=BX.walk.indexOf(e); if(j>=0) BX.walk.splice(j,1);
+    e.st="seated"; BX.seat.push(e);
+    while(BX.seat.length>10) bxDrop(BX.seat[0]); }); }
+function bxLeave(e,t){
   const i=BX.list.indexOf(e); if(i>=0) BX.list.splice(i,1); qHold(BX,e);
+  const T=t||e.seat;
+  if(T && e.n){ if(BX.walk.indexOf(e)<0) BX.walk.push(e); bxLayout(); bxGoSeat(e,T); return; }
   e.st="leave"; if(BX.walk.indexOf(e)<0) BX.walk.push(e); bxLayout();
   const n=e.n; if(!n) return; const C=CINEMA_C;
   bxWalk(e,[BX_IN],()=>{ if(!e.n) return; qStepTo(n,C.x+BX_DOOR.x,C.z+BX_DOOR.z,()=>bxDrop(e)); }); }
 function bxClear(soft){
   const me=bxMe();
   if(me){ BX.list.splice(BX.list.indexOf(me),1); try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(er){} }
-  BX.list.concat(BX.walk).slice().forEach(e=>{ if(soft && e.n){ if(e.st!=="leave") bxLeave(e); } else bxDrop(e); }); }
+  BX.list.concat(BX.walk).slice().forEach(e=>{ if(soft && e.n){ if(e.st!=="leave") bxLeave(e); } else bxDrop(e); });
+  if(!soft) BX.seat.slice().forEach(bxDrop); }
 /* i posti del biglietto: stesso blocco (1-4 o 5-8) se sono due */
 function bxPickSeats(n){
   for(let t=0;t<60;t++){
     const row=SHOW_ROWS[Math.floor(Math.random()*SHOW_ROWS.length)];
     const s=n===2 ? (Math.random()<0.5?1:5)+Math.floor(Math.random()*3) : 1+Math.floor(Math.random()*8);
-    let ok=true; for(let k=0;k<n;k++){ try{ if(showSeatTaken(row,s+k)) ok=false; }catch(er){} }
+    let ok=true; for(let k=0;k<n;k++){ try{ if(showSeatTaken(row,s+k) || bxSeatUsed(row,s+k)) ok=false; }catch(er){} }
     if(ok) return { row, seats:n===2?[s,s+1]:[s] }; }
   return { row:"B", seats:n===2?[3,4]:[4] }; }
 function bxSeatSay(t){ return "row "+t.row+", seat"+(t.seats.length>1?"s ":" ")+t.seats.join(" and "); }
@@ -78767,7 +78785,7 @@ async function bxServe(e){
   const t=bxPickSeats(e.tix);
   await qSpeak(B,"Here you are: "+bxSeatSay(t)+". Enjoy the film!"); if(!ok()) return;
   await qSpeak(e.n,"Thank you! Bye!"); if(!ok()) return;
-  bxLeave(e); }
+  bxLeave(e,t); }
 /* TU in fila al botteghino (senza biglietto): true = tocca a te */
 function bxMayBuy(npc){
   if(!BX.on || !bxActive() || _bxOn()) return true;
@@ -78879,7 +78897,7 @@ function bxFullAsk(){
     onErr:_jobE, next:()=>{ bxBook(); cust.byePre="Yes, please! That's great. "; jobCustBye(); } }); }
 /* dopo il pagamento: il biglietto, fila e posto letti ad alta voce */
 function bxPaid(cust){
-  if(!cust.sold){ cust.sold=true; bxSell(cust.tix); cust.seat=bxPickSeats(cust.tix); }       // una volta sola, anche se la finestra si riapre
+  if(!cust.sold){ cust.sold=true; bxSell(cust.tix); cust.seat=bxPickSeats(cust.tix); if(cust.e) cust.e.seat=cust.seat; }       // una volta sola, anche se la finestra si riapre
   cust.st="bticket"; jobHud();
   const t=cust.seat, say=bxSeatSay(t);
   const seatRe=t.seats.map(s=>"(?:"+s+"|"+_JOB_N[s]+")").join("[^a-z0-9]+(?:and[^a-z0-9]+)?");
