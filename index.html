@@ -14663,7 +14663,11 @@ function foodCut(G,eaten,from){
     /* 12 dic (Giacomo: «schermo buggato, per la terza volta, mentre mangio al diner»): il taglio era scene.clipPlane, acceso in onBeforeRender e spento in onAfterRender. Ma Babylon (Mesh.render) esce SENZA chiamare onAfterRender quando il materiale non e' ancora pronto — e la copia appena fatta va compilata (compilazione parallela, piu' fotogrammi): il piano restava acceso e tagliava MEZZO MONDO (muri, persone, tavoli spariti dietro una linea diagonale, resta solo il cielo). Ora il piano sta sul MATERIALE di quel cibo (material.clipPlane, Babylon 8): taglia solo lui, qualunque cosa succeda. */
     ms.forEach(m=>{ const mt0=m.material; if(!mt0) return; let mt=mt0;
       if(!mt0.__cutOk){ let c2=null; try{ c2=mt0.clone(mt0.name); }catch(e){}
-        if(c2){ c2.__cutOk=true; c2.backFaceCulling=false; c2.twoSidedLighting=true; m.material=mt=c2; m.onDisposeObservable.add(()=>{ try{ c2.dispose(); }catch(e){} }); }
+        /* il clone si porta dietro una COPIA della texture "grana" (DynamicTexture vuota, mai
+           pronta): la mesh non veniva disegnata (pollo servito "con le sole ossa").
+           Si condivide la texture originale e la si lascia viva quando il clone muore. */
+        if(c2){ const ct=c2.diffuseTexture; if(ct && ct!==mt0.diffuseTexture){ c2.diffuseTexture=mt0.diffuseTexture; try{ ct.dispose(); }catch(e){} }
+          c2.__cutOk=true; c2.backFaceCulling=false; c2.twoSidedLighting=true; m.material=mt=c2; m.onDisposeObservable.add(()=>{ try{ c2.dispose(false,false); }catch(e){} }); }
         else { mt0.__cutOk=true; mt0.backFaceCulling=false; mt0.twoSidedLighting=true; } }
       /* il piano resta SEMPRE sul materiale (prima del primo boccone e' spostato oltre il cibo e non taglia niente): cosi' lo shader col taglio si compila una volta sola, quando il piatto arriva, e al primo boccone il cibo non sparisce per qualche fotogramma */
       m.onBeforeRenderObservable.add(()=>{ const M=m.material||mt;
@@ -62532,8 +62536,25 @@ function _skhArm(){
     SKH.arm={ pins:L.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(out.get(k.tn)||k.q).clone() })),
               rest:L.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() })) };
     saved.forEach(k=>{ if(k.q) k.tn.rotationQuaternion.copyFrom(k.q); k.tn.position.copyFrom(k.p); });
+    try{ SKH.arm.comp=_skhArmComp(SKH.arm); }catch(e){ SKH.arm.comp=null; }
   }catch(e){ console.warn("[skate] braccio",e); SKH.arm=null; }
   return SKH.arm; }
+/* 12 dic (Giacomo: «correndo la mano si muove: deve fare come quando cammina, col braccio fermo»): i pin del braccio sono LOCALI, e il braccio e' figlio del busto; la corsa ruota il busto (spalle avanti e indietro) e il braccio «fermo» ruotava con lui (mano ±15 cm). Ora la prima osso del braccio (la spalla) annulla la rotazione del busto: tiene, rispetto al corpo, l'orientamento che avrebbe col busto a riposo. Cosi' il braccio sta fermo lungo il fianco sia camminando sia correndo. */
+function _skhArmComp(A){
+  const M=BABYLON.Matrix, set=new Set(A.pins.map(k=>k.tn)), top=A.pins.find(k=>!set.has(k.tn.parent)); if(!top || !top.tn.parent) return null;
+  const rest=new Map(); _restPinsFor(avatarRoot,/./).forEach(k=>rest.set(k.tn,k));
+  const L=n=>{ const r=rest.get(n); if(r) return M.Compose(r.s,r.q,r.p);
+    return M.Compose(n.scaling||new BABYLON.Vector3(1,1,1), n.rotationQuaternion||BABYLON.Quaternion.FromEulerVector(n.rotation||BABYLON.Vector3.Zero()), n.position); };
+  let par=null; for(let q=top.tn.parent; q && q!==avatarRoot; q=q.parent){ const l=L(q); par=par?par.multiply(l):l; }
+  if(!par) return null;
+  return { tn:top.tn, want:M.Compose(top.s,top.q,top.p).multiply(par), p:top.p.clone() }; }
+function _skhArmCompApply(C){
+  if(!C || !C.tn.parent || !C.tn.rotationQuaternion) return;
+  _eatChain(C.tn.parent); avatarRoot.computeWorldMatrix(true);
+  const rel=C.tn.parent.getWorldMatrix().multiply(BABYLON.Matrix.Invert(avatarRoot.getWorldMatrix()));
+  const loc=C.want.multiply(BABYLON.Matrix.Invert(rel)), sc=new BABYLON.Vector3(), q=new BABYLON.Quaternion(), t=new BABYLON.Vector3();
+  if(!loc.decompose(sc,q,t)) return;
+  C.tn.rotationQuaternion.copyFrom(q.normalize()); C.tn.position.copyFrom(C.p); }
 /* il lato esterno della gamba sinistra, in metri dal centro del corpo
    (verso sinistra), misurato sulla pelle: anche, cosce e ginocchia, lontano
    dalla mano e dall'avambraccio. Una volta per avatar. */
@@ -62593,7 +62614,7 @@ function skhTick(){
      sinistro ha la sua posa (pin, come il vassoio dei camerieri): giu' lungo
      il fianco, un filo in fuori, gomito appena piegato, il PALMO verso la
      tavola e le dita che la stringono. La camminata non lo muove piu'. */
-  const A=_skhArm(); if(A){ _applyPins(A.pins); SKH.armOn=true; }
+  const A=_skhArm(); if(A){ _applyPins(A.pins); try{ _skhArmCompApply(A.comp); }catch(e){} SKH.armOn=true; }
   const b=_skhHandBone(); if(!b){ m.setEnabled(false); return; }
   try{ const HL=avatarRoot.getDescendants(false).find(d=>/(^|_)(Wrist|Hand)\.L$/.test(d.name) && d.getDescendants(false).some(x=>/(^|_)Middle2\.L$/.test(x.name)));
     if(HL){ const hb=_handBasis(HL); if(hb) _curlFingers(HL,hb.n.scale(_palmSign(HL)),1.0); } }catch(e){}   // le dita chiuse sul truck
@@ -63638,12 +63659,14 @@ function rideAfterCheckout(its){
   },600);
 }
 
+/* 🛹 12 dic (Giacomo: «quando corre con lo skate in mano, la mano che si muove lascia lo skate appeso in aria: deve fare come quando cammina, col braccio fermo»): skhTick girava in onBeforeRender PRIMA del passo dell'avatar (registerBeforeRender, registrato piu' avanti nel file): la tavola si metteva dov'era il corpo prima del passo. Camminando sono pochi centimetri, correndo (~6 m/s) la tavola restava indietro di decine di centimetri, staccata dalla mano. Ora la posa del braccio e la tavola si fanno dopo TUTTI gli onBeforeRender (passo compreso), subito prima che la scena valuti le mesh: braccio fermo e tavola nella mano, a qualunque velocita'. */
+scene.onBeforeActiveMeshesEvaluationObservable.add(()=>{ try{ skhTick(); }catch(e){} });
 /* ---- ogni fotogramma: scendere se serve, ruote, rumore ------------------ */
 scene.onBeforeRenderObservable.add(()=>{
   if(!RIDE.stand && typeof UNIT4!=="undefined" && area===UNIT4.area){ try{ rideStandBuild(); }catch(e){ console.warn("[RIDE] espositore",e); RIDE.stand=true; } }
   if(RIDE.parked){ try{ rideParkTick(); }catch(e){} }
   try{ rideRacksTick(); }catch(e){}                         // 🅿️ scooter parking
-  try{ skhTick(); }catch(e){}                               // 🛹 1 dic: lo skate in mano / a terra
+  /* skhTick: vedi sotto (onBeforeActiveMeshesEvaluation, DOPO il passo dell'avatar) */
   try{ rideTrickHud(); }catch(e){}                          // 🤸 il bottone dell'airwalk
   if(!RIDE.on){ RIDE.px=player.position.x; RIDE.pz=player.position.z; return; }
   if(!rideCanHere()){ rideDrop(); return; }
