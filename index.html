@@ -33408,7 +33408,7 @@ function moneyPay(o){
     else { setTimeout(posNoteAway,1200); o.done(res); }
   };
   /* 6 dic: prima il gesto (la carta sul lettore, la banconota sul bancone), poi il pagamento */
-  const beep=()=>{ try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2400); };
+  const beep=()=>{ try{ SFX.pos(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2400); };
   /* 7 dic 2026 (Giacomo): col lettore vicino prima ci si avvicina (posApproach);
      in taxi e in auto niente gesto (o.noGesture): li' un lettore non c'e' */
   const give=v=>{ if(o.noGesture){ if(!v) beep(); return pay(v); }
@@ -34629,6 +34629,11 @@ function cartBlocked(x,z,nx,nz){ if(!SHOP.cart) return false; const L=Math.hypot
    = quanto il tuo corpo (e, col carrello, il suo centro 0,82 m davanti) entra
    nei carrelli degli ALTRI clienti, o il centro del tuo carrello nei clienti.
    Come npcPen: chi e' gia' dentro puo' solo uscire (mai piu' a fondo). */
+/* distanza (m) del punto (px,pz) dal rettangolo del carrello spinto da chi sta in
+   (x,z) guardando (fx,fz): centro MQ_CART_Z avanti, mezza lunghezza 0,44, mezza larghezza 0,31 */
+function cartBoxDist(x,z,fx,fz,px,pz){
+  const rx=px-x, rz=pz-z, u=rx*fx+rz*fz-MQ_CART_Z, v=rx*fz-rz*fx;
+  const du=Math.max(0,Math.abs(u)-0.44), dv=Math.max(0,Math.abs(v)-0.31); return Math.hypot(du,dv); }
 function cartPen(x,z,nx,nz){
   let pen=0;
   try{
@@ -34639,9 +34644,15 @@ function cartPen(x,z,nx,nz){
     for(let k=0;k<others.length;k++){ const c=others[k];
       const db=Math.hypot(x-c.x,z-c.z);  if(0.85-db>pen) pen=0.85-db;          // te contro il carrello altrui
       if(mine){ const dc=Math.hypot(cx-c.x,cz-c.z); if(1.05-dc>pen) pen=1.05-dc; } }   // carrello contro carrello
-    if(mine) for(let i=0;i<NPCS.length;i++){ const n=NPCS[i];
-      if(n.area!==area || n.__follow || !n.carrier || n.carrier.isDisposed()) continue;
-      const p=n.carrier.position, d=Math.hypot(cx-p.x,cz-p.z); if(0.75-d>pen) pen=0.75-d; }   // carrello contro un cliente
+    /* 12 dic: il carrello e' un RETTANGOLO (0,62 x 0,88 m), non un cerchio: col
+       cerchio da 0,75 m attorno al centro gli angoli del muso entravano nelle
+       persone di fianco. Qui la distanza vera dal rettangolo, contro un corpo
+       di 0,32 m. Gli NPC nascosti non contano. */
+    if(mine){ const fx=nx/L, fz=nz/L;
+      for(let i=0;i<NPCS.length;i++){ const n=NPCS[i];
+        if(n.area!==area || n.__follow || !n.carrier || n.carrier.isDisposed()) continue;
+        try{ if(n.holder && !n.holder.isEnabled()) continue; }catch(e){}
+        const p=n.carrier.position, d=cartBoxDist(x,z,fx,fz,p.x,p.z); if(0.32-d>pen) pen=0.32-d; } }   // carrello contro un cliente
   }catch(e){}
   return pen; }
 let _shopObs=null;
@@ -36274,8 +36285,10 @@ function npcPathFind(ax,az,bx,bz,opt){
   const W=Math.ceil((x1-x0)/C)+1, H=Math.ceil((z1-z0)/C)+1; if(W*H>260000) return null;
   const S=solids.filter(q=>q.area===area && !q.playerOnly && !(q.x1<x0-1 || q.x0>x1+1 || q.z1<z0-1 || q.z0>z1+1));
   const st=new Uint8Array(W*H);                                     // 0 non visto, 1 libero, 2 pieno
+  const AV=opt.avoid||null;                                         // 12 dic: zone vietate a chi cammina (dietro il bancone di Sam)
   const isB=(i,j)=>{ if(i<0||j<0||i>=W||j>=H) return true; const k=j*W+i; if(st[k]) return st[k]===2;
     const x=x0+i*C, z=z0+j*C; let b=false;
+    if(AV) for(let n=0;n<AV.length;n++){ const q=AV[n]; if(x>q.x0-PR && x<q.x1+PR && z>q.z0-PR && z<q.z1+PR){ st[k]=2; return true; } }
     for(let n=0;n<S.length;n++){ const q=S[n]; if(!(x>q.x0-PR && x<q.x1+PR && z>q.z0-PR && z<q.z1+PR)) continue;
       const dx=(x<q.x0)?(q.x0-x):((x>q.x1)?(x-q.x1):0), dz=(z<q.z0)?(q.z0-z):((z>q.z1)?(z-q.z1):0);
       if(dx*dx+dz*dz<PR2){ b=true; break; } }
@@ -36306,6 +36319,30 @@ function npcPathFind(ax,az,bx,bz,opt){
   while(a<cells.length-1){ let bst=a+1; for(let c=cells.length-1;c>a+1;c--){ if(los(cells[a],cells[c])){ bst=c; break; } }
     const k=cells[bst]; out.push(new BABYLON.Vector3(x0+(k%W)*C,0,z0+((k/W)|0)*C)); a=bst; }
   return out; }
+/* 🙋 12 dic (Giacomo: «se sono in mezzo e non faccio passare le persone col
+   carrello, anche qui mi deve essere detto di spostarmi: usa quello che
+   succede gia' negli altri posti»). Chi cammina (opts.people) e trova TE (o
+   il tuo carrello) sulla strada senza un varco si ferma; dopo 1,5 s chiede
+   permesso come in fila alla cassa (qMakeWay): «Excuse me, can I get past,
+   please?» e il riquadro in alto ti dice di spostarti. Se resti li', dopo
+   10 s lo richiede piu' deciso. Una frase alla volta per tutto il locale. */
+let _awLast=0;
+function npcAskWay(npc,now){
+  try{
+    if(!npc.__awT){ npc.__awT=now; npc.__awN=0; return; }
+    const t=now-npc.__awT, n=npc.__awN||0;
+    if(!(n===0 && t>=1500) && !(n===1 && t>=10000)) return;
+    if(now-_awLast<4000) return;
+    if(typeof _dlgOpen==="function" && _dlgOpen()) return;
+    _awLast=now; npc.__awN=n+1;
+    const cart=!!(typeof SHOP!=="undefined" && SHOP.cart);
+    if(n===0){
+      qSpeak(npc, cart?"Excuse me, can I get past, please?":"Excuse me, can I get past?");
+      qToast("\u{1F64B} \u201CExcuse me!\u201D \u00b7 "+(npc.name||"Qualcuno")+" vuole passare: spostati"+(cart?" col carrello":"")+" per farlo passare.",5000); }
+    else {
+      qSpeak(npc,"Sorry, could you move, please?");
+      qToast("\u{1F64B} "+(npc.name||"Qualcuno")+": \u00ABCould you move, please?\u00BB \u00b7 Spostati, per favore: stai bloccando il passaggio.",5000); }
+  }catch(e){} }
 function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
   opts=opts||{};
   /* opts.anim permette di CORRERE invece di camminare (Hoodie_Character ha
@@ -36332,7 +36369,7 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
     if(opts.path && i===(opts.pathAt!=null?opts.pathAt:targets.length-1) && d>1.2){   // 1 dic: pathAt = la tappa da raggiungere col percorso (di solito l'ultima)
       const nowP=performance.now();
       if(nowP-planT>1500 || !planGoal || Math.hypot(planGoal.x-t.x,planGoal.z-t.z)>1.5){
-        planT=nowP; planGoal={ x:t.x, z:t.z }; let P=null; try{ P=npcPathFind(p.x,p.z,t.x,t.z); }catch(e){ P=null; } plan=(P&&P.length>1)?P:null; }
+        planT=nowP; planGoal={ x:t.x, z:t.z }; let P=null; try{ P=npcPathFind(p.x,p.z,t.x,t.z,opts.avoid?{ avoid:opts.avoid }:undefined); }catch(e){ P=null; } plan=(P&&P.length>1)?P:null; }
       if(plan){ while(plan.length>1 && Math.hypot(plan[0].x-p.x,plan[0].z-p.z)<0.45) plan.shift();
         if(plan.length>1){ dx=plan[0].x-p.x; dz=plan[0].z-p.z; d=Math.max(0.001,Math.hypot(dx,dz)); } } }
     { const pk=plan?plan.length:-1; if(pk!==planK){ planK=pk; bestD=Infinity; stuckFrames=0; } }   // nuova tappa del percorso: il progresso si misura da li'
@@ -36378,7 +36415,10 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
       const cp=qCartPts(me);                                   // fuori dal Market e' vuoto
       const who=(x,z)=>{ const near=(qx,qz,r)=>{ const a=Math.hypot(x-qx,z-qz); return a<(r||R) && a<Math.hypot(p.x-qx,p.z-qz)-1e-4; };
         if(near(player.position.x,player.position.z)) return 2;
-        if(cp) for(let k=0;k<cp.length;k++){ if(near(cp[k].x,cp[k].z,0.55)) return cp[k].pl ? 2 : 4; }
+        if(cp) for(let k=0;k<cp.length;k++){ const c=cp[k];
+          if(c.pl){ const pp=player.position, a=cartBoxDist(pp.x,pp.z,c.fx,c.fz,x,z);   // 12 dic: il TUO carrello e' un rettangolo
+            if(a<0.36 && a<cartBoxDist(pp.x,pp.z,c.fx,c.fz,p.x,p.z)-1e-4) return 2; continue; }
+          if(near(c.x,c.z,0.55)) return 4; }
         if(!relax2) for(let k=0;k<NPCS.length;k++){ const o=NPCS[k]; if(o===me || o.area!==area || !o.carrier || o.carrier.isDisposed()) continue;
           if(relax && o.__noPin) continue;
           try{ if(o.holder && !o.holder.isEnabled()) continue; }catch(e){}
@@ -36400,11 +36440,12 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
             if(!look(a,true)){ const c=Math.cos(a), sn=Math.sin(a); found=[ux*c-uz*sn, ux*sn+uz*c]; npc.__pwSide=g; break outerP; } }
           if(!npc.__pwT) npc.__pwT=nowW;                               // l'attesa conta finche' la strada dritta non e' libera
           if(found){ ddx=found[0]*d; ddz=found[1]*d; npc.__pwDir=found; npc.__pwUntil=nowW+700; }
-          else { pWait=true; if(!npc.__pwT) npc.__pwT=nowW; } } }
+          else { pWait=true; if(!npc.__pwT) npc.__pwT=nowW; if(w0===2) npcAskWay(npc,nowW); } } }
       else if(npc.__pwT){ if(!npc.__pwClr) npc.__pwClr=nowW; else if(nowW-npc.__pwClr>1000){ npc.__pwT=0; npc.__pwClr=0; } }   // libero davvero (1 s), non per un fotogramma
       if(w0) npc.__pwClr=0;
       if(d===0){ scene.onBeforeRenderObservable.remove(obs); npc.__pwT=0; npc.__noPin=false; npc.play("Idle"); onDone(); return; }
     }
+    if(!pWait) npc.__awT=0;
     if(pWait){ stuckFrames=0; try{ if(!npc.__pwIdle){ npc.__pwIdle=true; npc.__noPin=false; npc.play("Idle"); } }catch(e){} return; }
     if(npc.__pwIdle){ npc.__pwIdle=false; try{ if(wn){ npc.__noPin=true; npc.play(wn); } }catch(e){} }
     const nx=p.x+ddx/d*st, nz=p.z+ddz/d*st, ox=p.x, oz=p.z;
@@ -36444,6 +36485,9 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
     if(opts.people && (p.x!==ox || p.z!==oz)){
       const into=(qx,qz,r)=>{ const a=Math.hypot(p.x-qx,p.z-qz); return a<r && a<Math.hypot(ox-qx,oz-qz); };
       let back=into(player.position.x,player.position.z,0.45);
+      /* 12 dic: ...e nemmeno dentro il tuo carrello (lo scivolamento non lo guardava) */
+      if(!back && SHOP.cart && !SHOP.cart.isDisposed()){ const pp=player.position, ry=player.rotation.y, fx=Math.sin(ry), fz=Math.cos(ry);
+        const a=cartBoxDist(pp.x,pp.z,fx,fz,p.x,p.z); if(a<0.3 && a<cartBoxDist(pp.x,pp.z,fx,fz,ox,oz)) back=true; }
       if(!back && !(npc.__pwT && performance.now()-npc.__pwT>5000)) for(let k=0;k<NPCS.length;k++){ const o=NPCS[k];
         if(o===npc || o.area!==area || !o.carrier || o.carrier.isDisposed()) continue;
         try{ if(o.holder && !o.holder.isEnabled()) continue; }catch(e){}
@@ -49236,6 +49280,22 @@ const SFX=(function(){
     g.gain.exponentialRampToValueAtTime(0.0001,t+0.11);
     o.connect(g); g.connect(master); o.start(t); o.stop(t+0.13);
   }
+  /* 💳 12 dic (Giacomo: «metti un beep quando pagano con la carta e la passano
+     nel pos, in tutti i posti»). Il «Beep!» del lettore: prima si chiamava
+     SFX.tap(), che pero' e' il RUBINETTO di casa (senza volume: muto). Un bip
+     acuto e pulito, piu' lungo e piu' dolce di quello dello scanner. v = 0..1 */
+  function pos(v){
+    const c=ready(); if(!c) return;
+    const g0=lvl()*(v==null?1:v); if(g0<=0) return;
+    const t=c.currentTime, o=c.createOscillator(), o2=c.createOscillator(), g=c.createGain();
+    o.type="sine"; o.frequency.value=2730; o2.type="square"; o2.frequency.value=2730;
+    const g2=c.createGain(); g2.gain.value=0.25; o2.connect(g2); g2.connect(g);
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(0.13*g0,t+0.008);
+    g.gain.setValueAtTime(0.13*g0,t+0.17);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.21);
+    o.connect(g); g.connect(master); o.start(t); o2.start(t); o.stop(t+0.23); o2.stop(t+0.23);
+  }
   /* 11 dic (Giacomo: «quando metto un oggetto nel basket, un rumore di come
      l'oggetto va nel cestino»): un tonfo morbido + un fruscio breve */
   function drop(v){
@@ -50176,7 +50236,7 @@ const SFX=(function(){
     const R=rxCur; if(!R || !ctx) return;
     const v=R.base*lvl(); if(!force && Math.abs(v-R.last)<0.002) return; R.last=v;
     try{ R.vol.gain.setTargetAtTime(v,ctx.currentTime,force?0.6:0.2); }catch(e){ try{ R.vol.gain.value=v; }catch(e2){} } }
-  return { drop, blip, wake, step, walked, roll, splash, carHorn, carPass, setCarPass, correct, wrong, scan, panOf, fly, screech, crash, gap, ev, carSplash,
+  return { drop, blip, wake, step, walked, roll, splash, carHorn, carPass, setCarPass, correct, wrong, scan, pos, panOf, fly, screech, crash, gap, ev, carSplash,
            shout, voiceState, sip, chew, snap, tap, tvJingle, relax, relaxTick, relaxKind,
            gemChime, gemFit, thunder,
            bell, bellHear, shutter, tick, waterLevel, fountLevel, clubLevel, cricketLevel, windLevel,
@@ -58166,6 +58226,7 @@ function buildInterior(u){
    non si apre: Nina ti ferma. «Sorry! I'll pay.» -> la bussola torna su di
    lei; «I'll leave it.» -> il capo torna sullo scaffale e si esce. */
 function shopExitBlocked(u){
+  if(cartExitBlocked(u)) return true;      // 🛒 12 dic: Corner Shop e Market, col cestino o il carrello
   try{ if(!u || u!==_csU()) return false;   // 👟 5b-2: anche da Mrs. Hart
     if(!(CSHOP.stage==="back" || (CSHOP.stage==="fitting" && Look.trying()))) return false;
     const npc=CSHOP.npc, it=CSHOP.it, P=CSHOP.cat&&CSHOP.cat.pl, O=P?"them":"it";
@@ -58174,6 +58235,37 @@ function shopExitBlocked(u){
       italian:"Ehi! Devi pagare"+(it?" ("+it.en.toLowerCase()+")":"")+"! Dove stai andando?! Torna alla cassa da "+_csS().who+", oppure lascia qui il capo.",
       buttons:[ { label:"Sorry! I'll pay.", cls:"primary", act:()=>{ if(CSHOP.stage!=="back") clothesBackTo(); else toast("\u{1F457} Go back to Nina to pay.",3000); } },
                 { label:"I'll leave "+O+".", cls:"ghost", act:()=>{ clothesReset(); toast("\u{1F457} You leave "+O+" in the shop. Bye!",3000); } } ] });
+    return true; }catch(e){ return false; } }
+/* 🛒 12 dic (Giacomo: «non si puo' uscire col carrello o basket senza pagare,
+   arriva un avviso dal commesso!»). Come da Nina (qui sopra): con la merce nel
+   cestino o nel carrello la porta non si apre e chi serve ti ferma. «Sorry!
+   I'll pay.» -> la freccia ti porta alla cassa; «I'll put them back.» -> la
+   merce torna sugli scaffali, il cestino/carrello al suo posto, e si esce.
+   Vuoto: lo si lascia all'ingresso (te lo dice il commesso) e si esce. */
+function cartExitBlocked(u){
+  try{
+    let boss=null, n=0, cosa="", back=null, shop="";
+    if(typeof UNIT4!=="undefined" && u===UNIT4 && CORNER.on){
+      boss=(typeof SAM!=="undefined")?SAM:null; n=CORNER.items.length; cosa=cornerCosa(); shop="Corner Shop";
+      back=()=>cornerDropBasket(); }
+    else if(typeof UNIT6!=="undefined" && u===UNIT6 && SHOP.cart && !SHOP.paying){
+      boss=(typeof mqBoss==="function")?mqBoss():null; n=(SHOP.items||[]).length; cosa="trolley"; shop="The Market";
+      back=()=>{ shopReturnCart(); try{ marketRestock(); }catch(e){} }; }
+    else return false;
+    const who=(boss&&boss.name)||"the shop assistant", it=(cosa==="basket")?"il cestino":"il carrello";
+    if(!n){ back();
+      try{ if(boss) qSpeak(boss,"Please leave the "+cosa+" here. Thank you! Bye!"); }catch(e){}
+      toast((cosa==="basket"?"\u{1F9FA}":"\u{1F6D2}")+" You leave the "+cosa+" by the door. \u00b7 Lasci "+it+" all'ingresso.",3200);
+      return false; }
+    const O=n>1?"them":"it", things=n>1?"these things":"this";
+    DialogueBox.open({ npc:boss, icon:"\u{1F6A8}", sub:shop,
+      text:"Hey! You haven't paid for "+things+"! Where are you going?!",
+      italian:"Ehi! Non hai pagato quello che hai nel"+(cosa==="basket"?" cestino":" carrello")+"! Dove stai andando?! Torna alla cassa da "+who+", oppure rimetti la merce sugli scaffali.",
+      buttons:[ { label:"Sorry! I'll pay.", cls:"primary", act:()=>{
+                  try{ if(boss && boss.carrier){ NAV.target=boss.carrier.getAbsolutePosition().clone(); NAV.label=who; } }catch(e){}
+                  toast("\u{1F4B3} Go to "+who+" to pay. \u00b7 Vai alla cassa da "+who+" (P).",3200); } },
+                { label:"I'll put "+O+" back.", cls:"ghost", act:()=>{ back();
+                  toast("\u{1F44B} You put "+O+" back on the shelves. Bye! \u00b7 Hai rimesso la merce a posto: ora puoi uscire.",3400); } } ] });
     return true; }catch(e){ return false; } }
 /* v224: dove mettere la porta d'uscita sul muro sud di un interno generico.
    Misura, non stima: guarda le mesh GIA' costruite dell'interno (arredi,
@@ -58944,10 +59036,18 @@ function updateProximity(){
      gli altri: solo quando non balli»). Mentre balli (Beat Club o
      skatepark) la E e' solo del ballo: niente persone, niente oggetti. */
   const dancing=(typeof PDANCE!=="undefined" && PDANCE.on) || (typeof SKDANCE!=="undefined" && SKDANCE.on);
+  /* 🛒 12 dic (Giacomo: «col carrello non riesco a pagare: non mi avvicino
+     abbastanza per premere P»). Col trolley davanti il muso si ferma contro il
+     bancone e tu resti a 3,5 m da Sam (il suo raggio e' 3): la distanza si
+     misura anche dal MUSO del carrello, cioe' da dove arrivi davvero. */
+  let cnx=null, cnz=null;
+  try{ if(typeof SHOP!=="undefined" && SHOP.cart && !SHOP.cart.isDisposed()){ const ry=player.rotation.y;
+    cnx=player.position.x+Math.sin(ry)*1.2; cnz=player.position.z+Math.cos(ry)*1.2; } }catch(e){}
   for(const o of interactables){ if(!o.enabled||o.area!==area) continue;
     if(dancing && o.id!=="beat_dance" && o.id!=="skate_dance") continue;
     const w=typeof o.pos==="function"?o.pos():o.pos;
-    const dh=Math.hypot(player.position.x-w.x, player.position.z-w.z);
+    let dh=Math.hypot(player.position.x-w.x, player.position.z-w.z);
+    if(cnx!==null) dh=Math.min(dh,Math.hypot(cnx-w.x,cnz-w.z)+0.3);
     if(dh>=o.radius) continue;
     /* v619 (Giacomo, 24 nov, con foto: «mi siedo, sono solo, e appare la
        scelta "me 1/2" che non ha senso; l'ha fatto anche con i miei alunni
@@ -65907,12 +66007,22 @@ function move(nx,nz,spd){
   const footClimb=(area==="town" && !(RIDE.on && RIDE.on.ramps) && typeof SKATE!=="undefined" && SKATE.ramps)
     ? ((x,z)=>{ const hn=skRampTop(x,z); if(hn===null) return false; const ho=skRampTop(ox,oz), base=SKATE.gy+0.035;
         return hn>base+0.25 && hn>(ho===null?base:ho)+0.005; }) : (()=>false);
-  const cp0=cartPen(ox,oz,nx,nz), blkC=(cp0>0.001) ? ((x,z)=>cartPen(x,z,nx,nz)>cp0+EPS) : ((x,z)=>cartPen(x,z,nx,nz)>0.001);   // 10 dic: carrelli del Market
+  /* 🛒 12 dic (Giacomo: «il carrello va ancora addosso e compenetra le persone, in
+     alcuni casi»): l'affondo di partenza si misura col carrello dove E' (verso
+     dove guardi ora), non dove sarebbe girandolo: prima, girandosi verso
+     qualcuno, il carrello «era gia' dentro» e da li' ogni passo era lecito */
+  const _fx=Math.sin(player.rotation.y), _fz=Math.cos(player.rotation.y);
+  const cp0=cartPen(ox,oz,_fx,_fz), blkC=(cp0>0.001) ? ((x,z)=>cartPen(x,z,nx,nz)>cp0+EPS) : ((x,z)=>cartPen(x,z,nx,nz)>0.001);   // 10 dic: carrelli del Market
   const blk=(x,z)=>blkS(x,z)||footClimb(x,z)||(ramps&&skRampStepBlocked(ox,oz,x,z))||(noRamp&&(skRampTop(x,z)!==null||skRampTop(x+nx*0.45,z+nz*0.45)!==null))||trafficBlocked(x,z)||blkN(x,z)||(SHOP.cart&&cartBlocked(x,z,nx,nz))||blkC(x,z);   // v256 · 10 dic: carrelli
   if(!blk(px,pz)){ player.position.x=px; player.position.z=pz; }
   else if(!blk(px,oz)){ player.position.x=px; }
   else if(!blk(ox,pz)){ player.position.z=pz; }
-  clampArea(); player.rotation.y=Math.atan2(nx,nz);
+  clampArea();
+  /* 🛒 il carrello gira con te: se girandolo il muso finirebbe addosso a una
+     persona (o in uno scaffale) e non ti sei mosso, resta com'e' */
+  { const turn=!(SHOP.cart && player.position.x===ox && player.position.z===oz
+      && (cartPen(ox,oz,nx,nz)>Math.max(cp0,0.001)+EPS || (cartBlocked(ox,oz,nx,nz) && !cartBlocked(ox,oz,_fx,_fz))));
+    if(turn) player.rotation.y=Math.atan2(nx,nz); }
   // 'moved' si basa sulla posizione REALE prima/dopo (non sui rami if/else):
   // se nx o nz e' 0, il ramo di scivolamento su quell'asse "risulterebbe libero"
   // per definizione (e' la posizione attuale) senza che l'avatar si sposti davvero.
@@ -76109,8 +76219,8 @@ function jobCustPay(){
     DialogueBox.open({ npc:cust.n, icon:"\u{1F4B3}", sub:_JOB_SUB, text:cust.y>=3?"By card, please.":"Card, please.",
       italian:"Il cliente paga con la carta: usa il POS, la macchinetta delle carte.",
       buttons:[{ label:"\u{1F4B3} Card machine: "+gbp(p), cls:"primary", act:()=>{ cust.st="paying";
-        if(cust.dnr){ try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2600); setTimeout(()=>{ if(SHIFT.cust===cust) jobCustPaid(); },700); return; }
-        jobCustReach(cust,"card",()=>{ try{ SFX.tap(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2600); },()=>{ if(SHIFT.cust===cust) jobCustPaid(); }); } }] });
+        if(cust.dnr){ try{ SFX.pos(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2600); setTimeout(()=>{ if(SHIFT.cust===cust) jobCustPaid(); },700); return; }
+        jobCustReach(cust,"card",()=>{ try{ SFX.pos(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2600); },()=>{ if(SHIFT.cust===cust) jobCustPaid(); }); } }] });
     return; }
   if(cust.cafe && cust.exact==="fifty" && !cust.exactOk && p<5000){ cjFifty(); return; }   // 5e-3: «I've only got a fifty»
   if(cust.cafe && cust.exact==="coins" && !cust.noteP){ const N0=jobCustNote(p), P0=p%100;      // 5e-3: banconota + monete, il resto tondo
@@ -77539,7 +77649,7 @@ function qNpcPay(e,kind){ return new Promise(res=>{
   const V=BABYLON.Vector3, alive=()=>!!e.n && e.n===n && n.carrier && !n.carrier.isDisposed();
   let over=false; const fin=()=>{ if(!over){ over=true; res(); } };
   const gest=(T,f,lay)=>{ try{ posGesture({ root:n.holder, T, f, kind, keep:!lay, alive,
-      mid:()=>{ if(kind==="card" && qVol(n)>0.2){ try{ SFX.tap(); }catch(er){} } },
+      mid:()=>{ if(kind==="card"){ const v=qVol(n); if(v>0.05) try{ SFX.pos(Math.min(1,v)); }catch(er){} } },
       done:pr=>{ if(pr){ if(lay) setTimeout(()=>{ try{ pr.dispose(); }catch(er){} },1500); else try{ pr.dispose(); }catch(er){} } fin(); } }); }
     catch(er){ fin(); }
     setTimeout(fin,6000); };                                          // il pagamento non resta mai appeso
@@ -77802,7 +77912,8 @@ function qMakeWay(Q,o){
        spostarmi: la fila deve andare avanti»): da seduto non si e' sulla cassa */
     let seated=false; try{ seated=!!((typeof SIT!=="undefined" && SIT.on) || (typeof CAFE_PICK!=="undefined" && CAFE_PICK && CAFE_PICK.seated)); }catch(e){}
     const hit=!seated && !!(h && !h.me && h.n && h.st==="line" && !Q.list.some(e=>e.me) && !_dlgOpen()
-      && (Math.hypot(pl.x-P0.x,pl.z-P0.z)<1.25 || qNearPos(pl,P0))
+      && (Math.hypot(pl.x-P0.x,pl.z-P0.z)<1.25 || qNearPos(pl,P0)
+          || (SHOP.cart && !SHOP.cart.isDisposed() && cartBoxDist(pl.x,pl.z,Math.sin(player.rotation.y),Math.cos(player.rotation.y),P0.x,P0.z)<0.6))   // 12 dic: o il tuo carrello sulla cassa
       && Math.hypot(h.n.carrier.position.x-P0.x,h.n.carrier.position.z-P0.z)<3.2);
     Q.__blk=hit;                                   // chi e' al banco non viene servito finche' sei in mezzo
     if(!hit){ Q.__mw=0; Q.__mwS=0; return; }
@@ -77897,7 +78008,16 @@ const SQ_SHOPS={
      cliente a est): il primo sta davanti al lettore, gli altri in fila verso nord (-z), faccia al bancone */
   corner:{ def:()=>UNIT4, boss:()=>SAM, bag:"#3d5a80", door:{ x:0, z:8.4 }, doorIn:9.25,
     spots:[{ x:-4.65, z:0.40 },{ x:-4.65, z:-0.35 },{ x:-4.65, z:-1.10 },{ x:-4.65, z:-1.85 }], headFace:-Math.PI/2, lineFace:0, out:{ x:-4.0, z:1.6 },
-    browse:[{ x:-2.8, z:-6.8 },{ x:1.2, z:-6.8 },{ x:6.8, z:-1.0 },{ x:4.5, z:3.5 },{ x:-2.0, z:3.0 }] } };
+    browse:[{ x:-2.8, z:-6.8 },{ x:1.2, z:-6.8 },{ x:6.8, z:-1.0 },{ x:4.5, z:3.5 },{ x:-2.0, z:3.0 }],
+    /* 12 dic (Giacomo: «i clienti che vanno a guardare la roba non devono passare
+       dietro il bancone, davanti al commesso: si fanno un altro percorso»). Gli
+       scaffali del muro ovest stanno ai due capi del bancone: dalla merce alla fila
+       la strada piu' corta era dietro il bancone, accanto a Sam. Lo spazio fra il
+       bancone e il muro e' vietato ai clienti (npcPathFind, opts.avoid). */
+    avoid:[{ x0:-8.44, x1:-5.10, z0:-1.34, z1:1.40 }] } };
+function sqAvoid(shop){ const S=SQ_SHOPS[shop]; if(!S.avoid) return null; const C=sqC(shop);
+  return S.avoid.map(q=>({ x0:C.x+q.x0, x1:C.x+q.x1, z0:C.z+q.z0, z1:C.z+q.z1 })); }
+function sqInAvoid(shop,x,z,m){ const A=sqAvoid(shop); m=m||0; return !!(A && A.some(q=>x>q.x0-m && x<q.x1+m && z>q.z0-m && z<q.z1+m)); }
 const SQ_MAX=3;
 const SQ={ clothes:{ list:[], walk:[], nextT:0, on:false }, shoes:{ list:[], walk:[], nextT:0, on:false }, corner:{ list:[], walk:[], nextT:0, on:false } };
 function sqA(shop){ return SQ_SHOPS[shop].def().area; }
@@ -77932,7 +78052,7 @@ function sqWalk(shop,e,P,done){
   const n=e.n; if(!n) return; const my=e.wk=(e.wk||0)+1; e.moving=true; let fin=false;
   const ok=()=>{ if(fin || e.wk!==my) return; fin=true; e.moving=false; clearTimeout(T); done&&done(); };
   const T=setTimeout(()=>{ if(fin || e.wk!==my || !e.n) return; try{ const v=sqV(shop,P); n.carrier.position.x=v.x; n.carrier.position.z=v.z; n.play("Idle"); }catch(er){} ok(); },20000);
-  try{ npcWalkSeq(n,[()=>(e.wk===my ? sqV(shop,P) : n.carrier.position)],0.25,ok,sqA(shop),()=>{ clearTimeout(T); sqDrop(shop,e); },{ path:true, detour:true, speed:1.3, people:true, unstick:true }); }
+  try{ npcWalkSeq(n,[()=>(e.wk===my ? sqV(shop,P) : n.carrier.position)],0.25,ok,sqA(shop),()=>{ clearTimeout(T); sqDrop(shop,e); },{ path:true, detour:true, speed:1.3, people:true, unstick:true, avoid:sqAvoid(shop) }); }
   catch(er){ ok(); } }
 function sqDrop(shop,e){
   const Q=SQ[shop]; let i=Q.list.indexOf(e); if(i>=0) Q.list.splice(i,1); i=Q.walk.indexOf(e); if(i>=0) Q.walk.splice(i,1);
@@ -77971,7 +78091,7 @@ function sqItemSpot(shop,buy){
     if(!best) return null;
     let out=null, bd=1e9;
     for(const R of [0.9,1.15,1.4]) for(let k=0;k<12;k++){ const a=k*Math.PI/6, x=best.x+Math.cos(a)*R, z=best.z+Math.sin(a)*R;
-      if(blocked(x,z) || Math.hypot(x-(player.position.x),z-(player.position.z))<0.7) continue;
+      if(blocked(x,z) || Math.hypot(x-(player.position.x),z-(player.position.z))<0.7 || sqInAvoid(shop,x,z,0.6)) continue;
       const d=Math.hypot(x-C.x,z-C.z)+R*3; if(d<bd){ bd=d; out={ x:x-C.x, z:z-C.z, fx:best.x, fz:best.z }; } }
     return out;
   }catch(e){ return null; } }
@@ -78173,7 +78293,8 @@ function npcCartMake(id){ const c=LEXPROPS.trolley(id); c.getChildMeshes().forEa
 function qCartPts(me){ const out=[];
   try{ if(typeof area==="undefined" || (area!==UNIT6.area && area!==UNIT4.area)) return out;
     if(area===UNIT6.area) MQ.list.concat(MQ.walk).forEach(e=>{ const c=e.cart; if(!c || e.n===me || c.isDisposed()) return; const P=c.getAbsolutePosition(); out.push({ x:P.x, z:P.z }); });
-    if(SHOP.cart && !SHOP.cart.isDisposed()){ const P=SHOP.cart.getAbsolutePosition(); out.push({ x:P.x, z:P.z, pl:true }); } }catch(er){}
+    if(SHOP.cart && !SHOP.cart.isDisposed()){ const P=SHOP.cart.getAbsolutePosition(), ry=player.rotation.y;
+      out.push({ x:P.x, z:P.z, pl:true, fx:Math.sin(ry), fz:Math.cos(ry) }); } }catch(er){}   // 12 dic: col verso, per il rettangolo
   return out; }
 function npcCartOn(e){
   const n=e.n, c=e.cart; if(!n || !c || !n.carrier || !n.holder) return false;
