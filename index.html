@@ -52040,25 +52040,36 @@ function showSeatTaken(row,seat){
 function showAudFix(){
   const T=SHOW.ticket; if(!T || !SHOW.aud.length) return;
   if(SHOW.aud.some(n=>n.__seat && n.__seat.row===T.row && n.__seat.seat===T.seat)){ showAudience(false); showAudience(true); } }
-function showAudience(on){
+/* 12 dic (Giacomo: «se sono le 5 le poltrone non possono essere gia' occupate, ha appena aperto»): la sala si riempie piano piano dall'apertura (17:00 / 20:00): zero spettatori all'apertura, uno ogni 3 minuti, tutti i 10 dopo mezz'ora. I nuovi ENTRANO dalla porta e vanno al posto. */
+const SHOW_AUD_ORDER=[3,8,0,5,9,2,6,1,7,4];
+function showAudK(){
+  if(!showOpen()) return 0; if(SHOW.force) return SHOW_AUD.length;
+  const h=cinClockH(), open=(h>=17&&h<18)?17:20;
+  return Math.max(0,Math.min(SHOW_AUD.length,Math.floor((h-open)*60/3))); }
+function showAudience(on,walkIn){
   if(!on){ SHOW.aud.forEach(n=>{ try{ n.dispose(); }catch(e){} }); SHOW.aud=[]; return; }
-  if(SHOW.aud.length) return;
+  const K=showAudK(), have={}; SHOW.aud.forEach(n=>{ have[n.__ai]=1; });
   const SEATS=showAudSeats();
   SHOW_AUD.forEach((a,i)=>{
-    const S=SEATS[i], p=showSeatPos(S.row,S.seat);
+    if(have[i] || SHOW_AUD_ORDER.indexOf(i)>=K) return;
+    const S=SEATS[i], p=showSeatPos(S.row,S.seat), C=CINEMA_C, walk=!!walkIn && typeof BX_DOOR!=="undefined";
     const n=spawnNPC({ id:"cin_aud_"+i, name:a.name, sub:"Watching the film", area:"cinema", parent:cinemaRoot,
-      model:a.model, height:a.h, snap:false, radius:1.3, x:p.x, z:p.z, face:Math.PI, watch:false,   // 7 dic: aspettano il film, non si girano verso di te
+      model:a.model, height:a.h, snap:false, radius:1.3, x:walk?C.x+BX_DOOR.x:p.x, z:walk?C.z+BX_DOOR.z:p.z, face:Math.PI, watch:false,   // 7 dic: aspettano il film, non si girano verso di te
       prompt:"\u{1F37F} Press <b>P</b> to talk to <b>"+a.name+"</b>",
       interact:nn=>DialogueBox.open({ npc:nn, icon:"\u{1F37F}", sub:"Watching the film",
         text:SHOW.seated ? "Shh! The film is on!" : ["Hi! I love this cinema. The films are short, but they're great!","Hello! I always come to the "+showTimeLabel()+" show.","Shh! The programme starts soon. Have you got your ticket?"][i%3],
         italian:"È seduto a guardare il film: il tuo posto è scritto sul biglietto.",
         buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }) });
     if(!n) return;
-    n.__seat=S; SHOW.aud.push(n);
+    n.__seat=S; n.__ai=i; SHOW.aud.push(n);
     try{ if(n.label){ n.label.hidden=true; if(n.label.ctrl) n.label.ctrl.isVisible=false; } }catch(e){}   // niente nomi sopra le teste: coprirebbero il film
     const sit=k=>{ try{ n.carrier.position.y=0; if(n.pins && n.pins.length && npcSitAt(n,p.x,p.z,Math.PI,SHOW_AUD_SEAT_Y,0,0.06)){ n.play("Idle"); return; } }catch(e){}
       if(k<10) setTimeout(()=>sit(k+1),300); };
-    sit(0); }); }
+    if(walk){ const rz=showRowZ(Math.max(0,SHOW_ROWS.indexOf(S.row))), V=BABYLON.Vector3;
+      try{ npcWalkSeq(n,[()=>new V(C.x+BX_IN.x,0,C.z+BX_IN.z),()=>new V(C.x,0,rz),()=>new V(p.x,0,rz)],0.3,()=>{ if(n.carrier && !n.carrier.isDisposed()) sit(0); },"cinema",()=>{ try{ n.carrier.position.x=p.x; n.carrier.position.z=p.z; sit(0); }catch(er){} },{ path:true, detour:true, speed:1.1, people:true, unstick:true }); }
+      catch(er){ try{ n.carrier.position.x=p.x; n.carrier.position.z=p.z; }catch(e2){} sit(0); } }
+    else sit(0); }); }
+setInterval(()=>{ try{ if(typeof area!=="undefined" && area==="cinema" && showOpen() && SHOW.aud.length<showAudK()) showAudience(true,true); }catch(e){} },15000);
 const SHOW_SPECT={ id:"nora", name:"Nora", sub:"At the ODEON", lx:-3.60, lz:8.60, h:1.68 };
 function showBuildSpectator(){
   if(SHOW.npc) return SHOW.npc;
@@ -78663,7 +78674,7 @@ function bxKey(off){ const d=new Date(); if(off) d.setDate(d.getDate()+off);
 /* 12 dic (Giacomo: «ci sono un sacco di posti liberi e dice che e' tutto occupato»): prima i posti rimasti erano un CONTATORE inventato (da 3 a 24 al giorno, meno a ogni biglietto) che non c'entrava con le poltrone che si vedono. Ora si contano le poltrone VERE: 32 meno il pubblico fisso, i clienti con biglietto (seduti o in cammino) e il tuo. */
 function bxLeft(){
   if(window.__bxLeft!=null) return window.__bxLeft;
-  let used=SHOW_AUD.length;
+  let used=showAudK();
   BX.seat.concat(BX.walk.filter(e=>e.seat && BX.seat.indexOf(e)<0)).forEach(e=>{ used+=(e.seat&&e.seat.seats?e.seat.seats.length:1); });
   try{ if(SHOW.ticket) used++; }catch(er){}
   return Math.max(0,BX_CAP-used); }
@@ -79162,14 +79173,17 @@ async function dwHostFull(p){
 function dwWaitQ(p){ p.st="waitq"; p.waitT=Date.now(); p.filler=true; p.shift=false; }
 /* ---------- Ray E LUCY servono i tavoli (uno alla volta ciascuno) ---------- */
 /* 12 dic (Giacomo: «Ray non accoglie sempre i clienti quando e' libero»): per ACCOGLIERE basta che non stia gia' servendo; anche se tu sei seduto e non hai ancora ordinato */
-function dwRayHostFree(){ return !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk(); }
-function dwRayFree(){ return !DINER.seat && !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk(); }
+/* 12 dic (Giacomo: «Ray non si avvicina ai clienti... forse quando c'e' gente seduta a mangiare?»): SI', era cosi'. Ray era «non libero» per tutto il tempo in cui TU eri seduto (anche solo a mangiare), quindi non accoglieva e non serviva nessuno. Ora e' occupato solo se stai ordinando/aspettando il cibo o il conto, non mentre mangi. */
+function dwRayHostFree(){ return !DINER.debt && !DINER.walking && !DINER.pending && !DW.rayBusy && dwRayOk() && (!DINER.seat || DINER.st==="eating"); }
+function dwRayFree(){ return dwRayHostFree(); }
 function dwRayGo(t,then,fail){
   const w=DINER.waiter; if(!w){ then(); return; }
   DW.rayBusy=true;
   const R=waiterRoute(w,()=>_dnSpot(t),[()=>new BABYLON.Vector3(DINER.x,0,t.z-1.12),()=>_dnSpot(t)]);
   _dnWalk(R.targets,0.35,()=>{ w.carrier.rotation.y=Math.atan2(t.x-w.pos().x,t.z-w.pos().z)+NPC_FACE_OFFSET; w.baseYaw=w.carrier.rotation.y; w.watch=false; then(); },()=>{ DW.rayBusy=false; if(fail) fail(); },R.xo); }
-function dwRayHome(then){ DW.rayBusy=false; try{ dwCarryOff(DW_RAY); }catch(e){} dinerWaiterHome(then); }
+function dwRayHome(then){ DW.rayBusy=false; try{ dwCarryOff(DW_RAY); }catch(e){}
+  if(DINER.seat && (DINER.walking || DINER.pending)){ if(then) then(); return; }        // 12 dic: se ti sta servendo (o va da te) non lo si rimanda al bancone
+  dinerWaiterHome(then); }
 function dwLucyOk(){ const w=DINER2.npc; return !!(DINER.built && w && w.holder && w.holder.isEnabled() && w.carrier && !w.carrier.isDisposed()); }
 function dwLucyFree(){ return dwLucyOk() && !DINER2.walking && !DINER2.pending && !DINER2.mir && !DW.lucyBusy; }
 function dwLucyGo(t,then,fail){
@@ -79189,7 +79203,7 @@ const DW_LUCY={ id:"lucy", npc:()=>DINER2.npc, free:()=>dwLucyFree(), hold:()=>{
 function dwWFree(shift,p){
   /* 12 dic (Giacomo: «se Ray accoglie, e' lui a prendere l'ordine; cosi' Lucy serve gli altri»): fuori turno chi ha accolto serve anche il tavolo; se e' impegnato a lungo (90 s) va bene chiunque */
   if(!shift && p && p.hostW){ const H=p.hostW==="ray"?DW_RAY:DW_LUCY; if(H.free()) return H;
-    if(!p.pendT) p.pendT=Date.now(); if(Date.now()-p.pendT<90000) return null; }
+    if(!p.pendT) p.pendT=Date.now(); if(Date.now()-p.pendT<45000) return null; }
   return dwWFree0(shift); }
 function dwWFree0(shift){ return (shift?[DW_LUCY]:(Math.random()<0.5?[DW_RAY,DW_LUCY]:[DW_LUCY,DW_RAY])).find(w=>w.free())||null; }
 /* il vassoio in mano ai camerieri (Ray e Lucy ognuno il suo): stesse mani di dinerCarry */
@@ -79230,6 +79244,7 @@ async function dwWalkNear(W,t){
   const near=()=>{ try{ const a=W.npc().pos(), q=_dnSpot(t); return Math.hypot(a.x-q.x,a.z-q.z)<1.5; }catch(e){ return true; } };
   await dwWalkP(W,t); if(near()) return true;
   for(let i=0;i<25;i++){ await qWait(600); if(near()) return true; }
+  try{ const a=W.npc().pos(), q=_dnSpot(t); console.warn("[diner] il cameriere "+W.id+" non e' arrivato al tavolo: a "+Math.hypot(a.x-q.x,a.z-q.z).toFixed(1)+" m"); }catch(e){}
   return false; }
 function dwHomeP(W){ return new Promise(res=>{ let d=false; const f=()=>{ if(!d){ d=true; res(); } }; W.home(f); setTimeout(f,30000); }); }
 /* 12 dic: il cibo VERO sul tavolo (gli stessi piatti e bicchieri del diner) */
