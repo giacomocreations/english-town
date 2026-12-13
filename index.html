@@ -85230,7 +85230,7 @@ function _tlAutoGoNow(P,Rpre){
      direttamente nello stallo vicino alla piazza; sfruttiamo tutti i
      parcheggi disponibili»): se c'e' uno stallo LIBERO vicino alla meta,
      la corsa finisce li' dentro invece che accostata in strada */
-  if(!R.tour) tlAutoUseStall(R,at);
+  if(!R.tour && !R.river) tlAutoUseStall(R,at);              // v660d: verso il fiume non si parcheggia, si va alla rampa
   AUTO.phase="drive"; AUTO.place=P; AUTO.route=R; AUTO.said={}; R.pts=tlAutoPts(R);
   tlAutoPanel(true);
   tlAutoSetSpeed(AUTO.kmh);
@@ -85251,7 +85251,7 @@ function _tlAutoGoNow(P,Rpre){
   tlAutoJoinSeen(tc);
   tlAutoCurve(A, A1, P3.add(new BABYLON.Vector3(-ux/ul*4.5,0,-uz/ul*4.5)), P3, 3600, true, ()=>{
     if(!AUTO.car) return;
-    _tcBind(tc,L); tc.s=L.L[R.ei]; tc.cv=3; tc.stopS=R.tour?null:L.L[R.di]; tc.arrived=false; tc.manual=false;   // v503: nel giro turistico la fermata si mette all'ultimo giro (tlAutoTourTick)
+    _tcBind(tc,L); tc.s=L.L[R.ei]; tc.cv=3; tc.stopS=(R.tour||R.river)?null:L.L[R.di]; tc.arrived=false; tc.manual=false;   // v660d: verso il fiume niente fermata (vedi _rvDepartTown) · v503: nel giro turistico la fermata si mette all'ultimo giro (tlAutoTourTick)
     tc.onArrive=R.stall?()=>tlAutoStallIn(tc,R.stall):()=>tlAutoPullOver(tc,"drop");
     /* ⚠️ la quota UNA volta sola (Giacomo: «la prima volta era a posto, ora
        la vedo volare»): al secondo giro le ruote sono gia' staccate e le loro
@@ -85974,27 +85974,33 @@ function tlAutoAnswer(i){
      banchina, passeggiata di 400 m, 3 pier, parcheggio da 24 stalli, sponda
      opposta con lo skyline. Non e' calpestabile in acqua (addSolid).
    ===================================================================== */
-const RIVER={ on:false, ORG:{x:-3000,z:-62}, TOT:4500, CH:100, ST:5, FARE:{ auto1:800, turbo:1200 }, MINK:30, CAPS:360,
+const RIVER={ on:false, ORG:{x:0,z:1000}, TUN:120, SW:3, TOT:4500, CH:100, ST:5, FARE:{ auto1:800, turbo:1200 }, MINK:30, CAPS:360,
   ch:new Map(), v:0, vt:50, p:0, dir:1, t:0, lane:3, laneT:3, laneO:0, obs:null, P:null, M:null, zone_:null, stall:null, y0:0, seed:7, q:[] };
-RIVER.zone=function(x,z){ return x<-1000; };
+RIVER.zone=function(x,z){ return x*x+z*z>650*650; };   // v660d: l'autostrada e il fiume stanno sull'anello a ~1 km (gli interni sono entro 530 m)
 /* ---- il percorso: heading(s) integrando la curvatura ---- */
 function _rvPath(){
   if(RIVER.P) return RIVER.P;
-  const T=RIVER.TOT, ST=RIVER.ST, n=Math.ceil(T/ST)+60, X=new Float32Array(n), Z=new Float32Array(n), H=new Float32Array(n), K=new Float32Array(n);
+  /* v660d (Giacomo: «in O il cruscotto sfarfalla ancora un po'»): a 3-6 km dal centro i float della scheda video
+     hanno passi di mezzo millimetro, e gli strati della plancia (4-8 mm) si contendevano i pixel. Ora l'autostrada
+     gira ATTORNO alla citta' a ~1 km (anello 900-1100 m, oltre la nebbia: dalla citta' non si vede): numeri 6 volte
+     piu' piccoli. La sterzata la decide un pilota che segue un raggio che ondeggia (curve vere, non un cerchio).
+     Seconda passata: fra 1100 e 400 m dalla fine la direzione si porta a un multiplo di 90 gradi (i solidi sono allineati
+     agli assi: vedi i pier) e punta fuori dall'anello; gli ultimi 400 m sono dritti (l'erba dei pezzi non copre il fiume). La prima passata registra la sterzata, la seconda la ripete aggiungendo la correzione. */
+  const T=RIVER.TOT, ST=RIVER.ST, n=Math.ceil(T/ST)+60, X=new Float32Array(n), Z=new Float32Array(n), H=new Float32Array(n), K=new Float32Array(n), K0=new Float32Array(n);
   const sm=(a,b,s)=>{ const u=Math.max(0,Math.min(1,(s-a)/(b-a))); return u*u*(3-2*u); };
-  /* v660c (Giacomo: «sui pier si cammina male, punti dove non si puo' andare»): i solidi del gioco sono rettangoli
-     allineati agli assi, quindi l'ultimo tratto deve arrivare esattamente verso ovest (h = -90 gradi). Due passate:
-     la prima misura l'errore di direzione a fine corsa, la seconda lo toglie con una curva dolce negli ultimi 650 m. */
-  let err=0;
+  const wrap=a=>{ while(a>Math.PI) a-=2*Math.PI; while(a<-Math.PI) a+=2*Math.PI; return a; };
+  const R0=1000, RA=60; let err=0;
   for(let pass=0;pass<2;pass++){
-    let x=RIVER.ORG.x, z=RIVER.ORG.z, h=-Math.PI/2;
-    for(let i=0;i<n;i++){ const s=i*ST;
-      const tap=sm(120,520,s)*(1-sm(T-650,T-120,s));
-      let k=tap*(0.0030*Math.sin(s/330)+0.0018*Math.sin(s/120+1));
-      if(pass===1){ const w=(sm(T-650,T-120,s+ST/2)-sm(T-650,T-120,s-ST/2))/ST; k-=err*w; }   // derivata della finestra: integra a -err
-      X[i]=x; Z[i]=z; H[i]=h; K[i]=k;
+    let x=RIVER.ORG.x, z=RIVER.ORG.z, h=-Math.PI/2, kl=0;
+    for(let i=0;i<n;i++){ const s=i*ST; let k;
+      if(pass===0){ const tap=sm(140,420,s)*(1-sm(T-1100,T-400,s)), r=Math.hypot(x,z), Rt=R0+RA*Math.sin(s/280)+RA*0.6*Math.sin(s/115+1);
+        const hT=Math.atan2(x,z)-Math.PI/2+Math.atan((Rt-r)/80)*0.9;
+        k=tap*Math.max(-0.006,Math.min(0.006,wrap(hT-h)*0.02)); K0[i]=k; }
+      else { const w=(sm(T-1100,T-400,s+ST/2)-sm(T-1100,T-400,s-ST/2))/ST; k=K0[i]-err*w; }
+      X[i]=x; Z[i]=z; H[i]=h; K[i]=k; kl=k;
       h+=k*ST; x+=Math.sin(h)*ST; z+=Math.cos(h)*ST; }
-    if(pass===0) err=H[n-1]+Math.PI/2+K[n-1]*ST;
+    if(pass===0){ const he=H[n-1]+kl*ST, iT=Math.round(T/ST), out=Math.atan2(X[iT],Z[iT]);         // il fiume si apre verso l'esterno dell'anello
+      let tg=Math.round(out/(Math.PI/2))*(Math.PI/2); while(tg-he>Math.PI) tg-=2*Math.PI; while(he-tg>Math.PI) tg+=2*Math.PI; err=he-tg; }
   }
   return RIVER.P={ X,Z,H,K,n};
 }
@@ -86032,7 +86038,7 @@ function _rvMats(){
   zo(M.field,1); zo(M.shoulder,2); zo(M.road,4); zo(M.paving,6); zo(M.concrete,7); zo(M.white,9); zo(M.yellow,9);
   [M.white,M.yellow].forEach(m=>{ m.backFaceCulling=false; m.twoSidedLighting=true; });
   M.steel=mat("rvSteel","#8d949a"); M.sign=mat("rvSignPost","#5d6a73");
-  M.tunWall=mat("rvTunW","#8c9298","#4a4e52"); M.tunLight=mat("rvTunL","#fffbe8","#fffbe8"); M.tunEnd=mat("rvTunE","#eaf6ff","#eaf6ff");
+  M.tunWall=mat("rvTunW","#8c9298","#4a4e52"); M.tunLight=mat("rvTunL","#fffbe8","#fffbe8"); M.tunEnd=mat("rvTunE","#0b0c0d"); M.tunEnd.specularColor=BABYLON.Color3.Black();
   M.tunWall.backFaceCulling=false;
   /* il lampione: palo + braccio + testa. La testa e' una nightLight */
   M.lampHead=mat("rvLampHead","#f4ecd0","#000000"); M.lampHead.__nightEmissive=BABYLON.Color3.FromHexString("#ffe3a0"); M.lampHead.__dusk=true; nightLights.push(M.lampHead);
@@ -86093,15 +86099,15 @@ function _rvChunk(i){
   [-18.2,-15.8,15.8,18.2].forEach(o=>R("rvEl",s0,s1,o-0.08,o+0.08,0.1,M.white,1,1));
   [-12.25,-8.75,-5.25,5.25,8.75,12.25].forEach(o=>{ const d=_rvDash("rvDs",s0,s1,o,0.1,M.white,3,9,0.08); if(d) L.push(d); });
   [-1.62,1.62].forEach(o=>R("rvYl",s0,s1,o-0.07,o+0.07,0.1,M.yellow,1,1));
-  if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x,O.x-36,O.z-8.5,14,false).forEach(x=>L.push(x)); _rvTunnelW(O.x,O.x-36,O.z+8.5,14,false).forEach(x=>L.push(x)); }   // v660c: i due tunnel (andata e ritorno)
+  if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x-RIVER.TUN,O.x,O.z-8.5,14,false).forEach(x=>L.push(x)); _rvTunnelW(O.x-RIVER.TUN,O.x,O.z+8.5,14,false).forEach(x=>L.push(x)); }   // v660d: due gallerie di 120 m (andata e ritorno), l'uscita verso il fiume
   /* lampioni sullo spartitraffico, ogni 40 m (istanze sottili) */
   { const LM=_rvLampMaster(), mats=[], mats2=[];
-    for(let s=Math.ceil(s0/40)*40; s<s1; s+=40){ const a=_rvAt(s), m=BABYLON.Matrix.RotationY(a[2]).multiply(BABYLON.Matrix.Translation(a[0],0.08,a[1])); mats.push(m); }
+    for(let s=Math.ceil(s0/40)*40; s<s1; s+=40){ if(s<RIVER.TUN+6) continue; const a=_rvAt(s), m=BABYLON.Matrix.RotationY(a[2]).multiply(BABYLON.Matrix.Translation(a[0],0.08,a[1])); mats.push(m); }
     if(mats.length){ const buf=new Float32Array(mats.length*16); mats.forEach((m,j)=>m.copyToArray(buf,j*16));
       [LM.body,LM.heads].forEach(src=>{ const c=src.clone("rvLi"+i); c.isVisible=true; c.thinInstanceSetBuffer("matrix",buf,16,true); c.alwaysSelectAsActiveMesh=true; c.isPickable=false; L.push(c); }); } }
   /* cartello a portale ogni km */
   for(let s=Math.ceil(s0/1000)*1000; s<s1; s+=1000) if(s>0 && s<RIVER.TOT-200){ const g=_rvGantry(s,"RIVERSIDE", ((RIVER.TOT-s)/1000).toFixed(1)+" km"); if(g) g.forEach(x=>L.push(x)); }
-  if(i===0){ const g=_rvGantry(60,"RIVERSIDE MOTORWAY","toll paid · 4.5 km"); if(g) g.forEach(x=>L.push(x)); }
+  if(i===1){ const g=_rvGantry(180,"RIVERSIDE MOTORWAY","toll paid · 4.5 km"); if(g) g.forEach(x=>L.push(x)); }
   /* alberi, cespugli, rocce: si piantano a poco a poco (_rvScen), 5 per fotogramma:
      spawnProp costa ~1 ms l'uno, tutti insieme erano uno scatto ogni 100 m */
   const meshes=scene.meshes.slice(m0);
@@ -86112,7 +86118,7 @@ const _RV_KEYS=["tree_broad","tree_broad","tree_pine","tree_pine","bush_a","bush
 function _rvScen(ent){
   const m0=scene.meshes.length, i=ent.i; let n=0;
   while(ent.k<ent.cnt && n<5){ const k=ent.k++; n++;
-    const s=ent.s0+_rvRand(i,10+k)*(ent.s1-ent.s0), side=(_rvRand(i,50+k)<0.5)?-1:1, off=side*(24+Math.pow(_rvRand(i,90+k),1.4)*110);
+    const s=ent.s0+_rvRand(i,10+k)*(ent.s1-ent.s0), side=(_rvRand(i,50+k)<0.5)?-1:1, off=side*(30+Math.pow(_rvRand(i,90+k),1.4)*110);
     const a=_rvAt(s), x=a[0]+Math.cos(a[2])*off, z=a[1]-Math.sin(a[2])*off, kk=Math.floor(_rvRand(i,130+k)*_RV_KEYS.length);
     try{ const r=spawnProp(_RV_KEYS[kk],x,z,_RV_SZ[kk]*(0.8+_rvRand(i,170+k)*0.5),{ byHeight:true, occluder:false, ry:_rvRand(i,210+k)*6.28 }); if(r) ent.nodes.push(r); }catch(e){} }
   const fresh=scene.meshes.slice(m0); if(fresh.length){ ent.meshes=ent.meshes.concat(fresh); _rvReg(fresh); } }
@@ -86195,19 +86201,22 @@ function _rvZone(){
     for(let k=0;k<22;k++){ const a=-300+k*28+_rvRand(k,300)*10, b=170+_rvRand(k,301)*60, hgt=30+Math.pow(_rvRand(k,302),1.6)*110, w=14+_rvRand(k,303)*14;
       const bx=box("rzTw",a,b,w,w,0,hgt,tm); } }
   /* i tre pier: assi di legno lunghi 40 m dentro l'acqua, con pali e panchine */
-  { const dt=new BABYLON.DynamicTexture("rvWood",{width:256,height:256},scene,true), c=dt.getContext();
-    c.fillStyle="#8a6a46"; c.fillRect(0,0,256,256);
-    for(let y=0;y<256;y+=32){ c.fillStyle=(y/32)%2?"#7c5e3d":"#947450"; c.fillRect(0,y,256,30); c.fillStyle="#4a3724"; c.fillRect(0,y+30,256,2); }
-    for(let k=0;k<400;k++){ c.fillStyle="rgba(60,40,20,.18)"; c.fillRect(Math.random()*256,Math.random()*256,18+Math.random()*40,1); } dt.update();
-    const wm=new BABYLON.StandardMaterial("rvWoodM",scene); wm.diffuseTexture=dt; wm.specularColor=new BABYLON.Color3(0.05,0.05,0.05); wm.backFaceCulling=false; wm.twoSidedLighting=true; Z.wood=wm;
+  { /* v660d (Giacomo: «i pier non hanno texture tipo legno … riusa le cose che abbiamo in citta'»): il parquet a
+       listoni dei negozi (floorTex "wood"), assi di traverso come i pontili veri; panchine = bench() della citta'
+       (ci si siede con E, hanno il solido), lungo la ringhiera e girate verso il centro del pier */
+    const wm=floorMat("rvWoodM",{ style:"wood", hex:"#a07a52", tile:2.4, dc:0.8, spec:0.03 },2.4,2.4); wm.backFaceCulling=false; Z.wood=wm;
+    const wd=floorMat("rvWoodD",{ style:"wood", hex:"#6e5236", tile:2.4, dc:0.8, spec:0.02 },2.4,2.4);
     const post=mat("rvPost","#4a3724");
     [-100,0,100].forEach(a=>{
-      rect("rzPier",a-3,a+3,PROM_B1,PROM_B1+40,QY+0.01,wm,6,6,true);
+      rect("rzPier",a-3,a+3,PROM_B1,PROM_B1+40,QY+0.01,wm,2.4,2.4,true);
+      [-3.05,3.05].forEach(sd=>box("rzPb",a+sd,PROM_B1+20,0.22,40,QY-0.42,0.43,wd,hE));                    // le travi di bordo
+      box("rzPb",a,PROM_B1+40.05,6.3,0.22,QY-0.42,0.43,wd,hE);
       for(let b=PROM_B1+4;b<=PROM_B1+40;b+=9) [-3,3].forEach(s=>{ const p=W(a+s,b), ps=BABYLON.MeshBuilder.CreateCylinder("rzPp",{height:2.2,diameter:0.34,tessellation:8},scene); ps.position.set(p.x,-0.7,p.z); ps.material=post; ps.parent=townRoot; ps.isPickable=false; Z.meshes.push(ps); });
       /* ringhiera bassa sui due lati e in fondo */
       [-3,3].forEach(s=>{ const p=W(a+s,PROM_B1+20), r=BABYLON.MeshBuilder.CreateBox("rzRl",{width:0.08,height:0.08,depth:40},scene); r.position.set(p.x,QY+1.05,p.z); r.rotation.y=hE; r.material=post; r.parent=townRoot; r.isPickable=false; Z.meshes.push(r); });
       { const p=W(a,PROM_B1+40), r=BABYLON.MeshBuilder.CreateBox("rzRl",{width:6,height:0.08,depth:0.08},scene); r.position.set(p.x,QY+1.05,p.z); r.rotation.y=hE; r.material=post; r.parent=townRoot; r.isPickable=false; Z.meshes.push(r); }
-      try{ [PROM_B1+10,PROM_B1+26].forEach(b=>{ const p=W(a+2.4,b); const bn=spawnProp("bench_park",p.x,p.z,1.7,{ byHeight:false, occluder:false, ry:hE+Math.PI/2 }); if(bn) Z.nodes.push(bn); }); }catch(e){}
+      try{ [[PROM_B1+12,1],[PROM_B1+28,-1]].forEach(([b,sd])=>{ const p=W(a+sd*2.25,b), rx=Math.cos(hE)*-sd, rz=-Math.sin(hE)*-sd;
+        bench(p.x,p.z,Math.atan2(rx,rz)); }); }catch(e){ console.warn("[river] panchine pier",e); }
     });
     /* NON calpestabile in acqua: fasce di solidi con i varchi dei pier */
     const gaps=[-103,-97,-3,3,97,103]; let a0=-262;
@@ -86217,7 +86226,7 @@ function _rvZone(){
   try{ for(let a=-190;a<=190;a+=38){ const p=W(a,PROM_B0+0.8), pole=BABYLON.MeshBuilder.CreateCylinder("rzLp",{height:4.2,diameterTop:0.1,diameterBottom:0.16,tessellation:8},scene);
       pole.position.set(p.x,QY+2.1,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
       const hd=BABYLON.MeshBuilder.CreateSphere("rzLh",{diameter:0.5,segments:6},scene); hd.position.set(p.x,QY+4.25,p.z); hd.material=M.lampHead; hd.parent=townRoot; hd.isPickable=false; Z.meshes.push(hd); }
-    for(let a=-170;a<=170;a+=34){ if(Math.abs(a%100)<8 || Math.abs(a)<8) continue; const p=W(a,PROM_B1-1.2); const bn=spawnProp("bench_park",p.x,p.z,1.7,{ byHeight:false, occluder:false, ry:hE+Math.PI }); if(bn) Z.nodes.push(bn); }
+    for(let a=-170;a<=170;a+=34){ if(Math.abs(a%100)<8 || Math.abs(a)<8) continue; const p=W(a,PROM_B1-1.6); bench(p.x,p.z,hE); }   // v660d: le panchine della citta', verso l'acqua
     for(let a=-250;a<=250;a+=14){ if(Math.abs(a)<70) continue; const p=W(a,-10+_rvRand(a+300,400)*30), t=spawnProp(_rvRand(a+300,401)<0.5?"tree_broad":"tree_pine",p.x,p.z,7+_rvRand(a+300,402)*3,{ byHeight:true, occluder:false }); if(t) Z.nodes.push(t); }
   }catch(e){ console.warn("[river] arredo",e); }
   /* il cartello d'ingresso */
@@ -86228,7 +86237,7 @@ function _rvZone(){
 /* ---- LO SVINCOLO DA J3 (v660b): braccio ovest della rotonda lato stazione
    della strada aeroporto -> rampa di 50 m col portale del casello -> (dissolvenza)
    -> l'autostrada. Si guida a sinistra: andata verso ovest a z < -62. ---- */
-const RAMP={ x0:-80, x1:-150, z:-62, built:false, L:70 };
+const RAMP={ x0:-72, x1:-133, z:-62, built:false, L:61 };   // v660d: dalla rotonda (x -72) a 3 m dentro la galleria (x -133)
 function _rvTownRamp(){
   if(RAMP.built) return; RAMP.built=true;
   const M=_rvMats(), P=(name,x0,x1,z0,z1,y,m,uk)=>{
@@ -86246,10 +86255,16 @@ function _rvTownRamp(){
   /* il casello: portale con cartello e tariffe, aiuola centrale, paletti in fondo */
   _rvGantryAt(-100,Z,-Math.PI/2,"RIVERSIDE MOTORWAY","toll \u00a38 \u00b7 \u00a312",8);
   const ab=BABYLON.MeshBuilder.CreateBox("rpIsl",{width:12,height:0.3,depth:1.6},scene); ab.position.set(-100,0.2,Z); ab.material=M.paving; ab.parent=townRoot; ab.isPickable=false;
+  _rvClearRamp(); setTimeout(_rvClearRamp,4000); setTimeout(_rvClearRamp,15000);
   try{ landmarkSign(-96,6,Z-9.5,"\u{1F30A}","Riverside Motorway","Ask Nelson 1: \u201cTake me to the river, please\u201d"); }catch(e){}
 }
+/* v660d: un albero del bordo citta' stava proprio davanti all'imbocco della galleria: via alberi e cespugli dalla rampa */
+function _rvClearRamp(){ try{ scene.transformNodes.concat(scene.meshes).forEach(n=>{ if(!n || n.parent!==townRoot || !/^(tree_|bush_|pk_)/.test(n.name||"")) return;
+    const q=n.getAbsolutePosition(); if(q.x<-76 && q.x>-172 && q.z>-71 && q.z<-53) n.setEnabled(false); }); }catch(e){} }
 function _rvRampPos(d,dir){          // d = metri percorsi sulla rampa; dir>0: verso ovest (andata)
-  return dir>0 ? { x:-80-d, z:RAMP.z-2.75, h:-Math.PI/2 } : { x:-150+d, z:RAMP.z+2.75, h:Math.PI/2 }; }
+  const u=t=>{ t=Math.max(0,Math.min(1,t)); return t*t*(3-2*t); };
+  return dir>0 ? { x:RAMP.x0-d, z:RAMP.z-2.75-0.75*(1-u(d/10)), h:-Math.PI/2 }            // si parte dal giro della rotonda (z -65.5)
+               : { x:RAMP.x1+d, z:RAMP.z+2.75+0.75*u((d-RAMP.L+10)/10), h:Math.PI/2 }; }
 
 /* ---- COMPAGNI IN AUTOSTRADA (v660, fase 2): sorpassi ---------------------
    Ognuno guida la SUA auto sul SUO schermo; il compagno e' un'auto-fantasma
@@ -86295,20 +86310,22 @@ function _rvPeerStep(sMe,want){
    solo cemento e luci uguali, quindi non serve la dissolvenza. In citta' il fondo e' una parete luminosa (la
    «luce in fondo»); i pedoni ci possono entrare e li' il Ranger li riporta indietro (fuori confine). ---- */
 function _rvTunnelW(xM,xE,zc,w,town){
-  const M=_rvMats(), L=[], len=xM-xE, cx=(xM+xE)/2, H=6.4;
+  /* v660d: l'imbocco (xM) guarda verso l'esterno, da qualunque lato; il fondo (xE) e' una parete SCURA (Giacomo: «la
+     galleria ha un muro bianco!»): da fuori una galleria lunga si vede nera in fondo, e le luci finiscono prima */
+  const M=_rvMats(), L=[], sg=Math.sign(xM-xE)||1, len=Math.abs(xM-xE), cx=(xM+xE)/2, H=6.4;
   const box=(name,x,y,z,dx,dy,dz,m)=>{ const b=BABYLON.MeshBuilder.CreateBox(name,{width:dx,height:dy,depth:dz},scene); b.position.set(x,y,z); b.material=m; b.parent=townRoot; b.isPickable=false; L.push(b); return b; };
   box("tnWl",cx,H/2,zc-w/2-0.5,len,H,1,M.tunWall); box("tnWr",cx,H/2,zc+w/2+0.5,len,H,1,M.tunWall);
   box("tnRf",cx,H+0.5,zc,len,1,w+3,M.tunWall);
-  [-w/4,w/4].forEach(o=>box("tnLt",cx,H-0.08,zc+o,len-2,0.1,0.5,M.tunLight));
-  box("tnLin",xM+0.3,H+1.7,zc,1.4,3.0,w+6.4,M.concrete);
-  [-1,1].forEach(sd=>box("tnPil",xM+0.3,(H+3.2)/2,zc+sd*(w/2+2.4),1.4,H+3.2,2.6,M.concrete));
+  [-w/4,w/4].forEach(o=>box("tnLt",cx+sg*3,H-0.08,zc+o,len-8,0.1,0.5,M.tunLight));
+  box("tnLin",xM+sg*0.3,H+1.7,zc,1.4,3.0,w+6.4,M.concrete);
+  [-1,1].forEach(sd=>box("tnPil",xM+sg*0.3,(H+3.2)/2,zc+sd*(w/2+2.4),1.4,H+3.2,2.6,M.concrete));
   const dt=new BABYLON.DynamicTexture("tnSg",{width:1024,height:128},scene,true), c=dt.getContext();
   c.fillStyle="#0b5d3a"; c.fillRect(0,0,1024,128); c.fillStyle="#fff"; c.textAlign="center"; c.font="bold 78px Segoe UI, Arial"; c.fillText("RIVERSIDE TUNNEL",512,92); dt.update();
   const sm=new BABYLON.StandardMaterial("tnSgM",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); sm.specularColor=BABYLON.Color3.Black();
-  const pl=BABYLON.MeshBuilder.CreatePlane("tnSgP",{width:w,height:w*0.125},scene); pl.position.set(xM+1.05,H+1.7,zc); pl.rotation.y=-Math.PI/2; pl.material=sm; pl.parent=townRoot; pl.isPickable=false; L.push(pl);
+  const pl=BABYLON.MeshBuilder.CreatePlane("tnSgP",{width:w,height:w*0.125},scene); pl.position.set(xM+sg*1.05,H+1.7,zc); pl.rotation.y=-sg*Math.PI/2; pl.material=sm; pl.parent=townRoot; pl.isPickable=false; L.push(pl);
+  { const e=BABYLON.MeshBuilder.CreatePlane("tnEnd",{width:w+1,height:H+0.2},scene); e.position.set(xE+sg*0.2,H/2,zc); e.rotation.y=-sg*Math.PI/2; e.material=M.tunEnd; e.parent=townRoot; e.isPickable=false; L.push(e); }
   if(town){
-    const e=BABYLON.MeshBuilder.CreatePlane("tnEnd",{width:w+1,height:H},scene); e.position.set(xE+0.2,H/2,zc); e.rotation.y=-Math.PI/2; e.material=M.tunEnd; e.parent=townRoot; e.isPickable=false; L.push(e);
-    addSolid(xE-1,xE+0.2,zc-w/2-1,zc+w/2+1,"town");
+    addSolid(Math.min(xE-sg,xE+sg*0.2),Math.max(xE-sg,xE+sg*0.2),zc-w/2-1,zc+w/2+1,"town");
     addSolid(xE,xM,zc-w/2-1,zc-w/2,"town"); addSolid(xE,xM,zc+w/2,zc+w/2+1,"town"); }
   return L; }
 /* ---- il viaggio ---- */
@@ -86320,39 +86337,110 @@ function RIVER_go(P){
   const back=_rvAtRiver();
   if(back && P && P.river){ try{ tlAutoPanelDraw("We're already at the river!"); }catch(e){} toast("\u{1F30A} You're already at the river!"); tlAutoAsk(); return; }
   if(!back && !(P&&P.river)) return false;
-  if(tlAutoFree()){ _rvStart(P,back); return true; }
+  if(tlAutoFree()){ _rvDepart(P,back); return true; }
   const c=RIVER_fare(), nm=tlAutoName(), dove=back?P.name:"the river";
   const box=(t,it,btns)=>DialogueBox.open({ name:(tlAutoF().id==="turbo"?"\u{1F3CE}️ ":"\u{1F697} ")+nm, sub:"The fare", autoSpeak:true, ttsOpts:{ gender:"f" }, text:t, italian:it, buttons:btns });
   if(!moneyCan(c)){ box("Sorry, you haven't got enough money for this ride. It's "+priceWords(c)+".","La corsa costa "+gbp(c)+", hai "+gbp(moneyBal())+".",[{ label:"OK", cls:"primary", act:()=>tlAutoAsk() }]); return true; }
   box("The fare to "+dove+" is "+priceWords(c)+". It will be charged to your card. Shall we go?",
       "La corsa costa "+gbp(c)+" (tariffa fissa"+(tlAutoF().id==="turbo"?", doppia per The Beast":"")+"): si paga con la carta. Partiamo?",
     [{ label:"\u{1F4B3} Yes, let's go!", cls:"primary", act:()=>moneyPay({ npc:null, icon:"\u{1F4B3}", sub:nm, tot:c, cash:false, noGesture:true, what:nm+" · "+dove,
-        fail:()=>tlAutoAsk(), done:res=>{ toast("\u{1F4B3} "+gbp(c)+" · saldo "+gbp(res.after!=null?res.after:moneyBal()),3200); _rvStart(P,back); } }) },
+        fail:()=>tlAutoAsk(), done:res=>{ toast("\u{1F4B3} "+gbp(c)+" · saldo "+gbp(res.after!=null?res.after:moneyBal()),3200); _rvDepart(P,back); } }) },
      { label:"No, thanks.", cls:"ghost", act:()=>tlAutoAsk() }]);
   return true; }
-function _rvStart(P,back){
-  const C=AUTO.car; if(!C) return; const tc=C.tc, F=tlAutoF();
-  AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.said={}; AUTO.merging=false; AUTO.tour=null;
+/* v660d (Giacomo: «quando parte dal parcheggio non voglio dissolvenza ma che vada diretto alla galleria … niente
+   dissolvenze, tutto come nella realta'»). Andata: dallo stallo si guida nel traffico vero fino alla rotonda J3,
+   dal suo lato sud-ovest (x -72, z -65.5, verso ovest: ci passano tutti i giri che la toccano) si stacca sulla
+   rampa, si entra in galleria e dentro si passa all'autostrada. Ritorno: dal fiume si esce in retromarcia dallo
+   stallo, si imbocca la carreggiata, galleria, rampa, e in cima alla rotonda ci si rimette nel traffico verso la meta. */
+const RV_EXIT={ x:-72, z:-65.5 };
+function _rvDepart(P,back){ if(back) _rvDepartRiver(P); else _rvDepartTown(P); }
+/* i primi pezzi si costruiscono subito (lontano, non si vedono): all'imbocco non c'e' nessuno scatto */
+function _rvPrebuild(dir){
+  _rvZone(); RIVER.ch.forEach((e,i)=>_rvDrop(i));
+  const s0=dir>0?0:RIVER.TOT, c0=Math.floor(s0/RIVER.CH), mx=Math.ceil(RIVER.TOT/RIVER.CH)-1;
+  for(let i=Math.max(0,c0-(dir>0?0:2)); i<=Math.min(mx,c0+(dir>0?2:0)); i++) _rvChunk(i);
+  RIVER.ch.forEach(e=>{ while(e.k<e.cnt) _rvScen(e); }); RIVER.preDir=dir; }
+function _rvDepartTown(P){
+  const C=AUTO.car; if(!C) return; RIVER.P_=P; RIVER.back=false;
+  const R=tlAutoRoute(RV_EXIT,null);
+  if(!R){ toast("⚠️ "+tlAutoName()+": no route."); tlAutoAsk(); return; }
+  R.river=true; RIVER.R=R;
+  try{ _rvPrebuild(1); }catch(e){ console.warn("[river] pezzi",e); } _rvClearRamp();
+  _tlAutoGoNow(P,R);
+  /* chi guida e' il traffico; qui si guarda solo quando l'auto passa dal lato sud-ovest della rotonda */
+  if(RIVER.wObs) scene.onBeforeRenderObservable.remove(RIVER.wObs);
+  RIVER.wObs=scene.onBeforeRenderObservable.add(()=>{
+    const ok=AUTO.on && AUTO.car===C && AUTO.route===R && AUTO.phase==="drive";
+    if(!ok){ scene.onBeforeRenderObservable.remove(RIVER.wObs); RIVER.wObs=null; return; }
+    const tc=C.tc; if(AUTO.merging || !tc.loop) return;
+    const q=C.root.position, h=tlAutoH();
+    if(Math.hypot(q.x-RV_EXIT.x,q.z-RV_EXIT.z)<1.6 && Math.sin(h)<-0.8){
+      scene.onBeforeRenderObservable.remove(RIVER.wObs); RIVER.wObs=null;
+      _rvStart(P,false,{ v:Math.max(4,(tc.cv||0)*TRAFFIC_SPEED) }); } }); }
+/* curva a mano con le ruote che girano (anche in retromarcia: rev) */
+function _rvCurve(P0,P1,P2,P3,T,rev,done){
+  const tc=AUTO.car.tc, root=tc.root, t0=performance.now(); let prev=P0.clone();
+  const bez=u=>{ const v=1-u; return P0.scale(v*v*v).add(P1.scale(3*v*v*u)).add(P2.scale(3*v*u*u)).add(P3.scale(u*u*u)); };
+  const ob=scene.onBeforeRenderObservable.add(()=>{
+    if(!AUTO.car){ scene.onBeforeRenderObservable.remove(ob); return; }
+    const dt=Math.max(0.001,engine.getDeltaTime()/1000), k=Math.min(1,(performance.now()-t0)/T), u=k*k*(3-2*k), p=bez(u);
+    root.position.x=p.x; root.position.z=p.z;
+    const mv=Math.hypot(p.x-prev.x,p.z-prev.z);
+    if(mv>0.003){ const want=Math.atan2(p.x-prev.x,p.z-prev.z)+(rev?Math.PI:0)+TRAFFIC_YAW; let d=want-root.rotation.y;
+      while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; root.rotation.y+=d*0.35; }
+    tc.cv=mv/dt/TRAFFIC_SPEED;
+    if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,mv/W.wheels[0].r)*W.sgn*(rev?-1:1);
+      for(let q=0;q<W.wheels.length;q++) W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/W.wheels[q].r)); }
+    prev=p;
+    if(k>=1){ scene.onBeforeRenderObservable.remove(ob); if(done) done(); } }); }
+/* dal fiume: retromarcia fuori dallo stallo, poi avanti fino alla carreggiata del ritorno */
+function _rvDepartRiver(P){
+  const C=AUTO.car; if(!C) return; const tc=C.tc, root=C.root; RIVER.P_=P; RIVER.back=true;
+  AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.said={}; AUTO.merging=true; AUTO.tour=null; tlAutoPanel(true);
+  try{ TTS.say("OK! Back to town. Sit back and relax.",{ gender:"f" }); }catch(e){}
+  const k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
+  tc.manual=true; tc.stopS=null; tc.loop=null; tc.arrived=false;
+  try{ if(!tc.wh) tc.wh=carWheelsRig(tc); }catch(e){}
+  try{ _rvPrebuild(-1); }catch(e){ console.warn("[river] pezzi",e); }
+  const Z=_rvZone(), V=BABYLON.Vector3, hE=Z.hE, f=new V(Math.sin(hE),0,Math.cos(hE)), r=new V(Math.cos(hE),0,-Math.sin(hE));
+  const S=new V(root.position.x,0,root.position.z), a=_rvAt(RIVER.TOT-10), off=3.25+3.5*3;
+  const Q=new V(a[0]+Math.cos(a[2])*off,0,a[1]-Math.sin(a[2])*off);
+  const sa=(S.x-Z.E[0])*r.x+(S.z-Z.E[1])*r.z, qa=(Q.x-Z.E[0])*r.x+(Q.z-Z.E[1])*r.z, side=(qa>=sa)?1:-1;   // si gira verso la corsia
+  const B=S.subtract(f.scale(6.5)).add(r.scale(-side*3.2));
+  _rvCurve(S,S.subtract(f.scale(3)),B.add(f.scale(1.2)),B,3400,true,()=>{
+    if(!AUTO.car || AUTO.phase!=="drive") return;
+    const nose=r.scale(side).add(f.scale(-0.35)).normalize();
+    _rvCurve(B,B.add(nose.scale(10)),Q.add(f.scale(22)),Q,6200,false,()=>{
+      if(!AUTO.car || AUTO.phase!=="drive") return; AUTO.merging=false;
+      _rvStart(P,true,{ v:7, p:10 }); }); }); }
+function _rvStart(P,back,opt){
+  const C=AUTO.car; if(!C) return; const tc=C.tc; opt=opt||{};
+  AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.merging=false; AUTO.tour=null;
   RIVER.back=!!back; RIVER.P_=P;
   tlAutoPanel(true);
-  try{ TTS.say(back?"OK! Back to town. Sit back and relax.":"OK! Off to the river. Sit back and relax. And answer my questions: the more you get right, the faster we go!",{ gender:"f" }); }catch(e){}
-  finFade(1,700,()=>{
-    if(!AUTO.car){ return; }
-    const k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
-    TRAFFIC_ZONES.forEach(Z=>{ if(Z.h===tc) Z.h=null; });
-    tc.manual=true; tc.stopS=null; tc.loop=null; tc.arrived=false; tc.near=false;
-    RIVER.dir=back?-1:1; RIVER.p=0; RIVER.d=0; RIVER.stage=back?"road":"ramp"; RIVER.hold=false; RIVER.t=0; RIVER.v=7; RIVER.vt=50; RIVER.lane=3; RIVER.laneT=3; RIVER.laneO=0; RIVER.y0=C.root.position.y;
-    _rvZone();
-    RIVER.ch.forEach((e,i)=>_rvDrop(i));
-    const s0=RIVER.dir>0?0:RIVER.TOT, c0=Math.floor(s0/RIVER.CH);
-    for(let i=Math.max(0,c0-(RIVER.dir>0?0:2)); i<=Math.min(Math.ceil(RIVER.TOT/RIVER.CH)-1,c0+(RIVER.dir>0?2:0)); i++) _rvChunk(i);
-    RIVER.ch.forEach(e=>{ while(e.k<e.cnt) _rvScen(e); });
-    RIVER.on=true; AUTO.qT=7; AUTO.q=null; try{ tlAutoPanelDraw(); }catch(e){}
-    _rvPlace(0);
-    if(!RIVER.obs) RIVER.obs=scene.onBeforeRenderObservable.add(_rvTick,-1,true);
-    try{ if(!tc.wh) tc.wh=carWheelsRig(tc); }catch(e){}
-    try{ camera.alpha=tlSkyCamAlpha(tlAutoH())+0.0; }catch(e){}
-    finFade(0,900); }); }
+  if(!back){ try{ TTS.say("Here's the motorway! Answer my questions: the more you get right, the faster we go!",{ gender:"f" }); }catch(e){} }
+  const k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
+  TRAFFIC_ZONES.forEach(Z=>{ if(Z.h===tc) Z.h=null; });
+  tc.manual=true; tc.stopS=null; tc.loop=null; tc.arrived=false; tc.near=false;
+  RIVER.dir=back?-1:1; RIVER.p=opt.p||0; RIVER.d=0; RIVER.stage=back?"road":"ramp"; RIVER.hold=false; RIVER.t=0; RIVER.v=opt.v||7; RIVER.vt=50;
+  RIVER.lane=3; RIVER.laneT=3; RIVER.laneO=back?3:0; RIVER.y0=C.root.position.y;
+  if(RIVER.preDir!==RIVER.dir || !RIVER.ch.size) _rvPrebuild(RIVER.dir);
+  RIVER.on=true; AUTO.qT=back?7:9; AUTO.q=null; try{ tlAutoPanelDraw(); }catch(e){}
+  if(!RIVER.obs) RIVER.obs=scene.onBeforeRenderObservable.add(_rvTick,-1,true);
+  try{ if(!tc.wh) tc.wh=carWheelsRig(tc); }catch(e){} }
+/* in cima alla rampa del ritorno: di nuovo nel traffico, verso la meta */
+function _rvJoinTown(){
+  _rvStop(); const C=AUTO.car, tc=C.tc, P=RIVER.P_; RIVER.preDir=0;
+  RIVER.ch.forEach((e,i)=>_rvDrop(i));
+  const at=P&&P.at&&P.at(); let best=null;
+  if(at) TRAFFIC_LOOPS.forEach(L=>{ let bi=-1,bd=1e9;
+    for(let i=0;i<L.length;i++){ const A=L[i], B=L[(i+1)%L.length]; if(B[0]-A[0]<0.1) continue;      // diretti a est
+      const d=Math.hypot(A[0]+68,A[1]+59.6); if(d<bd){ bd=d; bi=i; } }
+    if(bi<0 || bd>3) return;
+    const R=tlAutoRoute(at,{ loop:L, i:bi }); if(R && (!best || R.score<best.R.score)) best={ R, L, i:bi }; });
+  if(!best){ AUTO.phase="ask"; try{ tlAutoAsk(); }catch(e){} return; }
+  AUTO.pickupFrom={ loop:best.L, i:best.i };
+  try{ _tlAutoGoNow(P,best.R); }catch(e){ console.warn("[river] ritorno",e); tlAutoEnd(null,false,true); } }
 /* posiziona l'auto: progresso p dalla partenza, corsia RIVER.laneO */
 function _rvPlace(dt){
   const C=AUTO.car; if(!C) return; const root=C.root, d=RIVER.dir, s=d>0?RIVER.p:RIVER.TOT-RIVER.p;
@@ -86378,6 +86466,9 @@ function _rvTick(){
   if(!ramp && need>target) target=Math.min(kmCap,need*1.05);
   target=Math.min(target,Math.max(RIVER.MINK,curve));
   if(!ramp){ const pc=_rvPeerStep(s,target); if(pc<target) target=Math.max(RIVER.MINK,pc); }          // v660: compagni davanti
+  if(!ramp && RIVER.dir>0 && RIVER.p<RIVER.SW+60) RIVER.laneT=8/3.5;                               // v660d: fuori dalla galleria si resta in corsia, poi a sinistra
+  if(!ramp && RIVER.dir<0 && RIVER.TOT-RIVER.p<700){ RIVER.laneT=8/3.5; target=Math.min(target,Math.max(45,50+(RIVER.TOT-RIVER.p-200)*0.25)); }   // verso la galleria: corsia giusta e si rallenta
+  if(ramp && RIVER.dir<0){ const rem=RAMP.L-RIVER.d; target=Math.min(target,(Math.sqrt(2*2.2*Math.max(0,rem))+3)*3.6); }   // in cima alla rampa: la rotonda (si cede il passo)
   const tv=target/3.6, dv=tv-RIVER.v; RIVER.v+=Math.max(-7*dt,Math.min(3.6*dt,dv));
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
   RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
@@ -86385,11 +86476,13 @@ function _rvTick(){
   if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,RIVER.v*dt/W.wheels[0].r)*W.sgn;
     for(let q=0;q<W.wheels.length;q++){ W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/W.wheels[q].r)); } }       // v660c: le ruote girano come in citta'
   _rvPlace(dt); if(!ramp) _rvStream();
+  /* v660d: le due gallerie sono identiche; 3 m dopo l'imbocco di quella di citta' (x -133) si e' 3 m dentro quella
+     dell'autostrada (s = 3). Fuori corsia di 2,75 m dal centro della galleria in tutte e due: laneO 2,2857. */
   if(ramp){ if(RIVER.d>=RAMP.L){
-      if(RIVER.dir>0){ RIVER.stage="road"; RIVER.p=18; RIVER.laneO=2.29; RIVER.laneT=3; _rvPlace(0); _rvSnapCam(); }      // a meta' tunnel: dentro e' tutto uguale, niente dissolvenza
-      else _rvArriveTown(); } }
+      if(RIVER.dir>0){ RIVER.stage="road"; RIVER.p=RIVER.SW+(RIVER.d-RAMP.L); RIVER.laneO=RIVER.laneT=8/3.5; _rvPlace(0); _rvSnapCam(); }
+      else _rvJoinTown(); } }
   else if(RIVER.dir>0 && RIVER.p>=RIVER.TOT) _rvArrive();
-  else if(RIVER.dir<0 && RIVER.p>=RIVER.TOT-18){ RIVER.stage="ramp"; RIVER.d=0; _rvPlace(0); _rvSnapCam(); } }
+  else if(RIVER.dir<0 && RIVER.p>=RIVER.TOT-RIVER.SW){ RIVER.stage="ramp"; RIVER.d=RIVER.p-(RIVER.TOT-RIVER.SW); RIVER.laneO=RIVER.laneT=3; _rvPlace(0); _rvSnapCam(); } }
 /* risposta del cervellone: cambia la velocita' obiettivo */
 function RIVER_answer(ok,tries){
   const turbo=AUTO.fid==="turbo", st=turbo?20:10;
@@ -86400,7 +86493,7 @@ function _rvArrive(){
   _rvStop(); const C=AUTO.car, tc=C.tc, F=tlAutoF(); AUTO.phase="arrive"; tc.cv=0;
   if(RIVER.dir>0){
     const Z=_rvZone(), st=RIVER.stalls[F.id]||RIVER.stalls.auto1, root=C.root, A=new BABYLON.Vector3(root.position.x,0,root.position.z), P3=new BABYLON.Vector3(st.x,0,st.z), f=new BABYLON.Vector3(Math.sin(Z.hE),0,Math.cos(Z.hE));
-    tlAutoCurve(A, A.add(f.scale(16)), P3.subtract(f.scale(16)), P3, 5200, true, ()=>{
+    _rvCurve(A, A.add(f.scale(16)), P3.subtract(f.scale(16)), P3, 5200, false, ()=>{
       root.rotation.y=Z.hE+TRAFFIC_YAW; root.position.x=st.x; root.position.z=st.z; tc.cv=0;
       F.spot={ x:st.x, z:st.z };
       try{ tlAutoPanelDraw("You have arrived!"); }catch(e){}
