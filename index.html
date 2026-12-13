@@ -14404,11 +14404,10 @@ function dinerKitchen(){
       DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"No problem! Come back another day.",
         italian:"Niente ordine: torna un altro giorno.", buttons:[{ label:"Goodbye!", cls:"primary", act:()=>dinerStand() }] }); } });
   DINER.st="cooking";
-  const HW=DINER.human;                            // 13 dic: un compagno di turno fa il cameriere
-  DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:HW?"Perfect! I'll bring your order in a moment.":"Perfect! I'll be right back with your order.",
+  if(DINER.human){ try{ DialogueBox.close(); }catch(e){} svcDinerOrder(DINER.human); return; }   // 13 dic: l'ordine va al cameriere compagno, che lo ascolta
+  DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"Perfect! I'll be right back with your order.",
     italian:"Perfetto! Torno subito con la tua ordinazione.", html:dinerSlipHtml(DINER.o,false),
     buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
-  if(DINER.human){ svcDinerOrder(DINER.human); return; }
   dinerWaiterHome(()=>dinerLater(2200,()=>{ dinerCarry(["drink","main","side"]); dinerWaiterTo(s.t,_dinerServeMain); }));
 }
 function _dinerServeMain(){
@@ -14545,26 +14544,31 @@ function _dinerPaidEnd(o,late,res){
 /* =====================================================================
    13 dic — SERVIRE E FARSI SERVIRE DAI COMPAGNI (Giacomo: «cosa succede se
    entra un alunno che si siede e un altro e' il cameriere?»; «deve valere
-   per tutti i lavori»; «la conversazione che farebbe normalmente, come se
-   fosse servito dal cameriere NPC»). SOLO CON LA PRESENZA ACCESA.
+   per tutti i lavori»; «ci deve essere un VERO scambio tra alunno e
+   cameriere, lo stesso che con gli NPC»). SOLO CON LA PRESENZA ACCESA.
    Ognuno ha il SUO diner con Ray. Se un compagno e' DI TURNO da cameriere
-   (Presenza.colleghi("d")), chi si siede gli passa la conversazione: stessi
-   passi che con l'NPC, ma le battute le fanno i due ragazzi.
-     1 il cliente si siede                      -> «~t» (tavolo che aspetta)
-     2 il cameriere: «Are you ready to order?»  -> «~g»; il cliente ordina (menu)
-     3 il cliente finisce l'ordine              -> «~o<codici>»
-     4 il cameriere ASCOLTA e scrive l'ordine, lo ripete (readback) -> «~r»
-     5 bancone della cucina: vassoio, tavolo; «Here you are!»       -> «~s»
-     6 il cliente chiede il conto               -> «~b»
-     7 il cameriere dice il totale              -> «~c<pence>»
-     8 il cliente paga (mancia 10%)             -> «~p<mancia>»: paga e mancia al cameriere
-   Ogni messaggio e' lo STATO piu' recente di chi lo manda e si RIMANDA ogni
-   4 s finche' non arriva il passo dopo: chi ascolta lo tratta come idempotente.
-   ⚠️ MAI BLOCCARE NESSUNO: se il compagno non risponde (saluto 25 s, ordine
+   (Presenza.colleghi("d")), chi si siede gli passa la conversazione. Il
+   flusso e' IDENTICO a quello con l'NPC, ma a turno: ognuno vede QUELLO CHE
+   L'ALTRO HA DAVVERO FATTO (mai testo libero: viaggiano solo codici, e la frase
+   la compone il gioco).
+     1 cliente si siede                       -> «~t» (tavolo N che aspetta)
+     2 cameriere saluta (la SUA frase)        -> «~g<frase>»
+     3 cliente ordina dal menu                -> «~o<codici>»
+     4 cameriere ASCOLTA l'ordine, lo scrive sul taccuino, lo ripete -> «~r<codici>»
+     5 cliente: «Yes, that's right» / «No»    -> «~y» / «~n»  (no = si riascolta)
+     6 cucina, vassoio, tavolo: «Here you are» -> «~s<codici>»
+     7 cliente controlla: giusto / «I didn't order…» -> (niente) / «~x» (2 volte: «~z»)
+     8 cliente chiede il conto                -> «~b»;  cameriere dice il totale -> «~c»
+     9 cliente paga (mancia 10%)              -> «~p<mancia>»
+   Ogni messaggio e' lo STATO piu' recente di chi lo manda e si RIMANDA ogni 4 s
+   finche' non arriva il passo dopo (chi ascolta lo tratta come idempotente);
+   i ripetuti portano un numero di giro nei dati, cosi' non sono «uguali al
+   precedente». Ognuno vede sempre cosa aspetta dall'altro (barra in basso).
+   ⚠️ MAI BLOCCARE NESSUNO: se il compagno non risponde (saluto 45 s, ordine
    4 min, conto 90 s) il cliente torna a Ray come prima. Un cameriere vero
    segue UN cliente compagno alla volta (un solo messaggio per volta).
    I clienti NPC non cambiano: i compagni sono clienti in piu'. */
-const SVC={ turno:"", seq:0, orders:{}, tk:null, out:null };
+const SVC={ turno:"", seq:0, orders:{}, tk:null, sb:null, out:null };
 const SVC_KEYS=["drink","main","side","dessert"], SVC_CATS=["drinks","mains","sides","desserts"];
 function svcEnc(o){ return SVC_KEYS.map((k,i)=>{ const v=o&&o.slip&&o.slip[k], ix=v?DINER_MENU[SVC_CATS[i]].indexOf(v):-1; return ix<0?"-":ix.toString(36); }).join(""); }
 function svcDec(c){ const slip={}; SVC_KEYS.forEach((k,i)=>{ const ch=String(c||"").charAt(i); if(!ch || ch==="-") return;
@@ -14572,69 +14576,128 @@ function svcDec(c){ const slip={}; SVC_KEYS.forEach((k,i)=>{ const ch=String(c||
 function svcMe(){ try{ return String(Presenza.io||""); }catch(e){ return ""; } }
 function svcName(key){ try{ return Presenza.nomeDi(key)||"your classmate"; }catch(e){ return "your classmate"; } }
 function svcTot(slip){ let t=0; SVC_KEYS.forEach(k=>{ if(slip[k]) t+=slip[k].p||0; }); return Math.round(t*100); }
+const _svcA=v=>(/^[aeiou]/i.test(v.en)?"an ":"a ")+v.en.toLowerCase();
+function svcList(slip){ const L=["drink","main","side"].filter(k=>slip[k]).map(k=>_svcA(slip[k])); return L.length<2?(L[0]||"a glass of water"):L.slice(0,-1).join(", ")+" and "+L[L.length-1]; }
+/* la frase che dice il cliente: la ascolta il cameriere */
+function svcOrderLine(slip,again){ const y=(typeof _jobYear==="function")?_jobYear():1;
+  if(again) return "I asked for "+svcList(slip)+", please.";
+  return (y>=3?"I'd like ":"Can I have ")+svcList(slip)+", please"+(y>=3?".":"?"); }
+/* i saluti del cameriere: si manda il CODICE della frase che ha scelto, la compone il gioco */
+const SVC_GREET={ a:"Are you ready to order? What would you like?", b:"What would you like to order?", c:"What can I get you?", d:"Can I take your order?" };
+function svcGreetCode(v){ v=String(v||"").toLowerCase();
+  if(/take your order/.test(v)) return "d"; if(/can i get you|what can i get/.test(v)) return "c";
+  if(/ready to order/.test(v)) return "a"; if(/what (would|will) you/.test(v)) return "b"; return "a"; }
 /* un solo messaggio per volta, rimandato finche' vale */
 function svcPost(txt,ms){ SVC.out=txt?{ txt:txt, until:Date.now()+(ms||60000) }:null;
   if(txt) try{ Presenza.servizio.invia(txt,9000); }catch(e){} }
 setInterval(()=>{ try{ const o=SVC.out; if(!o) return; if(Date.now()>o.until || !Presenza.acceso){ SVC.out=null; return; }
   Presenza.servizio.invia(o.txt,9000); }catch(e){} },4000);
+/* la barra in basso del CLIENTE: cosa sta aspettando dal cameriere */
+function svcStatus(html){
+  let el=SVC.sb;
+  if(!html){ if(el) el.style.display="none"; return; }
+  if(!el){ el=SVC.sb=document.createElement("div"); el.style.cssText="position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:60;background:#f7f5ef;color:#23262b;border:2px solid #2f7fc8;border-radius:12px;padding:8px 14px;font:600 14px Segoe UI,sans-serif;max-width:92vw;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none";
+    document.body.appendChild(el); }
+  el.style.display="block"; el.innerHTML=html; }
 /* ---------------- CLIENTE (il compagno seduto) ---------------- */
 function svcDinerWaiter(){ try{ if(!Presenza.acceso || area!=="town" || !DINER.seat) return null;
   if(typeof _dwOn==="function" && _dwOn() && SHIFT.on) return null;
   const L=Presenza.colleghi("d").filter(w=>!w.occupato);    // minuscola = libero; se sono tutti occupati serve Ray
   L.sort((a,b)=>Math.hypot(a.x-player.position.x,a.z-player.position.z)-Math.hypot(b.x-player.position.x,b.z-player.position.z));
   return L.length?L[0]:null; }catch(e){ return null; } }
-function svcDinerCancel(){ const H=DINER.human; if(!H) return; clearTimeout(H.t1); clearTimeout(H.t2); DINER.human=null; if(SVC.out && SVC.out.txt.indexOf(H.key)>0) SVC.out=null; }
+function svcDinerCancel(){ const H=DINER.human; if(!H) return; clearTimeout(H.t1); clearTimeout(H.t2); DINER.human=null; svcStatus("");
+  if(SVC.out && SVC.out.txt.indexOf(H.key)>0) SVC.out=null; }
 function svcDinerRayServe(){ const s=DINER.seat; if(!s) return;
   dinerWaiterHome(()=>dinerLater(1500,()=>{ dinerCarry(["drink","main","side"]); dinerWaiterTo(s.t,_dinerServeMain); })); }
-function svcDinerFallback(H,why){ if(DINER.human!==H) return; const st=H.st; svcDinerCancel(); const s=DINER.seat; if(!s) return;
+function svcDinerFallback(H){ if(DINER.human!==H) return; const st=H.st; svcDinerCancel(); const s=DINER.seat; if(!s) return;
   toast("\u{1F354} The waiter is busy: Ray will help you! · Il compagno non risponde: ci pensa Ray",4200);
   if(st==="t") dinerLater(800,()=>dinerWaiterTo(s.t,()=>dinerAsk("drink",()=>dinerAsk("main",()=>dinerAsk("side",dinerKitchen)))));
-  else if(st==="o") svcDinerRayServe();
-  else if(st==="b") { DINER.st="eating2"; dinerBill(); } }
-/* si e' seduto: il cameriere compagno lo saluta */
+  else if(st==="b"){ DINER.st="eating2"; dinerBill(); }
+  else svcDinerRayServe(); }
 /* 13 dic (Giacomo: «era segnato il tavolo sbagliato: diceva 3, i clienti erano al 4»): il numero NON si fida del posto registrato ma del tavolo (cartellino) PIU' VICINO alla posizione reale di chi e' seduto, lo stesso che si vede in sala */
 function dinerTableNoAt(x,z){ let b=0,bd=1e9; try{ DINER.tables.forEach((t,i)=>{ const d=Math.hypot(t.x-x,t.z-z); if(d<bd){ bd=d; b=(t.i!=null?t.i:i)+1; } }); }catch(e){ return 0; } return bd<6?b:0; }
+/* 1 · si e' seduto: il cameriere compagno lo raggiunge e lo saluta */
 function svcDinerStart(W){
-  const H=DINER.human={ key:W.key, seq:(++SVC.seq)%1000, st:"t", pn:{ name:svcName(W.key) } };
+  const H=DINER.human={ key:W.key, seq:(++SVC.seq)%1000, st:"t", pn:{ name:svcName(W.key) }, err:0 };
   H.tab=dinerTableNoAt(player.position.x,player.position.z) || ((DINER.seat&&DINER.seat.t&&DINER.seat.t.i!=null)?DINER.seat.t.i+1:0);
   svcPost("t"+H.key+":"+H.tab+"#"+H.seq,60000);
-  H.t1=setTimeout(()=>{ if(DINER.human===H && H.st==="t") svcDinerFallback(H); },25000);
-  toast("\u{1F64B} Table "+H.tab+" \u2014 "+H.pn.name+" is your waiter today! Wait a moment… · Il tuo cameriere è un compagno: aspetta che ti saluti",5200); }
-function svcDinerGreeted(H){ if(H.st!=="t") return; clearTimeout(H.t1); H.st="g";
-  toast("\u{1F5E3}️ "+H.pn.name+": “Are you ready to order? What would you like?”",4200);
-  dinerLater(900,()=>{ if(DINER.human!==H || !DINER.seat) return;
-    dinerAsk("drink",()=>dinerAsk("main",()=>dinerAsk("side",dinerKitchen))); }); }
+  H.t1=setTimeout(()=>{ if(DINER.human===H && H.st==="t") svcDinerFallback(H); },45000);
+  svcStatus("\u{1F64B} <b>Table "+H.tab+"</b> · waiting for <b>"+_escHtml(H.pn.name)+"</b> (your waiter) to come and greet you…");
+  toast("\u{1F64B} Table "+H.tab+" — "+H.pn.name+" is your waiter today! Wait for the greeting. · Il tuo cameriere è un compagno: aspetta che ti saluti",5600); }
+/* 2 · il saluto vero del cameriere: si ordina rispondendogli */
+function svcDinerGreeted(H,code){ if(H.st!=="t") return; clearTimeout(H.t1); H.st="g";
+  const ph=SVC_GREET[code]||SVC_GREET.a;
+  svcStatus("\u{1F4DD} <b>"+_escHtml(H.pn.name)+"</b> is taking your order…");
+  dinerLater(500,()=>{ if(DINER.human!==H || !DINER.seat) return;
+    dinerAsk("drink",()=>dinerAsk("main",()=>dinerAsk("side",dinerKitchen,"…and what would you like to eat on the side?","…e come contorno?"),"And what would you like as a main?","E come piatto principale?"),
+      "Hi! "+ph,"Il cameriere ti chiede: «"+ph+"». Rispondigli ordinando la bevanda."); }); }
+/* 3 · l'ordine e' finito: va al cameriere, che lo ascolta */
 function svcDinerOrder(H){
   H.st="o"; svcPost("o"+H.key+":"+svcEnc(DINER.o)+"#"+H.seq,240000);
-  H.t2=setTimeout(()=>{ if(DINER.human===H && H.st==="o") svcDinerFallback(H); },240000); }
-function svcDinerRead(H){ toast("\u{1F5E3}️ "+H.pn.name+": “So, I'll bring your order. Is that right?” — You: “Yes, that's right. Thank you!”",5200); }
-function svcDinerServed(H){
-  const s=DINER.seat, o=DINER.o; clearTimeout(H.t2); if(!s || !o){ svcDinerCancel(); return; }
-  H.st="s"; _dinerServe(["drink","main","side"]); DINER.st="eating2"; o.served=true; svcPost("e"+H.key+"#"+H.seq,1200000);   // «e»: sto mangiando, ci sono ancora
-  toast("\u{1F37D}️ "+H.pn.name+": “Here you are. Enjoy your meal!” — You: “Thank you! It looks delicious!”",5200); }
-/* il conto: lo chiedi (a parole tue, come sempre) e il cameriere compagno lo porta */
+  svcStatus("⏳ <b>"+_escHtml(H.pn.name)+"</b> is writing down your order…");
+  toast("\u{1F4DD} Your order is on its way to "+H.pn.name+". · Ordine inviato al cameriere",3600);
+  H.t2=setTimeout(()=>{ if(DINER.human===H && (H.st==="o"||H.st==="y")) svcDinerFallback(H); },240000); }
+/* 4-5 · il cameriere ripete l'ordine (quello che ha scritto DAVVERO): si risponde si' o no */
+function svcDinerReadback(H,data){
+  const codes=String(data||"").slice(0,4), rd=String(data||"").slice(4)||"1";
+  if(H.st!=="o") return;                                 // gia' risposto (o fuori turno)
+  if(H.rb===rd) return; H.rb=rd;
+  const wr=svcDec(codes), mine=svcDec(svcEnc(DINER.o)), same=svcEnc({slip:wr})===svcEnc({slip:mine});
+  const t="So, "+svcList(wr)+". Is that right?";
+  svcStatus("\u{1F5E3}️ <b>"+_escHtml(H.pn.name)+"</b> repeats your order…");
+  DialogueBox.open({ npc:H.pn, icon:"\u{1F354}", sub:DINER.name+" — your order", text:t,
+    italian:"Il cameriere ripete l'ordine che ha scritto: è quello che volevi? Rispondigli.",
+    html:dinerSlipHtml(DINER.o,false),
+    choices:shuffle(["Yes, that's right. Thank you!","No, that's not right."]).map(l=>({ label:l, act:()=>{
+      if(DINER.human!==H || H.st!=="o") return;
+      const yes=/^Yes/.test(l);
+      if(yes){ H.st="y"; svcPost("y"+H.key+":"+rd+"#"+H.seq,120000); svcStatus("\u{1F373} The kitchen is preparing your order… <b>"+_escHtml(H.pn.name)+"</b> will bring it to table "+H.tab+"."); }
+      else { H.rb=null; svcPost("n"+H.key+":"+rd+"#"+H.seq,120000); svcStatus("\u{1F5E3}️ Waiting for <b>"+_escHtml(H.pn.name)+"</b> to hear your order again…"); } } })) }); }
+/* 6-7 · il vassoio: si controlla che sia quello ordinato, come fanno gli NPC */
+function svcDinerServed(H,data){
+  const s=DINER.seat, o=DINER.o; if(!s || !o){ svcDinerCancel(); return; }
+  const codes=String(data||"").slice(0,4), rd=String(data||"").slice(4)||"1";
+  if(H.st!=="y" && H.st!=="o") return;
+  if(H.sv===rd) return; H.sv=rd; clearTimeout(H.t2);
+  const got=svcDec(codes), want=o.slip, bad=["drink","main","side"].filter(k=>{ const a=got[k], b=want[k]&&DINER_MENU[SVC_CATS[SVC_KEYS.indexOf(k)]].indexOf(want[k])>=0?want[k]:null; return a!==b; });
+  if(!bad.length){ H.st="s"; svcPost("e"+H.key+"#"+H.seq,1200000);   // «e»: sto mangiando, ci sono ancora
+    _dinerServe(["drink","main","side"]); DINER.st="eating2"; o.served=true; svcStatus("");
+    toast("\u{1F37D}️ "+H.pn.name+": “Here you are. Enjoy your meal!” · Quando hai finito, chiedi il conto (P su di te).",5600); return; }
+  /* ordine sbagliato: ci si lamenta; la seconda volta si rinuncia e ci pensa Ray */
+  H.err++; const names=bad.filter(k=>got[k]).map(k=>got[k].en);
+  if(H.err>=2){ svcPost("z"+H.key+"#"+H.seq,30000); const st=H.st; svcDinerCancel();
+    toast("\u{1F620} Wrong order again: Ray will bring the right one. · Ordine sbagliato due volte: ci pensa Ray",5200); svcDinerRayServe(); return; }
+  H.st="o"; H.rb=null;
+  DialogueBox.open({ npc:H.pn, icon:"\u{1F615}", sub:DINER.name, text:"Excuse me, I didn't order "+(names.join(" and ")||"this")+".",
+    italian:"Non è quello che hai ordinato: il cameriere deve ripetere l'ordine.", html:dinerSlipHtml(o,false),
+    buttons:[{ label:"Please check my order.", cls:"primary", act:()=>{ if(DINER.human!==H) return;
+      svcPost("x"+H.key+":"+H.err+"#"+H.seq,120000); svcStatus("⏳ <b>"+_escHtml(H.pn.name)+"</b> is checking your order again…");
+      H.t2=setTimeout(()=>{ if(DINER.human===H && (H.st==="o"||H.st==="y")) svcDinerFallback(H); },240000); } }] }); }
+/* 8 · il conto: lo chiedi (a parole tue, come sempre) e il cameriere compagno lo porta */
 function svcDinerBill(H,o){
   H.st="b"; svcPost("b"+H.key+"#"+H.seq,120000);
-  toast("\u{1F9FE} "+H.pn.name+" is coming with the bill… · Il cameriere ti porta il conto",3800);
+  svcStatus("\u{1F9FE} Waiting for <b>"+_escHtml(H.pn.name)+"</b> to bring the bill…");
   H.t2=setTimeout(()=>{ if(DINER.human===H && H.st==="b") svcDinerFallback(H); },90000); }
-function svcDinerBillSaid(H){ if(H.st!=="b") return; clearTimeout(H.t2); H.st="c"; svcPost("",0);
+function svcDinerBillSaid(H){ if(H.st!=="b") return; clearTimeout(H.t2); H.st="c"; svcPost("",0); svcStatus("");
   const o=DINER.o, c=Math.round(dinerTotal(o)*100);
   pricePick({ npc:H.pn, icon:"\u{1F9FE}", sub:DINER.name+" — the bill", said:"Here's your bill. That's "+priceWords(c)+", please.", price:c,
     next:()=>dinerAsk("pay",v=>dinerPaid(v,false),"How would you like to pay?","Come vuoi pagare?") }); }
 function svcDinerTip(o){ const H=DINER.human; if(!H) return;
   const tip=Math.max(0,Math.round(dinerTotal(o)*100*0.1));
-  svcPost("p"+H.key+":"+tip.toString(36)+"#"+H.seq,40000); clearTimeout(H.t1); clearTimeout(H.t2); DINER.human=null; }
+  svcPost("p"+H.key+":"+tip.toString(36)+"#"+H.seq,40000); clearTimeout(H.t1); clearTimeout(H.t2); DINER.human=null; svcStatus(""); }
 /* ---------------- CAMERIERE (il compagno di turno) ---------------- */
 function svcDwOn(){ try{ if(!Presenza.acceso) return false; }catch(e){ return false; }   // solo con la presenza accesa
   return typeof _dwOn==="function" && _dwOn() && SHIFT.on; }
-function svcOcc(){ return Object.keys(SVC.orders).some(k=>/^(greeted|ordered|kitchen|dkit|dserve|deat|bill|paying)$/.test(SVC.orders[k].st)); }
+const SVC_BUSYRE=/^(greeted|ordered|readback|kitchen|dkit|dserve|deat|bill|paying)$/;
+function svcOcc(){ return Object.keys(SVC.orders).some(k=>SVC_BUSYRE.test(SVC.orders[k].st)); }
 function svcTurnoSync(){ const on=svcDwOn(), want=on?(svcOcc()?"D":"d"):""; if(want===SVC.turno) return;
   const era=SVC.turno; SVC.turno=want;
   try{ Presenza.turno(want); }catch(e){} if(!want){ SVC.orders={}; svcPost("",0); svcTicket(); }
   /* 13 dic (Giacomo: «se c'e' gia' un alunno che lavora, cosa gli viene detto? lavorano in 2?»): si lavora in due (o piu'),
      e i clienti compagni vanno a chi e' libero. Chi arriva lo sa. */
-  if(want && !era){ setTimeout(()=>{ try{ const O=Presenza.colleghi("d"); if(O.length) toast("\u{1F465} "+O.map(w=>svcName(w.key)).join(", ")+" "+(O.length>1?"are":"is")+" already working here: you're a team! Customers go to whoever is free. \u00b7 "+(O.length>1?"Stanno gi\u00e0 lavorando":"Sta gi\u00e0 lavorando")+" qui: lavorate insieme, i clienti vanno a chi \u00e8 libero.",7000); }catch(e){} },2500); } }
-const SVC_ST={ wait:"\u{1F64B} waiting: go and greet them (<b>P</b>)", ordered:"\u{1F3A7} the order is in: listen and write it (<b>P</b>)",
+  if(want && !era){ setTimeout(()=>{ try{ const O=Presenza.colleghi("d"); if(O.length) toast("\u{1F465} "+O.map(w=>svcName(w.key)).join(", ")+" "+(O.length>1?"are":"is")+" already working here: you're a team! Customers go to whoever is free. · "+(O.length>1?"Stanno già lavorando":"Sta già lavorando")+" qui: lavorate insieme, i clienti vanno a chi è libero.",7000); }catch(e){} },2500); } }
+const SVC_ST={ wait:"\u{1F64B} waiting: go and greet them (<b>P</b>)", greeted:"⏳ they are choosing their order…",
+  ordered:"\u{1F3A7} the order is in: listen and write it (<b>P</b>)", readback:"⏳ waiting for them to confirm the order…",
   kitchen:"\u{1F373} the kitchen is preparing it…", dkit:"\u{1F373} the tray is ready: kitchen counter (<b>P</b>)", dserve:"\u{1F37D}️ bring the tray to the table (<b>P</b>)",
   deat:"\u{1F374} eating", bill:"\u{1F9FE} wants the bill (<b>P</b>)", paying:"\u{1F4B7} paying…" };
 function svcTicket(){
@@ -14643,129 +14706,151 @@ function svcTicket(){
   if(!el){ el=SVC.tk=document.createElement("div"); el.style.cssText="position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:60;background:#f7f5ef;color:#23262b;border:2px solid #c8323a;border-radius:12px;padding:8px 14px;font:600 14px Segoe UI,sans-serif;max-width:92vw;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none";
     document.body.appendChild(el); }
   el.style.display="block";
-  el.innerHTML=L.map(k=>"\u{1F354} <b>"+(SVC.orders[k].tab?"Table "+SVC.orders[k].tab+" \u00b7 ":"")+_escHtml(svcName(k))+"</b> · "+(SVC_ST[SVC.orders[k].st]||"")).join("<br>"); }
+  el.innerHTML=L.map(k=>"\u{1F354} <b>"+(SVC.orders[k].tab?"Table "+SVC.orders[k].tab+" · ":"")+_escHtml(svcName(k))+"</b> · "+(SVC_ST[SVC.orders[k].st]||"")).join("<br>"); }
 function svcSet(k,st){ const O=SVC.orders[k]; if(!O) return; O.st=st; O.t=Date.now(); svcTicket(); try{ jobHud(); }catch(e){} try{ svcTurnoSync(); }catch(e){} }
 /* un solo cliente compagno per volta in conversazione col cameriere */
-function svcBusy(k){ return Object.keys(SVC.orders).some(x=>x!==k && /^(greeted|ordered|kitchen|dkit|dserve|deat|bill|paying)$/.test(SVC.orders[x].st)); }
+function svcBusy(k){ return Object.keys(SVC.orders).some(x=>x!==k && SVC_BUSYRE.test(SVC.orders[x].st)); }
 function svcOnT(from,seq,tab){ const O=SVC.orders[from];
   if(O && O.seq===seq) return;
   let tb=parseInt(tab,10)||0; try{ const v=Presenza.vicini().find(q=>q.key===from); if(v){ const m=dinerTableNoAt(v.x,v.z); if(m) tb=m; } }catch(e){}   // dove siede DAVVERO, non quanto dichiarato
-  SVC.orders[from]={ seq:seq, st:"wait", slip:{}, t:Date.now(), tab:tb };
+  SVC.orders[from]={ seq:seq, st:"wait", slip:{}, t:Date.now(), tab:tb, errO:0 };
   toast("\u{1F64B} A classmate is waiting at table "+(tb||"?")+"! Go and greet them (P). · Un compagno aspetta al tavolo: vai a salutarlo",5200); svcTicket(); }
-function svcOnO(from,seq,codes){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.slip.__got) return;
-  O.slip=svcDec(codes); O.slip.__got=1; svcSet(from,"ordered");
-  toast("\u{1F4DD} The order is in! Press P on your classmate to write it. · L'ordine è arrivato: premi P sul compagno",5200); }
+/* il cliente ha finito di ordinare: il cameriere deve ASCOLTARLO (P sul compagno) */
+function svcOnO(from,seq,codes){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.st!=="greeted") return;
+  O.slip=svcDec(codes); O.line=svcOrderLine(O.slip,false); O.nd=O.nm=O.ns=null; svcSet(from,"ordered");
+  toast("\u{1F4DD} "+svcName(from)+" has ordered! Press P on them to listen and write it down. · L'ordine è arrivato: premi P sul compagno per ascoltarlo",5600); }
+/* il cliente ha risposto alla ripetizione: si' -> cucina; no -> si riascolta */
+function svcOnY(from,seq,rd){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.st!=="readback" || String(O.rr)!==String(rd)) return; svcKitchen(from,O); }
+function svcOnN(from,seq,rd){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.st!=="readback" || String(O.rr)!==String(rd)) return;
+  O.line=svcOrderLine(O.slip,true); O.nd=O.nm=O.ns=null; svcSet(from,"ordered");
+  toast("\u{1F615} "+svcName(from)+" says it's not right: press P to hear the order again. · Non è giusto: riascolta l'ordine (P)",5600); }
+/* il cliente ha trovato il vassoio sbagliato */
+function svcOnX(from,seq,n){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.st!=="deat" || String(O.errO)!==String(parseInt(n,10)-1)) return;
+  O.errO=parseInt(n,10)||1; O.line=svcOrderLine(O.slip,true); O.nd=O.nm=O.ns=null; try{ dwTrayOff(); }catch(e){}
+  svcSet(from,"ordered"); try{ SFX.wrong(); }catch(e){}
+  toast("\u{1F615} That's not what "+svcName(from)+" ordered! Press P on them to hear the order again. · Non è quello che ha ordinato: riascoltalo (P)",5600); }
+function svcOnZ(from,seq){ const O=SVC.orders[from]; if(!O || O.seq!==seq) return; try{ dwTrayOff(); }catch(e){}
+  delete SVC.orders[from]; svcPost("",0); svcTicket(); try{ svcTurnoSync(); }catch(e){}
+  toast("\u{1F620} The customer left: wrong order twice. · Il cliente se n'è andato: ordine sbagliato due volte",5200); }
 function svcOnB(from,seq){ const O=SVC.orders[from]; if(!O || O.seq!==seq) return; if(O.st==="deat"||O.st==="dserve"){ svcSet(from,"bill");
-  toast("\u{1F9FE} The table wants the bill! · Il tavolo chiede il conto: vai da lui (P)",5200); } }
+  toast("\u{1F9FE} Table "+(O.tab||"?")+" wants the bill! · Il tavolo chiede il conto: vai da lui (P)",5200); } }
 function svcOnP(from,seq,tip36){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.st==="done") return; O.st="done";
   const tip=Math.min(2000,Math.max(0,parseInt(tip36,36)||0));
-  try{ Stars.awardShopping(true,"cliente servito"); refreshStarHud(true); }catch(e){}
+  try{ Stars.awardShopping(O.errO===0,"cliente servito"); refreshStarHud(true); }catch(e){}
   try{ jobServed(tip); }catch(e){}
   toast("\u{1F4B7} +"+gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+" · tip "+gbp(tip)+" — "+svcName(from)+": “It was delicious! Thank you, goodbye!”",5600);
   delete SVC.orders[from]; svcPost("",0); svcTicket(); try{ svcTurnoSync(); }catch(e){} }
 function svcRicevi(from,txt){
-  const t=txt.charAt(0); let m;
-  if((m=/^([tobpgrsce])([0-9a-z]{7})(?::([0-9a-z-]{1,8}))?#(\d+)$/.exec(txt)) && m[2]===svcMe()){
-    const d=m[3], n=m[4];
+  let m;
+  if((m=/^([tobpgrscexynz])([0-9a-z]{7})(?::([0-9a-z-]{1,8}))?#(\d+)$/.exec(txt)) && m[2]===svcMe()){
+    const t=m[1], d=m[3]||"", n=m[4];
     if(t==="t" && svcDwOn()) svcOnT(from,n,d);
     else if(t==="o" && svcDwOn()) svcOnO(from,n,d);
+    else if(t==="y" && svcDwOn()) svcOnY(from,n,d);
+    else if(t==="n" && svcDwOn()) svcOnN(from,n,d);
+    else if(t==="x" && svcDwOn()) svcOnX(from,n,d);
+    else if(t==="z" && svcDwOn()) svcOnZ(from,n);
     else if(t==="b" && svcDwOn()) svcOnB(from,n);
-    else if(t==="e") return;                                  // battito del cliente che mangia
     else if(t==="p" && svcDwOn()) svcOnP(from,n,d);
+    else if(t==="e") return;                                  // battito del cliente che mangia
     else { const H=DINER.human; if(!H || H.key!==from || String(H.seq)!==n) return;
-      if(t==="g") svcDinerGreeted(H);
-      else if(t==="r") svcDinerRead(H);
-      else if(t==="s") svcDinerServed(H);
+      if(t==="g") svcDinerGreeted(H,d);
+      else if(t==="r") svcDinerReadback(H,d);
+      else if(t==="s") svcDinerServed(H,d);
       else if(t==="c") svcDinerBillSaid(H); } } }
 /* un ordine rimasto senza il suo cliente (chiuso il gioco, uscito) sparisce dopo ~12 s senza segnali */
 setInterval(()=>{ try{ const L=Object.keys(SVC.orders); if(!L.length) return;
   L.forEach(k=>{ const O=SVC.orders[k], cur=Presenza.servizio.corrente(k);
     if(cur && cur.charAt(0)==="~") O.dead=0; else O.dead=(O.dead||0)+1;
     if(O.dead>=8 || Date.now()-O.t>20*60000){ delete SVC.orders[k]; if(SVC.out && SVC.out.txt.indexOf(k)>0) SVC.out=null; } });
-  if(!SVC.orders.__x) svcTicket(); }catch(e){} },2000);
-/* i tre passi del cameriere sul compagno (P sul compagno) */
-function svcPeerPrompt(key,n){ if(!svcPeerPending(key)) return "";
-  const O=SVC.orders[key], t={ wait:"take the order", ordered:"listen to the order", dserve:"serve the tray", bill:"tell the bill" }[O.st];
-  return "<b>P</b> \u2014 \u{1F354} "+(O.tab?"Table "+O.tab+" \u00b7 ":"")+(n||"your classmate")+": "+t; }
+  svcTicket(); }catch(e){} },2000);
+/* i passi del cameriere sul compagno (P sul compagno): SOLO servizio, niente chat */
 function svcPeerPending(key){ if(!svcDwOn()) return false; const O=SVC.orders[key]; return !!(O && /^(wait|ordered|dserve|bill)$/.test(O.st)); }
-/* 13 dic (Giacomo: «quando un alunno si siede al tavolo, gli si possa solo chiedere di ordinare, non chat»): finche' un compagno e' un
-   tuo cliente, la P su di lui e' SOLO servizio: niente chiacchiere */
+function svcPeerPrompt(key,n){ if(!svcPeerPending(key)) return "";
+  const O=SVC.orders[key], t={ wait:"greet and ask for the order", ordered:"listen to the order", dserve:"serve the tray", bill:"tell the bill" }[O.st];
+  return "<b>P</b> — \u{1F354} "+(O.tab?"Table "+O.tab+" · ":"")+(n||"your classmate")+": "+t; }
 function svcPeerAct(key){ if(!svcDwOn()) return false; const O=SVC.orders[key]; if(!O) return false;
-  if(!svcPeerPending(key)){ toast("\u{1F354} "+svcName(key)+" is your customer: no chat while you work! \u00b7 \u00e8 un tuo cliente: non si chiacchiera durante il servizio",3200); return true; }
+  if(!svcPeerPending(key)){ toast("\u{1F354} "+svcName(key)+" is your customer: no chat while you work! · è un tuo cliente: non si chiacchiera durante il servizio",3200); return true; }
   svcPeerDo(key); return true; }
 function svcPeerDo(key){ const O=SVC.orders[key]; if(!O) return false;
   const nm=svcName(key), npc={ name:nm };
   if(O.st==="wait"){ if(svcBusy(key)){ toast("⏳ Finish with the other table first. · Prima finisci con l'altro tavolo",3200); return true; }
-    shopLine({ npc, icon:"\u{1F354}", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Ask your classmate what they'd like.",
+    shopLine({ npc, icon:"\u{1F354}", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Ask "+nm+" what they'd like.",
       italian:"Tocca a te: chiedi che cosa vuole ordinare.",
       right:["Hi! Are you ready to order? What would you like?"], wrong:["Hello! What do you like?","Hello! What you would like?"],
       ok:v=>DW_HELLO_RE.test(v) && !/what do you like|what you would like/.test(v), ph:"Are you ready to order? ...",
       model:"Are you ready to order? What would you like?", hint:"<b>Are you ready to order?</b> <b>What would you like?</b> («What do you like?» vuol dire «che cosa ti piace?»)",
-      onErr:_jobE, next:()=>{ try{ DialogueBox.close(); }catch(e){} if(!SVC.orders[key]) return;
-        svcSet(key,"greeted"); svcPost("g"+key+"#"+O.seq,120000); toast("\u{1F44D} Wait for the order… · Aspetta che ordini",3200); } });
+      onErr:_jobE, next:(v)=>{ try{ DialogueBox.close(); }catch(e){} if(!SVC.orders[key]) return;
+        svcSet(key,"greeted"); svcPost("g"+key+":"+svcGreetCode(v)+"#"+O.seq,150000); toast("\u{1F44D} Now wait: "+nm+" is choosing. · Aspetta che ordini",3200); } });
     return true; }
-  if(O.st==="ordered"){ svcPick(key,O,npc); return true; }
+  if(O.st==="ordered"){ svcNotepad(key,O,npc); return true; }
   if(O.st==="dserve"){ svcServe(key,O,npc); return true; }
   if(O.st==="bill"){ svcBill(key,O,npc); return true; }
   return false; }
-/* si ASCOLTA l'ordine e si sceglie dal menu (bevanda, poi piatto), come con l'NPC */
-function svcPick(key,O,npc){
-  const sl=O.slip, step=[]; if(sl.drink && sl.drink.p>=0) step.push("drink"); if(sl.main) step.push("main");
-  const a=v=>(/^[aeiou]/i.test(v.en)?"an ":"a ")+v.en.toLowerCase();
-  const parts=step.map(k=>a(sl[k]));
-  const line=(_jobYear()>=3?"I'd like ":"Can I have ")+(parts.join(" and ")||"just a glass of water")+(sl.side?" and "+a(sl.side):"")+", please"+(_jobYear()>=3?".":"?");
-  if(!step.length){ svcReadback(key,O,npc); return; }
-  let i=0;
-  const ask=()=>{ if(!SVC.orders[key] || O.st!=="ordered") return;
-    const k=step[i], right=sl[k], L=DINER_MENU[k==="drink"?"drinks":"mains"].filter(v=>v.p>0 || k==="main");
-    const opts=shuffle([right].concat(shuffle(L.filter(v=>v!==right)).slice(0,2)));
-    DialogueBox.open({ npc, icon:"\u{1F4DD}", sub:_JOB_SUB+" · "+(k==="drink"?"the drink":"the main"), text:line, hideText:cjHide(),
-      italian:"Ascolta l'ordine (\u{1F50A} per riascoltare) e scrivilo sul taccuino: "+(k==="drink"?"prima la bevanda.":"ora il piatto."),
-      html:'<div style="margin:0 0 6px;font:13px system-ui;opacity:.7">\u{1F4DD} '+(k==="drink"?"Drink?":"Main?")+'</div>',
-      choices:opts.map(v=>({ label:v.en+(v.p?" · "+gbp(Math.round(v.p*100)):""), act:()=>{
-        if(v===right){ try{ SFX.correct(); }catch(e){} i++; if(i>=step.length) svcReadback(key,O,npc); else ask(); }
-        else { if(_jobE("pick")) return; toast("❌ Ascolta ancora: \u{1F50A}",2600); ask(); } } })) }); };
-  ask(); }
+/* il TACCUINO (stesso del cliente NPC): l'ordine si ASCOLTA una volta (il 🔊 lo riascolta), si segna sul menu intero, poi «Confirm order» */
+function svcNotepad(key,O,npc){
+  const D=DINER_MENU.drinks, M=DINER_MENU.mains, S=DINER_MENU.sides;
+  const row=(v,k,i)=>'<button type="button" class="svn-it" data-k="'+k+'" data-i="'+i+'" style="display:flex;justify-content:space-between;width:100%;gap:10px;text-align:left;margin:3px 0;padding:8px 10px;border-radius:8px;border:1px solid #cbbf9c;background:#fffdf4;font:14px system-ui;cursor:pointer">'
+    +'<span>'+_escHtml(v.en)+'</span><span style="opacity:.6">'+gbp(Math.round(v.p*100))+'</span></button>';
+  const html='<div id="svNote" style="max-height:38vh;overflow-y:auto;padding:6px 8px;border:1px solid #cbbf9c;border-radius:10px;background:#fbf6e4;-webkit-overflow-scrolling:touch">'
+    +'<div style="font:bold 13px system-ui;margin:2px 0 2px">\u{1F4DD} Drinks</div>'+D.map((v,i)=>row(v,"d",i)).join("")
+    +'<div style="font:bold 13px system-ui;margin:10px 0 2px">\u{1F37D}️ Mains</div>'+M.map((v,i)=>row(v,"m",i)).join("")
+    +'<div style="font:bold 13px system-ui;margin:10px 0 2px">\u{1F35F} Sides</div>'+S.map((v,i)=>row(v,"s",i)).join("")+'</div>'
+    +'<div id="svNoteSel" style="margin:6px 2px 0;font:13px system-ui;opacity:.75"></div>';
+  DialogueBox.open({ npc, icon:"\u{1F4DD}", sub:_JOB_SUB+" · the order · table "+(O.tab||"?"), text:O.line, hideText:cjHide(),
+    italian:"Ascolta l'ordine (\u{1F50A} per riascoltare) e segnalo sul taccuino: tocca bevanda, piatto ed eventuale contorno, poi conferma. Puoi scorrere il menu.",
+    html, buttons:[{ label:"✔ Confirm order", cls:"primary", keepOpen:true, act:()=>{
+      if(!O.nd || !O.nm){ toast("\u{1F4DD} Scegli una bevanda e un piatto. · Pick a drink and a main.",2600); return; }
+      try{ DialogueBox.close(); }catch(e){} svcReadback(key,O,npc); } }] });
+  const box=document.getElementById("svNote"); if(!box) return;
+  const sel=document.getElementById("svNoteSel"), L={ d:D, m:M, s:S }, F={ d:"nd", m:"nm", s:"ns" };
+  const paint=()=>{ box.querySelectorAll(".svn-it").forEach(b=>{ const v=L[b.dataset.k][+b.dataset.i], on=O[F[b.dataset.k]]===v;
+      b.style.background=on?"#d9efc9":"#fffdf4"; b.style.borderColor=on?"#4f9a3a":"#cbbf9c"; b.style.fontWeight=on?"700":"400"; });
+    if(sel) sel.textContent="\u{1F4CB} "+(O.nd?O.nd.en:"—")+" + "+(O.nm?O.nm.en:"—")+(O.ns?" + "+O.ns.en:""); };
+  box.querySelectorAll(".svn-it").forEach(b=>{ b.onclick=()=>{ const v=L[b.dataset.k][+b.dataset.i], f=F[b.dataset.k];
+    O[f]=(O[f]===v)?null:v; try{ SFX.tap(); }catch(e){} paint(); }; });
+  paint(); }
+function svcNoted(O){ return { slip:{ drink:O.nd, main:O.nm, side:O.ns } }; }
+/* il cameriere ripete CIO' CHE HA SCRITTO: il cliente lo sente e risponde */
 function svcReadback(key,O,npc){
-  try{ DialogueBox.close(); }catch(e){}
-  const sl=O.slip, a=v=>(/^[aeiou]/i.test(v.en)?"an ":"a ")+v.en.toLowerCase();
-  const items=["drink","main","side"].filter(k=>sl[k] && !(k==="drink" && !(sl[k].p>=0))).map(k=>a(sl[k]));
-  const t="So, "+(items.join(" and ")||"a glass of water")+". Is that right?";
+  const sl=svcNoted(O).slip, t="So, "+svcList(sl)+". Is that right?";
   try{ avLips(t); }catch(e){} toast("\u{1F5E3}️ You: “"+t+"”",5200);
-  svcSet(key,"kitchen"); svcPost("r"+key+"#"+O.seq,120000);
+  O.rr=(O.rr||0)+1; svcSet(key,"readback"); svcPost("r"+key+":"+svcEnc(svcNoted(O)).slice(0,4)+O.rr+"#"+O.seq,150000); }
+function svcKitchen(key,O){
+  toast("\u{1F4DD} Order taken! The kitchen is preparing it: wait at the kitchen counter. · Ordine preso: la cucina lo prepara, vai al bancone della cucina.",5200);
+  svcSet(key,"kitchen");
   setTimeout(()=>{ if(!SVC.orders[key] || O.st!=="kitchen") return;
-    toast("\u{1F4DD} Order taken! The kitchen is preparing it: wait at the kitchen counter. · Ordine preso: vai al bancone della cucina.",5200);
-    setTimeout(()=>{ if(!SVC.orders[key] || O.st!=="kitchen") return;
-      const keep=DINER.o;
-      try{ DINER.o={ slip:{ drink:sl.drink, main:sl.main, side:sl.side }, __srv:{} }; const tr=dinerCounterTray(); tr.setEnabled(true);
-        const ks=["drink","main","side"].filter(k=>sl[k]);
-        const ld=_dinerFoodSet(ks,tr,0,0.01,0); if(ld){ ld.scaling.set(0.82,0.82,0.82); DW.counterLoad=ld; } }catch(e){ console.warn("[diner vassoio compagno]",e); }
-      finally{ DINER.o=keep; }
-      svcSet(key,"dkit"); try{ SFX.tap(); }catch(e){}
-      toast("\u{1F37D}️ The tray is ready! Pick it up at the kitchen counter (P). · Il vassoio è pronto: prendilo (P).",4800); },
-      window.__dwKitchenMs!=null?window.__dwKitchenMs:3500); },2300); }
+    const keep=DINER.o;
+    try{ DINER.o={ slip:{ drink:O.nd, main:O.nm, side:O.ns }, __srv:{} }; const tr=dinerCounterTray(); tr.setEnabled(true);
+      const ks=["drink","main","side"].filter(k=>DINER.o.slip[k]);
+      const ld=_dinerFoodSet(ks,tr,0,0.01,0); if(ld){ ld.scaling.set(0.82,0.82,0.82); DW.counterLoad=ld; } }catch(e){ console.warn("[diner vassoio compagno]",e); }
+    finally{ DINER.o=keep; }
+    svcSet(key,"dkit"); try{ SFX.tap(); }catch(e){}
+    toast("\u{1F37D}️ The tray is ready! Pick it up at the kitchen counter (P). · Il vassoio è pronto: prendilo (P).",4800); },
+    window.__dwKitchenMs!=null?window.__dwKitchenMs:3500); }
 function svcPassReady(){ try{ return svcDwOn() && !DW.carry && Object.keys(SVC.orders).some(k=>SVC.orders[k].st==="dkit"); }catch(e){ return false; } }
 function svcPass(){ const k=Object.keys(SVC.orders).find(x=>SVC.orders[x].st==="dkit"); if(!k || !svcDwOn()) return false;
-  const O=SVC.orders[k], sl=O.slip; dwCounterClear();
+  const O=SVC.orders[k]; dwCounterClear();
   const keep=DINER.o;
-  try{ DINER.o={ slip:{ drink:sl.drink, main:sl.main, side:sl.side }, __srv:{} };
-    dinerCarry(["drink","main","side"].filter(x=>sl[x]),{ carrier:player, holder:avatarRoot, pos:()=>player.position }); DW.carry=true; SHIFT.tray=true; }
+  try{ DINER.o={ slip:{ drink:O.nd, main:O.nm, side:O.ns }, __srv:{} };
+    dinerCarry(["drink","main","side"].filter(x=>DINER.o.slip[x]),{ carrier:player, holder:avatarRoot, pos:()=>player.position }); DW.carry=true; SHIFT.tray=true; }
   catch(e){ console.warn("[diner vassoio in mano compagno]",e); }
   finally{ DINER.o=keep; }
   svcSet(k,"dserve");
-  toast("\u{1F37D}️ You've got the tray! Bring it to "+(O.tab?"TABLE "+O.tab+" \u2014 ":"")+svcName(k)+" (P). · Porta il vassoio al compagno.",4800);
+  toast("\u{1F37D}️ You've got the tray! Bring it to "+(O.tab?"TABLE "+O.tab+" — ":"")+svcName(k)+" (P). · Porta il vassoio al compagno.",4800);
   return true; }
 function svcServe(key,O,npc){
-  shopLine({ npc, icon:"\u{1F37D}️", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Give your classmate the order.",
+  const sl=svcNoted(O).slip;
+  shopLine({ npc, icon:"\u{1F37D}️", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Give "+svcName(key)+" the order.",
     italian:"Metti il vassoio sul tavolo: «Ecco a te, buon appetito!»",
-    info:"\u{1F37D}️ "+["drink","main","side"].map(k=>O.slip[k]&&_escHtml(O.slip[k].en)).filter(Boolean).join(" + "),
+    info:"\u{1F37D}️ "+["drink","main","side"].map(k=>sl[k]&&_escHtml(sl[k].en)).filter(Boolean).join(" + "),
     right:["Here you are. Enjoy your meal!"], wrong:["Here are you. Enjoy your meal!","There you are me. Enjoy!"],
     ok:v=>/here you are|here you go|here it is|here they are|here's your|here is your/.test(v) && !/here are you/.test(v), ph:"Here ...",
     model:"Here you are. Enjoy your meal!", hint:"<b>Here you are.</b> Enjoy your meal!",
     onErr:_jobE, next:()=>{ try{ DialogueBox.close(); }catch(e){}
       if(!SVC.orders[key] || O.st!=="dserve") return;
-      dwTrayOff(); svcSet(key,"deat"); svcPost("s"+key+"#"+O.seq,120000);
-      toast("\u{1F374} Enjoy! · Servito: aspetta che chieda il conto.",3600); } }); }
+      dwTrayOff(); svcSet(key,"deat"); O.sv=(O.sv||0)+1; svcPost("s"+key+":"+svcEnc(svcNoted(O)).slice(0,4)+O.sv+"#"+O.seq,150000);
+      toast("\u{1F374} Served! · Servito: aspetta che chieda il conto.",3600); } }); }
 function svcBill(key,O,npc){
   const tot=svcTot(O.slip), alt=priceOptions(tot).find(v=>v!==tot)||tot+100;
   shopLine({ npc, icon:"\u{1F9FE}", sub:_JOB_SUB, text:"Can I have the bill, please?",
