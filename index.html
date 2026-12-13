@@ -85982,12 +85982,20 @@ function _rvPath(){
   if(RIVER.P) return RIVER.P;
   const T=RIVER.TOT, ST=RIVER.ST, n=Math.ceil(T/ST)+60, X=new Float32Array(n), Z=new Float32Array(n), H=new Float32Array(n), K=new Float32Array(n);
   const sm=(a,b,s)=>{ const u=Math.max(0,Math.min(1,(s-a)/(b-a))); return u*u*(3-2*u); };
-  let x=RIVER.ORG.x, z=RIVER.ORG.z, h=-Math.PI/2;
-  for(let i=0;i<n;i++){ const s=i*ST;
-    const tap=sm(120,520,s)*(1-sm(T-650,T-120,s));
-    const k=tap*(0.0030*Math.sin(s/330)+0.0018*Math.sin(s/120+1));
-    X[i]=x; Z[i]=z; H[i]=h; K[i]=k;
-    h+=k*ST; x+=Math.sin(h)*ST; z+=Math.cos(h)*ST; }
+  /* v660c (Giacomo: «sui pier si cammina male, punti dove non si puo' andare»): i solidi del gioco sono rettangoli
+     allineati agli assi, quindi l'ultimo tratto deve arrivare esattamente verso ovest (h = -90 gradi). Due passate:
+     la prima misura l'errore di direzione a fine corsa, la seconda lo toglie con una curva dolce negli ultimi 650 m. */
+  let err=0;
+  for(let pass=0;pass<2;pass++){
+    let x=RIVER.ORG.x, z=RIVER.ORG.z, h=-Math.PI/2;
+    for(let i=0;i<n;i++){ const s=i*ST;
+      const tap=sm(120,520,s)*(1-sm(T-650,T-120,s));
+      let k=tap*(0.0030*Math.sin(s/330)+0.0018*Math.sin(s/120+1));
+      if(pass===1){ const w=(sm(T-650,T-120,s+ST/2)-sm(T-650,T-120,s-ST/2))/ST; k-=err*w; }   // derivata della finestra: integra a -err
+      X[i]=x; Z[i]=z; H[i]=h; K[i]=k;
+      h+=k*ST; x+=Math.sin(h)*ST; z+=Math.cos(h)*ST; }
+    if(pass===0) err=H[n-1]+Math.PI/2+K[n-1]*ST;
+  }
   return RIVER.P={ X,Z,H,K,n};
 }
 /* [x,z,heading] al metro s (oltre i capi: si prolunga in linea retta) */
@@ -86024,6 +86032,8 @@ function _rvMats(){
   zo(M.field,1); zo(M.shoulder,2); zo(M.road,4); zo(M.paving,6); zo(M.concrete,7); zo(M.white,9); zo(M.yellow,9);
   [M.white,M.yellow].forEach(m=>{ m.backFaceCulling=false; m.twoSidedLighting=true; });
   M.steel=mat("rvSteel","#8d949a"); M.sign=mat("rvSignPost","#5d6a73");
+  M.tunWall=mat("rvTunW","#8c9298","#4a4e52"); M.tunLight=mat("rvTunL","#fffbe8","#fffbe8"); M.tunEnd=mat("rvTunE","#eaf6ff","#eaf6ff");
+  M.tunWall.backFaceCulling=false;
   /* il lampione: palo + braccio + testa. La testa e' una nightLight */
   M.lampHead=mat("rvLampHead","#f4ecd0","#000000"); M.lampHead.__nightEmissive=BABYLON.Color3.FromHexString("#ffe3a0"); M.lampHead.__dusk=true; nightLights.push(M.lampHead);
   return RIVER.M=M; }
@@ -86083,6 +86093,7 @@ function _rvChunk(i){
   [-18.2,-15.8,15.8,18.2].forEach(o=>R("rvEl",s0,s1,o-0.08,o+0.08,0.1,M.white,1,1));
   [-12.25,-8.75,-5.25,5.25,8.75,12.25].forEach(o=>{ const d=_rvDash("rvDs",s0,s1,o,0.1,M.white,3,9,0.08); if(d) L.push(d); });
   [-1.62,1.62].forEach(o=>R("rvYl",s0,s1,o-0.07,o+0.07,0.1,M.yellow,1,1));
+  if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x,O.x-36,O.z-8.5,14,false).forEach(x=>L.push(x)); _rvTunnelW(O.x,O.x-36,O.z+8.5,14,false).forEach(x=>L.push(x)); }   // v660c: i due tunnel (andata e ritorno)
   /* lampioni sullo spartitraffico, ogni 40 m (istanze sottili) */
   { const LM=_rvLampMaster(), mats=[], mats2=[];
     for(let s=Math.ceil(s0/40)*40; s<s1; s+=40){ const a=_rvAt(s), m=BABYLON.Matrix.RotationY(a[2]).multiply(BABYLON.Matrix.Translation(a[0],0.08,a[1])); mats.push(m); }
@@ -86097,7 +86108,7 @@ function _rvChunk(i){
   const ent={ L, nodes, meshes, i, s0, s1, k:0, cnt:24 };
   RIVER.ch.set(i,ent); _rvReg(meshes);
   return ent; }
-const _RV_KEYS=["tree_broad","tree_broad","tree_pine","tree_pine","bush_a","bush_flower","pk_rock2"], _RV_SZ=[6.5,7.5,8,9,1.6,1.6,1.4];
+const _RV_KEYS=["tree_broad","tree_broad","tree_pine","tree_pine","bush_a","bush_flower","tree_broad","tree_pine"], _RV_SZ=[6.5,7.5,8,9,1.6,1.6,10,7];   // v660c: via le rocce, solo alberi e cespugli
 function _rvScen(ent){
   const m0=scene.meshes.length, i=ent.i; let n=0;
   while(ent.k<ent.cnt && n<5){ const k=ent.k++; n++;
@@ -86217,7 +86228,7 @@ function _rvZone(){
 /* ---- LO SVINCOLO DA J3 (v660b): braccio ovest della rotonda lato stazione
    della strada aeroporto -> rampa di 50 m col portale del casello -> (dissolvenza)
    -> l'autostrada. Si guida a sinistra: andata verso ovest a z < -62. ---- */
-const RAMP={ x0:-80, x1:-128, z:-62, built:false, L:48 };
+const RAMP={ x0:-80, x1:-150, z:-62, built:false, L:70 };
 function _rvTownRamp(){
   if(RAMP.built) return; RAMP.built=true;
   const M=_rvMats(), P=(name,x0,x1,z0,z1,y,m,uk)=>{
@@ -86225,19 +86236,20 @@ function _rvTownRamp(){
     const me=new BABYLON.Mesh(name,scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.normals=[0,1,0,0,1,0,0,1,0,0,1,0]; vd.uvs=uv; vd.indices=[0,1,2, 1,3,2]; vd.applyToMesh(me);
     me.material=m; me.parent=townRoot; me.isPickable=false; me.__ground=true; return me; };
   const XA=-77.2, XB=-129.5, Z=RAMP.z;
-  P("rpRoad",XB,XA,Z-5.5,Z+5.5,0.08,M.road,ASPH_REP);
+  P("rpRoad",-166,XA,Z-5.5,Z+5.5,0.08,M.road,ASPH_REP);
   P("rpSwN",XB,XA,Z-11,Z-5.5,0.043,M.paving,6); P("rpSwS",XB,XA,Z+5.5,Z+11,0.043,M.paving,6);
+  P("rpTunFl",-166,XB,Z-7,Z+7,0.078,M.road,ASPH_REP);
+  _rvTunnelW(-130,-166,Z,14,true);
   const mkL=(x0,x1,z0,z1,m)=>{ const g=BABYLON.MeshBuilder.CreateGround("rpLn",{width:x1-x0,height:z1-z0},scene); g.position.set((x0+x1)/2,0.105,(z0+z1)/2); g.material=m; g.parent=townRoot; g.isPickable=false; return g; };
   const lines=[mkL(XB,XA,Z-5.3,Z-5.15,M.white), mkL(XB,XA,Z+5.15,Z+5.3,M.white)];
   for(let x=XA-4;x>XB+3;x-=9) lines.push(mkL(x-3,x,Z-0.08,Z+0.08,M.white));
   /* il casello: portale con cartello e tariffe, aiuola centrale, paletti in fondo */
   _rvGantryAt(-100,Z,-Math.PI/2,"RIVERSIDE MOTORWAY","toll \u00a38 \u00b7 \u00a312",8);
   const ab=BABYLON.MeshBuilder.CreateBox("rpIsl",{width:12,height:0.3,depth:1.6},scene); ab.position.set(-100,0.2,Z); ab.material=M.paving; ab.parent=townRoot; ab.isPickable=false;
-  [-4.4,-2.2,0,2.2,4.4].forEach(d=>{ try{ bollard(-129.5,Z+d); }catch(e){} });
   try{ landmarkSign(-96,6,Z-9.5,"\u{1F30A}","Riverside Motorway","Ask Nelson 1: \u201cTake me to the river, please\u201d"); }catch(e){}
 }
 function _rvRampPos(d,dir){          // d = metri percorsi sulla rampa; dir>0: verso ovest (andata)
-  return dir>0 ? { x:-80-d, z:RAMP.z-2.75, h:-Math.PI/2 } : { x:-128+d, z:RAMP.z+2.75, h:Math.PI/2 }; }
+  return dir>0 ? { x:-80-d, z:RAMP.z-2.75, h:-Math.PI/2 } : { x:-150+d, z:RAMP.z+2.75, h:Math.PI/2 }; }
 
 /* ---- COMPAGNI IN AUTOSTRADA (v660, fase 2): sorpassi ---------------------
    Ognuno guida la SUA auto sul SUO schermo; il compagno e' un'auto-fantasma
@@ -86276,6 +86288,29 @@ function _rvPeerStep(sMe,want){
     if(!still && !near.some(n=>n.ds>-16 && n.ds<30 && n.pl===lastPl && false)){ RIVER.laneT=3; RIVER.pass=false; } }
   else if(!near.length && RIVER.laneT!==3){ RIVER.laneT=3; RIVER.pass=false; }
   return cap; }
+
+/* ---- IL TUNNEL (v660c, Giacomo: «non dovevi continuare la strada per non avere la dissolvenza?»).
+   La rampa di J3 entra in un tunnel di 36 m; l'autostrada comincia con un tunnel IDENTICO (largo 14 m, alto 6,4:
+   la carreggiata di 4 corsie). A meta' tunnel l'auto passa dall'uno all'altro (x -150 <-> x -3018): dentro si vede
+   solo cemento e luci uguali, quindi non serve la dissolvenza. In citta' il fondo e' una parete luminosa (la
+   «luce in fondo»); i pedoni ci possono entrare e li' il Ranger li riporta indietro (fuori confine). ---- */
+function _rvTunnelW(xM,xE,zc,w,town){
+  const M=_rvMats(), L=[], len=xM-xE, cx=(xM+xE)/2, H=6.4;
+  const box=(name,x,y,z,dx,dy,dz,m)=>{ const b=BABYLON.MeshBuilder.CreateBox(name,{width:dx,height:dy,depth:dz},scene); b.position.set(x,y,z); b.material=m; b.parent=townRoot; b.isPickable=false; L.push(b); return b; };
+  box("tnWl",cx,H/2,zc-w/2-0.5,len,H,1,M.tunWall); box("tnWr",cx,H/2,zc+w/2+0.5,len,H,1,M.tunWall);
+  box("tnRf",cx,H+0.5,zc,len,1,w+3,M.tunWall);
+  [-w/4,w/4].forEach(o=>box("tnLt",cx,H-0.08,zc+o,len-2,0.1,0.5,M.tunLight));
+  box("tnLin",xM+0.3,H+1.7,zc,1.4,3.0,w+6.4,M.concrete);
+  [-1,1].forEach(sd=>box("tnPil",xM+0.3,(H+3.2)/2,zc+sd*(w/2+2.4),1.4,H+3.2,2.6,M.concrete));
+  const dt=new BABYLON.DynamicTexture("tnSg",{width:1024,height:128},scene,true), c=dt.getContext();
+  c.fillStyle="#0b5d3a"; c.fillRect(0,0,1024,128); c.fillStyle="#fff"; c.textAlign="center"; c.font="bold 78px Segoe UI, Arial"; c.fillText("RIVERSIDE TUNNEL",512,92); dt.update();
+  const sm=new BABYLON.StandardMaterial("tnSgM",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); sm.specularColor=BABYLON.Color3.Black();
+  const pl=BABYLON.MeshBuilder.CreatePlane("tnSgP",{width:w,height:w*0.125},scene); pl.position.set(xM+1.05,H+1.7,zc); pl.rotation.y=-Math.PI/2; pl.material=sm; pl.parent=townRoot; pl.isPickable=false; L.push(pl);
+  if(town){
+    const e=BABYLON.MeshBuilder.CreatePlane("tnEnd",{width:w+1,height:H},scene); e.position.set(xE+0.2,H/2,zc); e.rotation.y=-Math.PI/2; e.material=M.tunEnd; e.parent=townRoot; e.isPickable=false; L.push(e);
+    addSolid(xE-1,xE+0.2,zc-w/2-1,zc+w/2+1,"town");
+    addSolid(xE,xM,zc-w/2-1,zc-w/2,"town"); addSolid(xE,xM,zc+w/2,zc+w/2+1,"town"); }
+  return L; }
 /* ---- il viaggio ---- */
 function _rvTopK(){ return tlAutoK().top; }
 function RIVER_fare(){ return RIVER.FARE[AUTO.fid]||RIVER.FARE.auto1; }
@@ -86314,7 +86349,7 @@ function _rvStart(P,back){
     RIVER.ch.forEach(e=>{ while(e.k<e.cnt) _rvScen(e); });
     RIVER.on=true; AUTO.qT=7; AUTO.q=null; try{ tlAutoPanelDraw(); }catch(e){}
     _rvPlace(0);
-    if(!RIVER.obs) RIVER.obs=scene.onBeforeRenderObservable.add(_rvTick);
+    if(!RIVER.obs) RIVER.obs=scene.onBeforeRenderObservable.add(_rvTick,-1,true);
     try{ if(!tc.wh) tc.wh=carWheelsRig(tc); }catch(e){}
     try{ camera.alpha=tlSkyCamAlpha(tlAutoH())+0.0; }catch(e){}
     finFade(0,900); }); }
@@ -86328,6 +86363,7 @@ function _rvPlace(dt){
   root.position.x=a[0]+Math.cos(a[2])*off; root.position.z=a[1]-Math.sin(a[2])*off; root.position.y=RIVER.y0;
   const want=h+TRAFFIC_YAW; let dr=want-root.rotation.y; while(dr>Math.PI) dr-=2*Math.PI; while(dr<-Math.PI) dr+=2*Math.PI;
   root.rotation.y+=dr*(dt>0?Math.min(1,dt*10):1); }
+function _rvSnapCam(){ try{ const r=AUTO.car.root; camera.setTarget(r.position.add(new BABYLON.Vector3(0,1.2,0)),false,false,true); }catch(e){} }
 function _rvTick(){
   if(!RIVER.on) return;
   if(!AUTO.on || !AUTO.car){ _rvAbort(); return; }
@@ -86346,13 +86382,14 @@ function _rvTick(){
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
   RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
   tc.cv=RIVER.v/TRAFFIC_SPEED; AUTO.kmh=Math.round(RIVER.v*3.6);
+  if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,RIVER.v*dt/W.wheels[0].r)*W.sgn;
+    for(let q=0;q<W.wheels.length;q++){ W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/W.wheels[q].r)); } }       // v660c: le ruote girano come in citta'
   _rvPlace(dt); if(!ramp) _rvStream();
   if(ramp){ if(RIVER.d>=RAMP.L){
-      if(RIVER.dir>0){ RIVER.hold=true; finFade(1,450,()=>{ RIVER.stage="road"; RIVER.p=0; _rvPlace(0); RIVER.hold=false; finFade(0,600); }); }
+      if(RIVER.dir>0){ RIVER.stage="road"; RIVER.p=18; RIVER.laneO=2.29; RIVER.laneT=3; _rvPlace(0); _rvSnapCam(); }      // a meta' tunnel: dentro e' tutto uguale, niente dissolvenza
       else _rvArriveTown(); } }
-  else if(RIVER.p>=RIVER.TOT){
-    if(RIVER.dir>0) _rvArrive();
-    else { RIVER.hold=true; finFade(1,450,()=>{ RIVER.stage="ramp"; RIVER.d=0; _rvPlace(0); RIVER.hold=false; finFade(0,600); }); } } }
+  else if(RIVER.dir>0 && RIVER.p>=RIVER.TOT) _rvArrive();
+  else if(RIVER.dir<0 && RIVER.p>=RIVER.TOT-18){ RIVER.stage="ramp"; RIVER.d=0; _rvPlace(0); _rvSnapCam(); } }
 /* risposta del cervellone: cambia la velocita' obiettivo */
 function RIVER_answer(ok,tries){
   const turbo=AUTO.fid==="turbo", st=turbo?20:10;
