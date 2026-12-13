@@ -79479,6 +79479,13 @@ function dwHomeDoor(){ const now=Date.now(); try{
   if(!L.length) return null; const D=L[Math.floor(Math.random()*L.length)]; D.used=now; return D; }catch(e){ return null; } }
 /* 12 dic (Giacomo: «alcuni piatti portati ai clienti sono grigi, anche il pollo: e' fatto bene ma e' tutto grigio, anche il piatto»): il cibo, i piatti e il vassoio usano materiali CONDIVISI (cache _fdM / _dinerMats, uno per colore, per tutti i piatti). Buttare via il piatto di un tavolo con dispose(false,TRUE) distruggeva quei materiali (e la grana del cibo): da li' in poi ogni piatto con lo stesso colore usciva grigio. Si butta la geometria, MAI i materiali (come fa gia' _dinerClearFood). */
 function dwFoodClear(p){ (p.food||[]).forEach(f=>{ try{ f.dispose(false,false); }catch(e){} }); p.food=[]; }
+const DW_BILL_LEAVE_MS=30000;                 // dopo il conto il gruppo va via entro 30 s (libera il tavolo per la fila)
+function dwMayLeaveNow(p){ try{
+  if(p.members.some(n=>n && n.__talk>0)) return false;                               // qualcuno sta parlando (audio in corso)
+  const qm=document.getElementById("quest-modal");
+  if(qm && qm.classList.contains("show") && p.members.includes(qm.__npc)) return false;   // dialogo aperto con uno di loro
+  if(DINER.seat && DINER.walking) return false;                                      // Ray sta servendo te
+  }catch(e){} return true; }
 function dwLeave(p){
   if(p.st==="leave") return; p.st="leave"; dwFoodClear(p);
   const S=p.seats||[], far=dwFar();
@@ -79699,7 +79706,7 @@ function dwBill(p,W){
     await qSpeak(B,"Of course. That's "+priceWords(Math.round(p.size*1100))+", please."); if(!ok()) return W.home();
     await qSpeak(p.lead,p.cash?"In cash, please. Here you are.":"By card, please."); if(!ok()) return W.home();
     await qSpeak(B,"Thank you very much! Goodbye!"); if(!ok()) return W.home();
-    p.billed=true; p.st="eating"; W.home(); }); }
+    p.billed=true; p.billT=Date.now(); p.st="eating"; W.home(); }); }
 function dwCall(n,t){ try{ if(n && n.carrier && Math.hypot(n.carrier.position.x-player.position.x,n.carrier.position.z-player.position.z)<6) qSpeak(n,t); }catch(e){} }
 /* il cartello all'ingresso dice quando e' tutto pieno */
 function dwSign(full){ try{ const t=scene.getTextureByName("dn_seatT"); if(!t || t.__full===full) return; t.__full=full;
@@ -79867,7 +79874,7 @@ function dwBillAsk(){
 function dwPaid(cust){ cust.byePre="It was delicious! "; jobCustBye(); }
 function dwExit(cust){
   const p=cust.p; if(SHIFT.cust===cust) SHIFT.cust=null; _jobNavOff(); jobHud();
-  p.billed=true; p.st="eating"; p.filler=true; p.served=true; }          // ha pagato: resta seduto finche' non passano i 10 minuti, poi va via
+  p.billed=true; p.billT=Date.now(); p.st="eating"; p.filler=true; p.served=true; }          // ha pagato: resta seduto finche' non passano i 10 minuti, poi va via
 function dwCustEnd(){ const c=SHIFT.cust; SHIFT.cust=null; if(c && c.p && c.st!=="out"){ c.p.filler=true; c.p.st=c.p.st==="host"||c.full?"host":"eating"; if(c.full) dwLeave(c.p); } SHIFT.asked=[]; SHIFT.people=[]; }
 function dwHudLine(){
   const cu=SHIFT.cust;
@@ -79966,6 +79973,11 @@ setInterval(()=>{ try{
       if(!p.members.length || p.members.some(n=>!n.carrier || n.carrier.isDisposed())){ dwDrop(p); return; }
       if(p.st==="wait" && SHIFT.cust && SHIFT.cust.p===p) return;                      // lo sta servendo il giocatore
       if(since>=stay && p.st==="eating" && !(SHIFT.cust && SHIFT.cust.p===p)){ dwLeave(p); return; }
+      /* 13 dic (Giacomo: «al diner, dopo che chiedono il conto, dopo 30 secondi vanno via, cosi' si snellisce la fila»):
+         conto chiesto (p.billT) + DW_BILL_LEAVE_MS -> il gruppo si alza e va via, senza aspettare i 10 minuti.
+         Mai a meta' di qualcosa: se uno del gruppo sta parlando (voce in corso), ha un dialogo aperto con te
+         (es. «Can I sit here?») o lo stai servendo, riprova al giro dopo (1,2 s): la voce non si taglia. */
+      if(p.billed && p.billT && p.st==="eating" && now-p.billT>=DW_BILL_LEAVE_MS && !(SHIFT.cust && SHIFT.cust.p===p) && dwMayLeaveNow(p)){ dwLeave(p); return; }
       const quiet=!SHIFT.cust || /^(deat|dkit|dwait)$/.test(SHIFT.cust.st);       // Lucy non serve mentre parli con un cliente tuo
       let W=null;
       const door=DW.parties.some(q=>q.hostWait);                                   // qualcuno aspetta all'ingresso: ha la precedenza
