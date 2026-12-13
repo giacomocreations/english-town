@@ -60840,9 +60840,9 @@ function buildGreenTableNPCs(){
     const n=spawnNPC({ id:g.id, name:g.name, sub:"Guest", area:A, model:g.model, keepModel:true, tint:g.tint||undefined, height:g.h,
       x:s.x, y:gy, z:s.z, face:s.face, snap:false, watch:false, radius:2.0, interact:n=>gtTalkGuest(n) });
     if(!n) return; s.taken=n.id; n.watch=false; GT.guests.push(n);
-    setTimeout(()=>{ try{ npcSitAt(n,s.x,s.z,s.face,s.seatY,gy,0.05); }catch(e){ console.warn("[gt] sit",e); } },0);
+    setTimeout(()=>{ try{ n.__standPins=n.pins; n.__holderY=n.holder.position.y; npcSitAt(n,s.x,s.z,s.face,s.seatY,gy,0.05); }catch(e){ console.warn("[gt] sit",e); } },0);   // 13 dic: __standPins per potersi alzare (gwInitLeave)
     try{ const v=GT_MENU.mains.find(m=>m.en===g.dish), d=GT_MENU.drinks[(g.seat%3)+0];
-      const set=gtFoodSet([{ key:"main", v },{ key:"drink", v:d }],s); set.__guest=true; } catch(e){} });
+      const set=gtFoodSet([{ key:"main", v },{ key:"drink", v:d }],s); set.__guest=true; n.__food=set; } catch(e){} });
   /* v622 (Giacomo: «c'e' ancora l'errore me 1/2»): seduti, P fa tutto da
      «me» (il cameriere, il conto, alzarsi). Le persone della sala (la
      signora al tavolo accanto, i camerieri) da seduti non sono una scelta:
@@ -60881,11 +60881,11 @@ function gtTalkGuest(n){
   DialogueBox.open({ npc:n, icon:"\u{1F33F}", sub:"Guest", text:L[0], italian:L[1], buttons:[{ label:"Enjoy your meal!", cls:"primary", act:()=>{} }] });
 }
 /* ---- le sedie ---- */
-function gtSeatTaken(s){ return !!s && !s.taken && classmateSeatedAt(s.x,s.z); }
+function gtSeatTaken(s){ return !!s && (!!s.taken || classmateSeatedAt(s.x,s.z)); }   // 13 dic: anche i posti dei clienti NPC
 function gtNearestSeat(){ const p=player.position; let b=null, bd=1e9;
   GT.seats.forEach(q=>{ if(q.taken || !q.inter) return; const d=Math.hypot(q.x-p.x,q.z-p.z); if(d<bd){ bd=d; b=q; } }); return b; }
 function gtSeatInteracts(){
-  GT.seats.forEach((s,i)=>{ if(s.taken) return;
+  GT.seats.forEach((s,i)=>{
     s.inter=addInteract({ id:"gt_seat_"+i, area:GT_DEF.area, radius:1.15,
       pos:()=>new BABYLON.Vector3(s.x,0.5,s.z),
       /* v632: fra due sedie vicine vale solo la piu' vicina (niente «seat 1/2») */
@@ -60898,8 +60898,9 @@ function gtSeatInteracts(){
    la clip della CAMMINATA (tarata sugli 1,35 m/s degli NPC) = piedi che
    scivolano. Passo svelto da cameriere, non corsa. */
 const GT_WAIT_SPEED=1.5;
-function _gtWalk(targets,arrive,done,xo){
-  const job={ targets, arrive, done, cancel:false, xo };
+function _gtWalk(targets,arrive,done,xo,fail){
+  const job={ targets, arrive, done, cancel:false, xo, fail, gw:!!(xo&&xo.gw) };   // 13 dic: gw = camminata di Marco per un cliente NPC (gwWalk); fail = chiamata se interrotta
+  if(!job.gw && typeof GW!=="undefined" && GW.busy.marco){ GW.busy.marco.abort=true; }   // lo chiami TU: il servizio agli NPC si ferma
   if(GT.walking){ GT.pending=job; GT.walking.cancel=true; return; }
   _gtWalkStart(job); }
 function _gtWalkStart(job){
@@ -60907,7 +60908,7 @@ function _gtWalkStart(job){
   const T=job.targets.map(fn=>()=>job.cancel?w.pos():fn());
   const fin=ok=>{ if(GT.walking===job) GT.walking=null;
     if(GT.pending){ const nx=GT.pending; GT.pending=null; _gtWalkStart(nx); return; }
-    if(ok && !job.cancel && job.done) job.done(); };
+    if(ok && !job.cancel && job.done) job.done(); else if(job.fail) job.fail(); };
   npcWalkSeq(w,T,job.arrive,()=>fin(true),GT_DEF.area,()=>fin(false),Object.assign({ detour:true, speed:GT_WAIT_SPEED },job.xo||{})); }
 /* 1 dic (Giacomo: «migliora il percorso dei camerieri verso il cliente al
    tavolo, ora non va diretto!»). Prima i camerieri (Marco qui, Ray al
@@ -60950,7 +60951,7 @@ function gtMirror(){
   if(typeof area==="undefined" || area!==GT_DEF.area || !GT.w2 || !GT.w2.carrier) return;
   let L=[]; try{ L=Presenza.camerieri(); }catch(e){}
   const w=GT.w2, C=GT.C, V=BABYLON.Vector3, m=L[0]||null;
-  const go=(T,fin)=>{ if(GT.w2walk) GT.w2walk.cancel=true; const job={ cancel:false }; GT.w2walk=job;
+  const go=(T,fin)=>{ if(typeof GW!=='undefined' && GW.busy.sofia) GW.busy.sofia.abort=true; if(GT.w2walk) GT.w2walk.cancel=true; const job={ cancel:false }; GT.w2walk=job;
     npcWalkSeq(w,T.map(fn=>()=>job.cancel?w.pos():fn()),0.3,()=>{ if(GT.w2walk===job) GT.w2walk=null; if(!job.cancel) fin(); },GT_DEF.area,()=>{ if(GT.w2walk===job) GT.w2walk=null; },{ detour:true, speed:GT_WAIT_SPEED }); };
   if(m){ if(GT.w2mir && Math.hypot(GT.w2mir.x-m.x,GT.w2mir.z-m.z)<0.6) return;
     GT.w2mir={ x:m.x, z:m.z };
@@ -60977,6 +60978,7 @@ function gtEnter(){
   if(gtOpen()) toast("\u{1F33F} Welcome to The Green Table! Oliver is at the desk: press P to talk to him. · Parla con Oliver al banco.",4800);
   else toast("\u{2615} Good morning! The kitchen opens at 11 am: now you can have a drink at the bar. · Prima delle 11 solo il bar (in piedi).",5600);
   GT.idleT=performance.now(); GT.idleP=player.position.clone();
+  try{ gwEnter(); }catch(e){ console.warn("[gt clienti] entrata",e); }
 }
 /* v628 (Giacomo: «fuori dalle tende uno sfondo finto: si puo' vedere quello
    che c'e' veramente fuori?» — «va bene la foto scattata all'ingresso»).
@@ -61057,7 +61059,11 @@ function gtResN(r){ return Math.max(1,Math.min(12,(r&&r.n)||1)); }
 /* i gruppi prenotati dai compagni che sono in sala (Presenza: «,g<tavoli>») */
 function gtGroups(){ let L=[]; try{ if(typeof Presenza!=="undefined" && Presenza.acceso && Presenza.gruppiGT) L=Presenza.gruppiGT(); }catch(e){ L=[]; }
   return L.filter(g=>g && g.tavoli && g.tavoli.split("").some(i=>{ const t=GT.tables[+i]; return t && GT.seats.some(s=>s.t===t && !s.taken && !gtSeatTaken(s)); })); }
+function gwHostWait(n){
+  DialogueBox.open({ npc:n, icon:"\u{1F4D6}", sub:"Oliver — Maître d'", text:"One moment, please! I'm just showing some guests to their table.",
+    italian:"Un attimo, per favore: Oliver sta accompagnando dei clienti al tavolo.", buttons:[{ label:"Of course!", cls:"primary", act:()=>{} }] }); }
 function gtTalkHost(n){
+  if(GW.hostBusy && !GT.seat){ gwHostWait(n); return; }                          // 13 dic: sta accogliendo/accompagnando clienti NPC
   if(GT.seat){ gtMeAction(); return; }
   if(GT.debt){ gtDebtAsk(n); return; }
   if(!gtOpen()){ gtHostMorning(n); return; }
@@ -61172,6 +61178,7 @@ function gtFreeTables(k){
   if(best) return best;
   const L=GT.tables.filter(free).sort((a,b)=>d(a)-d(b)); return L.length>=k?L.slice(0,k):L; }
 function gtShowTable(kind,np,tabs,t0){
+  if(GW.hostBusy){ try{ gwHostWait(GT.host); }catch(e){} return; }              // 13 dic: Oliver sta accompagnando clienti NPC
   np=np||1; const k=Math.ceil(np/4);
   if(!tabs){ tabs=gtFreeTables(k);
     if(!tabs.length){ const t1=GT.tables.find(t=>GT.seats.some(s=>s.t===t && !s.taken && !gtSeatTaken(s))); if(t1) tabs=[t1]; } }
@@ -61258,6 +61265,7 @@ function gtChaseHome(){
   npcWalkSeq(n,[()=>_gtDoorW()],0.8,()=>{ try{ n.dispose(); }catch(e){} if(GT.chaser===n) GT.chaser=null; },"town",
     ()=>{ try{ n.dispose(); }catch(e){} if(GT.chaser===n) GT.chaser=null; },{ speed:1.4 }); }
 function gtTalkWaiter(n){
+  try{ gwTakeStaff(n); }catch(e){}                                               // 13 dic: lo chiami tu, lascia il servizio agli NPC
   if(GT.seat){ gtMeAction(); return; }
   if(GT.debt){ gtDebtAsk(n); return; }
   if(GT.bar && !GT.barSeat){ gtBarPending(n); return; }                          // 1 dic: la bevanda ti aspetta sul bancone
@@ -61808,7 +61816,7 @@ function _gtDrinkAsk(v){ const n=v.en.toLowerCase(); if(/water/.test(n)) return 
    bar) il cameriere libero piu' vicino. Ognuno poi torna alla SUA postazione. */
 function gtBarStaff(by){
   if(by) return by;
-  const free=[GT.w2,GT.waiter].filter(n=>n && !(n===GT.waiter && (GT.walking||GT.idleCome)) && !n.__tray);
+  const free=[GT.w2,GT.waiter].filter(n=>n && !(n===GT.waiter && (GT.walking||GT.idleCome)) && !n.__tray && !GW.busy[n===GT.waiter?"marco":"sofia"]);
   const p=player.position, d=n=>{ const q=n.pos(); return Math.hypot(q.x-p.x,q.z-p.z); };
   return free.sort((a,b)=>d(a)-d(b))[0]||GT.w2||GT.waiter; }
 function _gtStaffHome(n){ return (n===GT.waiter)?GT_W1_L:GT_W2_L; }
@@ -61892,7 +61900,7 @@ function gtCarryOff(n){ if(!n) return;
   if(n.__trayFollow){ scene.onAfterAnimationsObservable.remove(n.__trayFollow); n.__trayFollow=null; }
   if(n.__tray){ try{ n.__tray.dispose(false,false); }catch(e){} n.__tray=null; } }
 function gtBarFreeStool(){
-  return (GT.stools||[]).filter(q=>!classmateSeatedAt(q.x,q.z)).sort((a,b)=>Math.hypot(a.x-player.position.x,a.z-player.position.z)-Math.hypot(b.x-player.position.x,b.z-player.position.z))[0]||null; }
+  return (GT.stools||[]).filter(q=>!q.taken && !classmateSeatedAt(q.x,q.z)).sort((a,b)=>Math.hypot(a.x-player.position.x,a.z-player.position.z)-Math.hypot(b.x-player.position.x,b.z-player.position.z))[0]||null; }
 function gtBarSit(S){
   try{ if(rideSitPark()===false) return false; }catch(e){}
   const gy=GT.gy, f=new BABYLON.Vector3(0,0,-1);
@@ -61906,6 +61914,7 @@ function gtBarSit(S){
   return true; }
 /* pagato: Sofia va alla vetrina, prende la bevanda e la posa sul bancone davanti a te */
 function gtBarServe(n,v){
+  try{ gwTakeStaff(n); }catch(e){}                                              // 13 dic: se stava servendo un cliente NPC si ferma
   let got=0; try{ got=Stars.awardCafeOrder(npcCardId(n),"cafeOrderReady"); }catch(e){}
   DialogueBox.open({ npc:n, icon:"\u{1F379}", sub:(n.name||"Sofia")+" — the bar", text:"Thank you! Coming right up!",
     italian:"Grazie! Arriva subito."+(got?" (+"+got+" ⭐)":""), buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
@@ -62081,6 +62090,386 @@ function gtClosingTick(){
   if(GT.closeAt==null){ GT.closeAt=performance.now()+6000; return; }
   if(performance.now()>=GT.closeAt){ GT.closeAt=null; GT.closing=false; try{ gtExit(); }catch(e){} } }
 setInterval(()=>{ try{ gtClosingTick(); }catch(e){} },2000);
+
+/* =====================================================================
+   🌿 THE GREEN TABLE — LA FILA E I CLIENTI NPC (13 dic, Giacomo: «ora
+   mettiamo la fila degli NPC al green table (li' non si puo' lavorare),
+   copiando tutte le dinamiche del diner; la differenza e' che c'e' il
+   maitre che accoglie gli NPC, poi li servono Sofia o Marco; i posti sono
+   4 a tavolo; prima delle 11 non ci si siede, solo al bancone; alle 22
+   chiusura; controlla le collisioni all'arrivo e all'uscita»).
+   Stesso schema del diner (dw*): arrivano a gruppi da 1 a 4 (tutti allo
+   stesso tavolo), Oliver li accoglie («a table for two, please») e li
+   accompagna, si siedono, li serve Sofia o Marco (ordine, piatti sul
+   vassoio, cibo VERO sul tavolo), chiedono il conto, pagano e 30 secondi
+   dopo il conto si alzano e vanno via dalla porta. Senza tavolo: «aspetti
+   o torna dopo». Chi arriva fra le 8:30 e le 11 va al bancone (sgabelli) e
+   prende da bere da Sofia. Alle 22 tutti escono; dopo le 21:15 non
+   arrivano piu' gruppi ai tavoli; dalle 21:40 chi ha mangiato chiede il
+   conto. Cammina sempre COL PERCORSO (A*, npcPathFind) fino al punto
+   d'arrivo: niente linee rette attraverso tavoli e sedie.
+   Staff: Sofia e Marco servono gli NPC solo quando sono liberi; se TU li
+   chiami (tavolo, bar, parlare) il servizio degli NPC si interrompe subito
+   (S.abort) e loro tornano alla postazione. Oliver: se sta accompagnando
+   un gruppo dice «one moment, please» (GW.hostBusy).
+   ===================================================================== */
+const GW_STAY=10*60*1000, GW_MAXP=3, GW_BILL_LEAVE_MS=30000, GW_SOON_MAX=5*60*1000;
+const GW_LAST_ARRIVE=21*60+15, GW_BILL_FROM=21*60+40;
+const GW={ parties:[], nextT:0, on:false, busy:{}, hostBusy:false, initDone:false, initT:0, idle:{} };
+const GW_SPAWN={ x:0, z:8.3 }, GW_OUT={ x:0, z:8.0 };            // dentro la porta (la porta e' a z 8,4)
+const GW_WAIT=[{ x:5.0, z:5.7 },{ x:4.0, z:5.7 },{ x:3.0, z:5.7 },{ x:2.0, z:5.7 },{ x:5.5, z:4.6 },{ x:4.5, z:4.6 },{ x:3.5, z:4.6 },{ x:2.5, z:4.6 }];   // si riempie dal piu' lontano: chi arriva dopo non deve attraversare chi aspetta gia' (due che si bloccano a vicenda all'ingresso)
+function gwV(P){ const C=GT.C; return new BABYLON.Vector3(C.x+P.x,0,C.z+P.z); }
+function gwHere(){ return typeof area!=="undefined" && area===GT_DEF.area && GT.built && !!GT.host && !!GT.waiter && !!GT.w2 && !!GT.waiter.carrier && !!GT.w2.carrier; }
+function gwAlive(n){ return !!(n && n.carrier && !n.carrier.isDisposed()); }
+/* un punto (coordinate locali) dove si puo' davvero stare: se cade nel margine di un arredo, il punto libero piu' vicino */
+function gwFreePt(P){
+  try{ const C=GT.C; if(!blocked(C.x+P.x,C.z+P.z,0,true)) return P;
+    for(let r=0.1;r<=1.4;r+=0.1) for(let a=0;a<16;a++){ const x=P.x+Math.cos(a*Math.PI/8)*r, z=P.z+Math.sin(a*Math.PI/8)*r;
+      if(!blocked(C.x+x,C.z+z,0,true)) return { x, z }; } }catch(e){}
+  return P; }
+function gwOk(p,st,S){ return p.members.length>0 && gwHere() && (st==null || p.st===st) && !(S && S.abort); }
+function gwFace(n,x,z){ try{ const a=n.pos(); n.carrier.rotation.y=Math.atan2(x-a.x,z-a.z)+NPC_FACE_OFFSET; n.baseYaw=n.carrier.rotation.y; n.watch=false; }catch(e){} }
+function gwFoodClear(p){ (p.food||[]).forEach(f=>{ try{ f.dispose(false,false); }catch(e){} }); p.food=[]; }   // MAI i materiali (condivisi)
+/* ---- i tavoli ---- */
+function gwTableFree(t){
+  if(GT.assignedSet?GT.assignedSet.indexOf(t)>=0:GT.assigned===t) return false;     // il tavolo che Oliver ha dato a TE
+  if(GT.seat && GT.seat.t===t) return false;
+  return GT.seats.filter(s=>s.t===t).every(s=>!s.taken && !classmateSeatedAt(s.x,s.z)) && !GW.parties.some(p=>p.st!=="leave" && p.tables.indexOf(t)>=0); }
+function gwFreeTables(){ return GT.tables.filter(gwTableFree); }
+function gwHoldTable(){ try{ const r=gtRes(); return !!(r && !r.used && Math.abs(gtNowMin()-r.min)<=25); }catch(e){ return false; } }   // un tavolo tenuto per chi ha prenotato
+function gwPick(size){ let F=gwFreeTables(); if(gwHoldTable()) F=F.slice(0,Math.max(0,F.length-1)); if(!F.length) return null; return [F[Math.floor(Math.random()*F.length)]]; }
+function gwTake(p,tabs){ p.tables=tabs; const S=GT.seats.filter(s=>s.t===tabs[0]).slice(0,p.members.length); S.forEach(s=>{ s.taken=p.id; }); p.seats=S; }
+function gwStools(size){   // al bancone al massimo due sgabelli per gli NPC (uno resta per te)
+  const used=(GT.stools||[]).filter(q=>q.taken).length, F=(GT.stools||[]).filter(q=>!q.taken && !classmateSeatedAt(q.x,q.z));
+  if(used+size>2 || F.length<size) return null; return F.slice(0,size); }
+function gwSeatsStand(n,s){ try{ if(!n.__seated || !n.__standPins) return; n.pins=n.__standPins; n.holder.position.y=n.__holderY; n.__seated=false; _applyPins(n.pins);
+  n.carrier.position.x=s.standX; n.carrier.position.z=s.standZ; }catch(e){} }
+function gwSit(n,s){ try{ if(!n.__standPins){ n.__standPins=n.pins; n.__holderY=n.holder.position.y; }
+  npcSitAt(n,s.x,s.z,s.face,s.seatY,GT.gy,0.05); n.watch=false; n.play("Idle"); }catch(e){ console.warn("[gt] seduto",e); } }
+function gwSitStool(n,q){ try{ if(!n.__standPins){ n.__standPins=n.pins; n.__holderY=n.holder.position.y; }
+  npcSitAt(n,q.x,q.z+0.03,Math.PI,GT.gy+0.86,GT.gy+0.34,0.05); n.watch=false; n.play("Idle"); }catch(e){ console.warn("[gt] sgabello",e); } }
+function gwStandStool(n,q){ gwSeatsStand(n,{ standX:q.x, standZ:q.z+0.8 }); }
+/* ---- chi arriva ---- */
+function gwMember(def,k,P,id){
+  const C=GT.C;
+  const n=spawnNPC({ id:id+"_"+k, name:def.name, sub:"Guest", area:GT_DEF.area, model:def.model, height:1.70, x:C.x+P.x, y:GT.gy, z:C.z+P.z, face:Math.PI,
+    snap:false, radius:2.2, watch:false, interact:nn=>gwTalk(nn) });
+  if(n){ n.__vary=(Math.random()*1000)|0; n.__keepTTS=true; n.__gwP=null;
+    try{ const I=n.inter; if(I && !I.__gtMute){ I.__gtMute=true; const p0=I.prompt; I.prompt=()=>GT.seat?'':(typeof p0==="function"?p0():p0); } }catch(e){} }
+  return n; }
+function gwArrive(){
+  const bar=!gtOpen(), size=bar?(Math.random()<0.6?1:2):dwSize();
+  let tabs=null, stools=null;
+  if(bar){ stools=gwStools(size); if(!stools) return null; } else tabs=gwPick(size);
+  const _un=NPCS.map(x=>x.name), _fr=JOB_CUSTOMERS.filter(d=>_un.indexOf(d.name)<0&&d.model!=="npcSuit"), _pl=_fr.length?_fr:JOB_CUSTOMERS.filter(d=>d.model!=="npcSuit");
+  const def=_pl[Math.floor(Math.random()*_pl.length)];
+  const p={ id:"gw"+Date.now()+Math.floor(Math.random()*999), size, def, bar, tables:[], stools, members:[], st:"walk", t0:Date.now(), cash:Math.random()<0.5,
+    full:!bar && !tabs, stayMs:bar?(3+Math.random()*3)*60000:(window.__gwStayMs!=null?window.__gwStayMs:GW_STAY+Math.random()*3*60000), lead:null, food:[], orders:[] };
+  const usedN=NPCS.map(x=>x.name).concat([def.name]), pool=shuffle(JOB_CUSTOMERS.filter(d=>usedN.indexOf(d.name)<0 && d.model!=="npcSuit"));
+  const vb=(Math.random()*1000)|0;
+  for(let k=0;k<size;k++){
+    const md=k===0?def:(pool.shift()||{ name:"Guest", model:GW_MODELS_FALLBACK[k%GW_MODELS_FALLBACK.length] });
+    const P=gwFreePt({ x:(k%2?0.45:-0.45), z:GW_SPAWN.z-(k>1?0.7:0) });
+    const n=gwMember({ name:md.name, model:md.model },k,P,p.id); if(!n) continue; n.__gwP=p; n.__vary=vb+k; p.members.push(n); }
+  if(!p.members.length) return null;
+  p.lead=p.members[0];
+  p.members.forEach(()=>p.orders.push({ drink:GT_MENU.drinks[Math.floor(Math.random()*GT_MENU.drinks.length)], main:GT_MENU.mains[Math.floor(Math.random()*GT_MENU.mains.length)] }));
+  if(tabs) gwTake(p,tabs);
+  if(stools) stools.forEach(q=>{ q.taken=p.id; });
+  GW.parties.push(p);
+  p.atHost=0;
+  const off=GW.parties.filter(q=>q!==p && !q.bar && (q.hostWait || q.st==="host" || q.st==="waitq" || (q.st==="walk" && !q.sat && q.atHost!=null && !q.seats))).reduce((a,q)=>a+q.members.length,0);   // chi aspetta all'ingresso occupa i primi posti: gli altri dietro
+  p.members.forEach((n,k)=>{
+    const spot=bar?{ x:p.stools[k].x-GT.C.x, z:p.stools[k].z-GT.C.z+0.85 }
+      :gwFreePt(GW_WAIT[(off+k)%GW_WAIT.length]);
+    setTimeout(()=>{ if(!gwAlive(n)) return;
+      try{ npcWalkSeq(n,bar?[()=>gwV(spot)]:[()=>gwV(gwFreePt({ x:0.9+0.6*k, z:5.2+(k%2?0.6:0) })),()=>gwV(spot)],0.3,()=>{ if(!gwAlive(n)) return; p.atHost++;
+          if(p.atHost>=p.members.length){ if(bar) gwBarSitAll(p); else if(p.full) gwHostFull(p); else { p.hostWait=true; gwWelcome(p); } } },
+        GT_DEF.area,()=>gwDrop(p),{ path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ gwDrop(p); } },k*900); });
+  /* rete di sicurezza: chi non arriva al banco entro 40 s (incastrato) sparisce */
+  setTimeout(()=>{ if(p.st==="walk" && p.atHost<p.members.length && !p.sat) gwDrop(p); },40000);
+  return p; }
+const GW_MODELS_FALLBACK=["npcMan2","npcWoman","npcWomanB","avatar","avatarW"];
+function gwDrop(p){
+  const i=GW.parties.indexOf(p); if(i>=0) GW.parties.splice(i,1);
+  (p.seats||[]).forEach(s=>{ if(s && s.taken===p.id) s.taken=null; });
+  (p.stools||[]).forEach(q=>{ if(q.taken===p.id) q.taken=null; });
+  gwFoodClear(p);
+  p.members.forEach(n=>{ try{ n.dispose(); }catch(e){} }); p.members=[]; }
+/* ---- il maitre ---- */
+function gwHostFree(){
+  if(GW.hostBusy || !gwAlive(GT.host)) return false;
+  if(GT.assigned && performance.now()-(GT.welcomeT||0)<25000) return false;      // sta accompagnando TE
+  try{ if(_dlgOpen()){ const a=GT.host.pos(); if(Math.hypot(a.x-player.position.x,a.z-player.position.z)<4) return false; } }catch(e){}
+  return true; }
+function gwHostGo(P){
+  return new Promise(res=>{ const h=GT.host, C=GT.C, V=BABYLON.Vector3; let d=false; const f=v=>{ if(!d){ d=true; res(v); } }; setTimeout(()=>f(false),30000);
+    if(!gwAlive(h)) return f(false);
+    const R=waiterRoute(h,()=>new V(C.x+P.x,0,C.z+P.z),[()=>new V(C.x+1.2,0,C.z+4.5),()=>new V(C.x+1.2,0,C.z+P.z),()=>new V(C.x+P.x,0,C.z+P.z)]);
+    try{ npcWalkSeq(h,R.targets,0.4,()=>f(true),GT_DEF.area,()=>f(false),Object.assign({ detour:true, speed:1.6 },R.xo||{})); }catch(e){ f(false); } }); }
+async function gwHostHome(){
+  const h=GT.host; if(!gwAlive(h)) return;
+  await gwHostGo({ x:GT_HOST_L.x, z:GT_HOST_L.z });
+  try{ h.carrier.rotation.y=0; h.baseYaw=0; h.watch=true; }catch(e){} }
+function gwTableLane(t){ return { x:t.x-GT.C.x-Math.sign(t.lx)*1.2, z:t.z-GT.C.z+(t.lz<0?2.0:-2.2) }; }   // dove Oliver aspetta, nel corridoio
+async function gwWelcome(p){
+  const ok=()=>p.members.length>0 && p.st==="walk" && gwHere();
+  for(let i=0;i<400 && ok() && !gwHostFree();i++) await qWait(600);
+  p.hostWait=false; if(!ok()) return;
+  const h=GT.host; GW.hostBusy=true;
+  try{
+    gwFace(h,p.lead.carrier.position.x,p.lead.carrier.position.z);
+    await qSpeak(h,gtGreet()+"! Welcome to The Green Table. Do you have a reservation?"); if(!ok()) return;
+    await qSpeak(p.lead,"No, we don't. A table for "+(p.size===1?"one":_numW(p.size))+", please."); if(!ok()) return;
+    await qSpeak(h,"Of course! Please follow me."); if(!ok()) return;
+    await gwEscort(p);
+  } finally { GW.hostBusy=false; } }
+/* Oliver cammina al tavolo, il gruppo lo segue, lo lascia con una frase e torna al banco */
+async function gwEscort(p){
+  const h=GT.host, t=p.tables[0]; if(!t || !p.members.length) return;
+  p.st="walk"; p.hostWait=false;
+  setTimeout(()=>{ if(p.members.length && p.st==="walk") gwGoSit(p); },1100);
+  await gwHostGo(gwTableLane(t));
+  if(gwAlive(h) && p.members.length){ gwFace(h,t.x,t.z); await qSpeak(h,"Here's your table. Enjoy your meal!"); }
+  await gwHostHome(); }
+function gwGoSit(p){
+  if(!p.members.length || !p.seats) return;
+  p.sat=0; p.st="walk";
+  p.members.forEach((n,k)=>{ const s=p.seats[k]; if(!gwAlive(n) || !s) return;
+    /* il punto accanto alla sedia sta nel margine del tavolo (collisione): ci si ferma sul punto libero piu' vicino (se no si cammina a vuoto) e l'ultimo tratto e' un passo dritto fino alla sedia (dwGlide) */
+    const ap=gwFreePt({ x:s.standX-GT.C.x, z:s.standZ-GT.C.z });
+    try{ npcWalkSeq(n,[()=>gwV(ap)],0.3,()=>dwGlide(n,s.x,s.z,()=>{ if(!gwAlive(n)) return;
+        gwSit(n,s); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="wait"; p.seatedAt=Date.now(); } }),GT_DEF.area,()=>gwDrop(p),
+        { path:true, detour:true, speed:1.2, people:true, unstick:true }); }catch(e){ gwDrop(p); } }); }
+/* tavoli pieni: aspetta (se se ne libera uno entro 5 min) o torna piu' tardi (dwHostFull) */
+function gwFreeIn(q){ const now=Date.now();
+  if(q.billed && q.billT) return Math.max(0,q.billT+GW_BILL_LEAVE_MS-now);
+  const end=Math.min(q.seatedAt+q.stayMs, q.seatedAt+q.stayMs*0.55+20000+GW_BILL_LEAVE_MS); return Math.max(0,end-now); }
+function gwSoon(){ if(gwFreeTables().length) return 0;
+  const L=GW.parties.filter(q=>q.st!=="leave" && q.tables.length && q.seatedAt).map(q=>q.stayMs?gwFreeIn(q):0).sort((a,b)=>a-b);
+  return L.length?L[0]:null; }
+async function gwHostFull(p){
+  p.st="host"; const ok=()=>p.members.length>0 && p.st==="host" && gwHere();
+  for(let i=0;i<150 && ok() && !gwHostFree();i++) await qWait(600);
+  if(!ok()) return; const h=GT.host; GW.hostBusy=true;
+  try{
+    gwFace(h,p.lead.carrier.position.x,p.lead.carrier.position.z);
+    const soon=gwSoon(), wait=(soon!=null && soon<=GW_SOON_MAX);
+    await qSpeak(h,gtGreet()+"! Welcome to The Green Table."); if(!ok()) return;
+    await qSpeak(p.lead,"Hello! A table for "+(p.size===1?"one":_numW(p.size))+", please."); if(!ok()) return;
+    if(wait){
+      await qSpeak(h,"I'm sorry, all our tables are taken, but one will be free in about "+dwMinWords(soon)+". Would you like to wait?"); if(!ok()) return;
+      await qSpeak(p.lead,"Yes, we'll wait. Thank you!"); if(!ok()) return;
+      await qSpeak(h,"Lovely! I'll call you as soon as it's ready."); if(!ok()) return;
+      p.st="waitq"; p.waitT=Date.now(); return; }
+    await qSpeak(h,"I'm sorry, we're very busy right now! Would you like to book a table for another time, or come back a little later?"); if(!ok()) return;
+    await qSpeak(p.lead,Math.random()<0.5?"Oh, I see. We'll come back later, thank you!":"Could you book us a table for later? Thank you!"); if(!ok()) return;
+    await qSpeak(h,"Of course! See you soon. Goodbye!");
+    gwLeave(p);
+  } finally { GW.hostBusy=false; } }
+/* ---- il personale: Sofia e Marco, uno alla volta ciascuno ---- */
+function gwNearDlg(n){ try{ if(!_dlgOpen()) return false; const a=n.pos(); return Math.hypot(a.x-player.position.x,a.z-player.position.z)<4; }catch(e){ return false; } }
+const GW_MARCO={ id:"marco", n:()=>GT.waiter, home:()=>GT_W1_L,
+  free:()=>!GW.busy.marco && gwAlive(GT.waiter) && !GT.walking && !GT.pending && !GT.seat && !GT.idleCome && !GT.debt && !(GT.bar && GT.barBy===GT.waiter) && !GT.waiter.__tray && !gwNearDlg(GT.waiter) };
+const GW_SOFIA={ id:"sofia", n:()=>GT.w2, home:()=>GT_W2_L,
+  free:()=>{ let pres=false; try{ pres=Presenza.camerieri().length>0; }catch(e){} return !GW.busy.sofia && gwAlive(GT.w2) && !GT.w2mir && !GT.w2walk && !pres && !(GT.bar && GT.barBy===GT.w2) && !GT.w2.__tray && !gwNearDlg(GT.w2); } };
+function gwStaffFree(bar){ const L=bar?[GW_SOFIA,GW_MARCO]:(Math.random()<0.5?[GW_SOFIA,GW_MARCO]:[GW_MARCO,GW_SOFIA]); return L.find(S=>S.free())||null; }
+function gwHold(S){ GW.busy[S.id]=S; S.abort=false; S.job=null; }
+function gwRelease(S){ if(GW.busy[S.id]===S) GW.busy[S.id]=null; }
+/* il giocatore chiama quel cameriere: il servizio agli NPC si ferma */
+function gwTakeStaff(n){ const S=GW.busy[n===GT.waiter?"marco":"sofia"]; if(!S) return; S.abort=true; if(S.job) S.job.cancel=true;
+  if(S.id==="marco" && GT.walking && GT.walking.gw) GT.walking.cancel=true; }
+function gwWalk(S,targets,xo){
+  return new Promise(res=>{ const n=S.n(); if(!gwAlive(n) || S.abort) return res(false);
+    let d=false; const f=v=>{ if(!d){ d=true; res(!!v && !S.abort); } }; setTimeout(()=>f(false),30000);
+    const o=Object.assign({ gw:true },xo||{});
+    if(S.id==="marco"){ try{ _gtWalk(targets,0.35,()=>f(true),o,()=>f(false)); }catch(e){ f(false); } }
+    else { const job={ cancel:false, gw:true }; if(GT.w2walk) GT.w2walk.cancel=true; GT.w2walk=job; S.job=job;
+      const T=targets.map(fn=>()=>job.cancel?n.pos():fn());
+      npcWalkSeq(n,T,0.35,()=>{ if(GT.w2walk===job) GT.w2walk=null; f(!job.cancel); },GT_DEF.area,()=>{ if(GT.w2walk===job) GT.w2walk=null; f(false); },Object.assign({ detour:true, speed:GT_WAIT_SPEED },o)); } }); }
+async function gwTo(S,t){
+  const n=S.n(), R=waiterRoute(n,()=>_gtSpot(t),_gtPath(()=>_gtSpot(t)));
+  const r=await gwWalk(S,R.targets,R.xo); if(r) gwFace(n,t.x,t.z); return r; }
+function gwHome(S){
+  const n=S.n(); if(!gwAlive(n) || S.abort) return Promise.resolve(false);
+  try{ gtCarryOff(n); }catch(e){}
+  const C=GT.C, V=BABYLON.Vector3, H=S.home(), p=n.pos();
+  const R=waiterRoute(n,()=>new V(C.x+H.x,0,C.z+H.z),
+    [()=>new V(p.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z+GT_LANE_Z),()=>new V(C.x,0,C.z-5.6),()=>new V(C.x+H.x,0,C.z+H.z)],()=>new V(C.x,0,C.z-5.6));
+  return gwWalk(S,R.targets,R.xo).then(r=>{ if(r){ try{ n.carrier.rotation.y=0; n.baseYaw=0; n.watch=true; }catch(e){} } return r; }); }
+async function gwRun(S,fn){ gwHold(S);
+  try{ await fn(); }catch(e){ console.warn("[gt servizio]",e); }
+  try{ if(!S.abort && gwHere()) await gwHome(S); }catch(e){}
+  gwRelease(S); }
+/* ---- il servizio al tavolo ---- */
+function gwTotal(p){ let t=0; p.orders.forEach(o=>{ t+=(o.drink.p||0)+(o.main.p||0); }); return t; }
+function gwFood(p){
+  gwFoodClear(p);
+  p.seats.forEach((s,k)=>{ const o=p.orders[k]; if(!o || !s) return;
+    try{ const set=gtFoodSet([{ key:"drink", v:o.drink },{ key:"main", v:o.main }],s); set.__guest=true; p.food.push(set); }catch(e){ console.warn("[gt cibo]",e); } }); }
+function gwServe(p,S){ return gwRun(S,async()=>{
+  p.st="serving"; const ok=()=>gwOk(p,"serving",S), B=S.n(), t=p.tables[0], lead=p.lead, ms=window.__gwServeMs!=null?window.__gwServeMs:7000;
+  const back=()=>{ if(p.st==="serving") p.st="wait"; };
+  if(!(await gwTo(S,t)) || !ok()){ back(); return; }
+  await qSpeak(B,gtGreet()+"! Welcome to The Green Table. Here's the menu. Are you ready to order?"); if(!ok()){ back(); return; }
+  const L=(i)=>({ d:p.orders[i].drink, m:p.orders[i].main }), a=L(0);
+  await qSpeak(lead,"I'd like "+_gtDrinkAsk(a.d)+" and the "+a.m.en.toLowerCase()+", please."); if(!ok()){ back(); return; }
+  if(p.members.length>1){ const b=L(1); await qSpeak(p.members[1],"And I'll have "+_gtDrinkAsk(b.d)+" and the "+b.m.en.toLowerCase()+", please."); if(!ok()){ back(); return; } }
+  if(p.members.length>2){ await qSpeak(p.members[2],"The same for us, please."); if(!ok()){ back(); return; } }
+  await qSpeak(B,"Excellent choice! Coming right up."); if(!ok()){ back(); return; }
+  if(!(await gwHome(S)) || !ok()){ back(); return; }                       // l'ordine e' in cucina
+  await qWait(ms); if(!ok()){ back(); return; }
+  gtCarryOn(B,[{ key:"drink", v:a.d },{ key:"main", v:a.m }]);              // prende il vassoio e lo porta
+  if(!(await gwTo(S,t))){ try{ gtCarryOff(B); }catch(e){} back(); return; }
+  gtCarryOff(B); if(!ok()){ back(); return; }
+  gwFood(p);
+  await qSpeak(B,"Here you are! Enjoy your meal!"); if(!ok()){ p.served=true; return; }
+  await qSpeak(lead,"Thank you! It looks delicious!");
+  p.served=true; p.st="eating"; }); }
+function gwBill(p,S){ return gwRun(S,async()=>{
+  p.st="billing"; const ok=()=>gwOk(p,"billing",S), B=S.n(), t=p.tables[0], back=()=>{ if(p.st==="billing") p.st="eating"; };
+  if(!(await gwTo(S,t)) || !ok()){ back(); return; }
+  await qSpeak(p.lead,p.size>1?"Could we have the bill, please?":"Could I have the bill, please?"); if(!ok()){ back(); return; }
+  await qSpeak(B,"Certainly! I'll bring it right away."); if(!ok()){ back(); return; }
+  if(!(await gwHome(S)) || !ok()){ back(); return; }
+  await qWait(2500); if(!ok()){ back(); return; }
+  gtCarryOn(B,"bill");
+  if(!(await gwTo(S,t))){ try{ gtCarryOff(B); }catch(e){} back(); return; }
+  gtCarryOff(B); if(!ok()){ back(); return; }
+  await qSpeak(B,"Here's your bill. That's "+priceWords(Math.round(gwTotal(p)*100))+", please."); if(!ok()){ back(); return; }
+  await qSpeak(p.lead,p.cash?"In cash, please. Here you are.":"By card, please."); if(!ok()){ back(); return; }
+  await qSpeak(B,"Thank you very much! Goodbye!");
+  p.billed=true; p.billT=Date.now(); p.st="eating"; }); }
+/* ---- il bancone (prima delle 11): sgabelli, da bere da Sofia ---- */
+function gwBarSitAll(p){
+  p.sat=0;
+  p.members.forEach((n,k)=>{ const q=p.stools[k]; if(!gwAlive(n) || !q) return;
+    dwGlide(n,q.x,q.z+0.03,()=>{ if(!gwAlive(n)) return; gwSitStool(n,q); p.sat=(p.sat||0)+1; if(p.sat>=p.members.length){ p.st="wait"; p.seatedAt=Date.now(); } }); }); }
+function gwFetchDrink(S,q,v,p){
+  return new Promise(async res=>{
+    const n=S.n(), K=GT.cab, C=GT.C, Sz=C.z-GT_DEF.size, V=BABYLON.Vector3;
+    try{
+      if(K){
+        if(!(await gwWalk(S,[()=>new V(n.pos().x,0,C.z-6.3),()=>new V(K.x,0,C.z-6.3),()=>new V(K.x,0,K.z)],{}))) return res(false);
+        n.carrier.rotation.y=Math.PI+NPC_FACE_OFFSET;
+        await new Promise(r=>gtCabDoors(true,650,r)); await qWait(450);
+        gtCarryOn(n,v); setTimeout(()=>gtCabDoors(false,650),500);
+        if(!(await gwWalk(S,[()=>new V(K.x,0,C.z-6.3),()=>new V(q.x+0.8,0,C.z-6.3),()=>new V(q.x+0.8,0,Sz+1.2)],{}))){ try{ gtCarryOff(n); }catch(e){} return res(false); }
+        gwFace(n,q.x,Sz+0.9); await qWait(700); gtCarryOff(n); }
+      const node=new BABYLON.TransformNode("gtBarGlass",scene); node.parent=GT.I.root; node.position.set(q.x,GT.gy+1.06,Sz+0.9);
+      try{ _gtDish("drink",v,node); node.getChildMeshes(false).forEach(m=>{ m.isPickable=false; }); }catch(e){}
+      p.food.push(node); res(true);
+    }catch(e){ console.warn("[gt bar]",e); res(false); } }); }
+function gwBarServe(p,S){ return gwRun(S,async()=>{
+  p.st="serving"; const ok=()=>gwOk(p,"serving",S), B=S.n(), C=GT.C, Sz=C.z-GT_DEF.size, V=BABYLON.Vector3, back=()=>{ if(p.st==="serving") p.st="wait"; };
+  for(let k=0;k<p.members.length;k++){
+    const m=p.members[k], q=p.stools[k], v=p.orders[k].drink; if(p.served_k && p.served_k[k]) continue;
+    const spot=()=>new V(q.x+0.8,0,Sz+1.2);
+    const R=waiterRoute(B,spot,[()=>new V(B.pos().x,0,C.z-6.3),()=>new V(q.x+0.8,0,C.z-6.3),spot],()=>new V(C.x,0,C.z-6.3));
+    if(!(await gwWalk(S,R.targets,R.xo)) || !ok()){ back(); return; }
+    gwFace(B,q.x,q.z);
+    await qSpeak(B,(k===0?gtGreet()+"! ":"")+"What would you like to drink?"); if(!ok()){ back(); return; }
+    await qSpeak(m,"Could I have "+_gtDrinkAsk(v)+", please?"); if(!ok()){ back(); return; }
+    await qSpeak(B,"Of course! That's "+priceWords(Math.round(v.p*100))+", please."); if(!ok()){ back(); return; }
+    await qSpeak(m,p.cash?"In cash, please. Here you are.":"By card, please."); if(!ok()){ back(); return; }
+    await qSpeak(B,"Thank you! Coming right up!"); if(!ok()){ back(); return; }
+    if(!(await gwFetchDrink(S,q,v,p)) || !ok()){ back(); return; }
+    (p.served_k||(p.served_k=[]))[k]=true;
+    await qSpeak(B,"Here you are! Enjoy your "+v.en.toLowerCase()+"."); if(!ok()){ back(); return; }
+    await qSpeak(m,"Thank you!"); }
+  p.served=true; p.billed=true; p.st="eating"; }); }
+/* ---- se ne vanno dalla porta (da seduti prima si alzano): COL PERCORSO, uno alla volta ---- */
+function gwLeave(p){
+  if(p.st==="leave") return; p.st="leave"; gwFoodClear(p);
+  const S=p.seats||[], door=gwFreePt(GW_OUT);
+  p.members.forEach((n,k)=>{ if(!gwAlive(n)) return;
+    const sat=!!n.__seated;
+    setTimeout(()=>{ if(!gwAlive(n)) return;
+      if(sat){ if(p.bar){ if(p.stools && p.stools[k]) gwStandStool(n,p.stools[k]); } else if(S[k]) gwSeatsStand(n,S[k]); }
+      try{ n.play("Idle"); }catch(e){}
+      let gone=false;
+      const fin=()=>{ if(gone) return; gone=true; clearInterval(chk); try{ n.dispose(); }catch(e){} p.members=p.members.filter(m=>m!==n); if(!p.members.length) gwDrop(p); };
+      /* appena sono alla porta spariscono; dopo 45 s spariscono comunque (incastrati) */
+      const chk=setInterval(()=>{ try{ if(!gwAlive(n)) return fin(); const c=GT.C, q=n.carrier.position; if(Math.hypot(q.x-c.x-GW_OUT.x,q.z-c.z-GW_OUT.z)<1.0) fin(); }catch(e){ fin(); } },250);
+      setTimeout(()=>{ if(!gone) fin(); },45000+k*1500);
+      try{ npcWalkSeq(n,[()=>gwV(door)],0.5,fin,GT_DEF.area,fin,{ path:true, detour:true, speed:1.3, people:true, unstick:true }); }catch(e){ fin(); } },300+k*1500); });
+  (p.seats||[]).forEach(s=>{ if(s && s.taken===p.id) s.taken=null; });
+  (p.stools||[]).forEach(q=>{ if(q.taken===p.id) q.taken=null; }); }
+/* i tre clienti fissi (Ms. Lane, i signori Hughes) si alzano e se ne vanno come gli altri (dwInitLeave) */
+function gwInitLeave(now){
+  if(GW.initDone) return;
+  const G=(GT.guests||[]).filter(n=>gwAlive(n) && n.__seated);
+  if(!G.length){ GW.initDone=true; return; }
+  if(!GW.initT) GW.initT=now+GW_STAY+Math.random()*2*60000;
+  const crowd=GW.parties.some(q=>q.full||q.st==="waitq"||q.st==="host");
+  if(now<GW.initT && !crowd) return;
+  GW.initDone=true;
+  const seats=G.map(n=>GT.seats.find(s=>s.taken===n.id));
+  const p={ id:"gwinit", size:G.length, members:G.slice(), seats, tables:[], st:"eating", food:G.map(n=>n.__food).filter(Boolean) };
+  seats.forEach(s=>{ if(s) s.taken=p.id; });
+  GT.guests=[]; GW.parties.push(p); gwLeave(p); }
+function gwTalk(n){
+  const p=n.__gwP;
+  if(p && (p.st==="wait"||p.st==="eating"||p.st==="serving"||p.st==="billing")){ if(typeof tableGuestBusy==="function" && tableGuestBusy(n,"\u{1F33F}","Guest","food")) return; }
+  const full=p && p.full;
+  DialogueBox.open({ npc:n, icon:"\u{1F33F}", sub:"Guest",
+    text:full?"Hello! We're looking for a table, but they're all busy.":(p&&p.bar?"Good morning! A little drink before the day starts.":(p&&p.st!=="walk"&&p.st!=="host"&&p.st!=="waitq"?"Good evening! This place is lovely.":"Hello! We're here for a table.")),
+    italian:"", buttons:[{ label:"OK!", cls:"primary", act:()=>{} }] }); }
+/* si entra nella sala: camerieri e maitre al loro posto, i gruppi a meta' di un'azione ripartono da uno stato sicuro */
+function gwEnter(){
+  GW.busy={}; GW.hostBusy=false;
+  try{ const C=GT.C; [[GT.waiter,GT_W1_L],[GT.w2,GT_W2_L],[GT.host,GT_HOST_L]].forEach(q=>{ const n=q[0]; if(!gwAlive(n)) return; try{ gtCarryOff(n); }catch(e){}
+      n.carrier.position.x=C.x+q[1].x; n.carrier.position.z=C.z+q[1].z; n.carrier.rotation.y=0; n.baseYaw=0; n.watch=true; n.__noPin=false; try{ n.play("Idle"); }catch(e){} }); }catch(e){}
+  GT.w2walk=null;
+  GW.parties.slice().forEach(p=>{
+    if(!p.members.length || p.members.some(n=>!gwAlive(n))){ gwDrop(p); return; }
+    if(p.st==="serving") p.st="wait"; else if(p.st==="billing") p.st="eating";
+    else if(p.st==="walk" || p.st==="host" || p.st==="leave") gwDrop(p); });
+  GW.nextT=Date.now()+12000; GW.on=false; }
+/* se un cameriere e' rimasto lontano dalla sua postazione (interrotto da te), torna */
+function gwStaffHomeTick(){
+  [GW_MARCO,GW_SOFIA].forEach(S=>{ const n=S.n(); if(!gwAlive(n) || !S.free() || n.__tray){ GW.idle[S.id]=0; return; }
+    const H=S.home(), C=GT.C, p=n.pos(), far=Math.hypot(p.x-C.x-H.x,p.z-C.z-H.z)>1.2;
+    if(!far){ GW.idle[S.id]=0; return; }
+    const now=Date.now(); if(!GW.idle[S.id]){ GW.idle[S.id]=now; return; }
+    if(now-GW.idle[S.id]<8000) return; GW.idle[S.id]=0;
+    if(S.id==="marco" && (GT.walking||GT.bar||GT.seat)) return;
+    gwRun(S,async()=>{}); }); }
+function gwTick(){
+  if(!gwHere()){ GW.on=false; return; }
+  const now=Date.now(), min=gtNowMin(), open=gtOpen(), door=gtDoorOpen();
+  try{ if(Presenza.acceso) GW.parties.forEach(q=>{ if(!q || q.st==="leave" || !q.seats || q.bar || !q.members.length) return;
+    if(q.seats.some(se=>se && classmateSeatedAt(se.x,se.z,0.6))) gwLeave(q); }); }catch(e){}   // un compagno seduto ha la precedenza
+  if(!door){ GW.parties.forEach(p=>{ if(p.st!=="leave") gwLeave(p); }); return; }              // alle 22 tutti fuori
+  try{ gwStaffHomeTick(); }catch(e){}
+  const late=min>=GW_BILL_FROM;
+  GW.parties.slice().forEach(p=>{
+    if(/^(wait|eating|serving|billing)$/.test(p.st)){
+      const since=now-(p.seatedAt||now);
+      if(!p.members.length || p.members.some(n=>!gwAlive(n))){ gwDrop(p); return; }
+      if(p.st==="eating" && since>=p.stayMs && (p.bar || !p.served || p.billed || late)){ gwLeave(p); return; }
+      if(p.billed && p.billT && p.st==="eating" && now-p.billT>=GW_BILL_LEAVE_MS){ gwLeave(p); return; }    // dopo il conto, via entro 30 s
+      if(p.st==="wait"){ const S=gwStaffFree(p.bar); if(S){ if(p.bar) gwBarServe(p,S); else gwServe(p,S); } }
+      else if(p.st==="eating" && p.served && !p.billed && !p.bar && (since>=p.stayMs*0.55 || late)){ const S=gwStaffFree(false); if(S) gwBill(p,S); } } });
+  /* in attesa del tavolo: appena ce n'e' uno libero Oliver li accompagna */
+  GW.parties.slice().forEach(p=>{ if(p.st!=="waitq") return;
+    if(!p.members.length){ gwDrop(p); return; }
+    if(min>=GW_LAST_ARRIVE+30){ gwLeave(p); return; }
+    const tabs=gwPick(p.size);
+    if(tabs && gwHostFree()){ gwTake(p,tabs); GW.hostBusy=true; p.st="walk"; const h=GT.host;
+      gwFace(h,p.lead.carrier.position.x,p.lead.carrier.position.z);
+      qSpeak(h,"Your table is ready! This way, please.").then(()=>gwEscort(p)).catch(()=>{}).then(()=>{ GW.hostBusy=false; }); }
+    else if(now-p.waitT>9*60000) gwLeave(p); });
+  if(!GW.on){ GW.on=true; GW.nextT=now+12000; }
+  try{ gwInitLeave(now); }catch(e){ console.warn("[gt ospiti]",e); }
+  const nP=GW.parties.filter(p=>!p.full && p.st!=="leave").length, nWalk=GW.parties.filter(p=>p.st==="walk"||p.st==="host").length;
+  if(now>=GW.nextT && nWalk<2 && nP<GW_MAXP+1 && ((open && min<GW_LAST_ARRIVE) || !open)){
+    const sp=gwV(GW_SPAWN), pl=player.position;
+    if(Math.hypot(sp.x-pl.x,sp.z-pl.z)<1.4 || NPCS.some(o=>o.area===GT_DEF.area && gwAlive(o) && Math.hypot(o.carrier.position.x-sp.x,o.carrier.position.z-sp.z)<1.0)){ GW.nextT=now+2000; return; }   // niente arrivi addosso a chi sta alla porta
+    gwArrive(); const g=window.__gwGap; GW.nextT=now+(g!=null?g:55000+Math.random()*50000); } }
+setInterval(()=>{ try{ gwTick(); }catch(e){ console.warn("[gt clienti]",e); } },1200);
+window.gwDiag=function(){ return { qui:gwHere(), aperto:gtOpen(), porta:gtDoorOpen(), gruppi:GW.parties.map(p=>p.st+":"+p.size+(p.bar?"b":"")), tavoliLiberi:gwFreeTables().length,
+  staff:{ marco:!!GW.busy.marco, sofia:!!GW.busy.sofia }, host:GW.hostBusy, prossimoTra_s:Math.round((GW.nextT-Date.now())/1000) }; };
 /* il promemoria vale anche fuori dal ristorante (il battito in sala parte solo dopo averla costruita) */
 setInterval(()=>{ try{ if(!GT.built) gtTick(); }catch(e){} },30000);
 
