@@ -66282,7 +66282,9 @@ scene.onPointerObservable.add(pi=>{
   tapMark.position.set(p.x,0.06,p.z); tapMark.setEnabled(true);
 });
 
-function clampArea(){ const c=area==="home"?HOME_C:(area==="cinema"?CINEMA_C:(area==="subway"?SUBWAY_C:
+function clampArea(){
+  if(area==="town" && typeof RIVER!=="undefined" && RIVER.zone(player.position.x,player.position.z)) return;   // v660: al fiume (x -6000) il confine di 148 m ti riportava in citta'
+  const c=area==="home"?HOME_C:(area==="cinema"?CINEMA_C:(area==="subway"?SUBWAY_C:
   (INTERIORS[area]?INTERIORS[area].center:new BABYLON.Vector3(0,0,0)))); const A=AREAS[area];
   const bx=(A.boundX!=null?A.boundX:A.bound), bz=(A.boundZ!=null?A.boundZ:A.bound);
   player.position.x=Math.max(c.x-bx,Math.min(c.x+bx,player.position.x));
@@ -85559,6 +85561,12 @@ function tlAutoTick(){
     const C=AUTO.car, PS=(C.povC&&C.povC.seat)||C.seat, e=tlAutoL2W(PS.x,tlAutoEyeRel(),PS.z+0.06);   // v519: gli occhi al posto di prima
     camera.setTarget(e,false,false,true);
     camera.radius=0.05; camera.alpha=tlSkyCamAlpha(h+AUTO.look.y); camera.beta=Math.PI/2-0.08+AUTO.look.p;
+    /* v660 (Giacomo: «in auto, con O, sfarfalla»): al fiume le coordinate sono a migliaia di metri e un raggio di 5 cm
+       e' piu' piccolo della precisione dei float: la direzione dello sguardo tremava. Il bersaglio si porta 3 m davanti agli
+       occhi e il raggio cresce di 3 m: la camera sta nello stesso punto, ma lo sguardo e' calcolato su 3 m e non su 5 cm. */
+    if(typeof RIVER!=="undefined" && RIVER.zone(root.position.x,root.position.z)){
+      const K=3, al=camera.alpha, be=camera.beta, dx=Math.cos(al)*Math.sin(be), dy=Math.cos(be), dz=Math.sin(al)*Math.sin(be);
+      camera.setTarget(new BABYLON.Vector3(e.x-dx*K,e.y-dy*K,e.z-dz*K),false,false,true); camera.alpha=al; camera.beta=be; camera.radius=0.05+K; }
   } else {
     const O=tlAutoOrbit();
     if(keys["arrowleft"]){ O.a+=1.4*dt; O.t=performance.now(); } if(keys["arrowright"]){ O.a-=1.4*dt; O.t=performance.now(); }
@@ -86010,6 +86018,10 @@ function _rvMats(){
   M.concrete=sidewalkMat("rvConc",6,6); M.concrete.diffuseTexture.uScale=M.concrete.diffuseTexture.vScale=1; M.concrete.diffuseColor=new BABYLON.Color3(0.50,0.50,0.52);
   [M.road,M.shoulder,M.grass,M.field,M.paving,M.concrete].forEach(m=>{ m.backFaceCulling=false; m.twoSidedLighting=true; });
   M.white=mat("rvWhite","#e9e9e2","#1a1a18"); M.yellow=mat("rvYellow","#e2b928","#221c05");
+  /* v660 (Giacomo: «con O sfarfalla»): in prima persona minZ = 3 cm e i piani della strada distano 2 cm: a 100 m il depth buffer
+     non li distingue e le righe lampeggiano. Ogni strato vince sul sotto con un offset di profondita' (zOffset), non con la quota. */
+  const zo=(m,k)=>{ m.zOffset=-k; m.zOffsetUnits=-k; };
+  zo(M.field,1); zo(M.shoulder,2); zo(M.road,4); zo(M.paving,6); zo(M.concrete,7); zo(M.white,9); zo(M.yellow,9);
   [M.white,M.yellow].forEach(m=>{ m.backFaceCulling=false; m.twoSidedLighting=true; });
   M.steel=mat("rvSteel","#8d949a"); M.sign=mat("rvSignPost","#5d6a73");
   /* il lampione: palo + braccio + testa. La testa e' una nightLight */
@@ -86146,9 +86158,9 @@ function _rvZone(){
   const stallA=i=>-31.2+2.6*i+1.3, STALL_B=44;
   for(let i=0;i<=24;i++){ const a=-31.2+2.6*i, p0=W(a,STALL_B-3.2), p1=W(a,STALL_B+3.2);
     const ln=BABYLON.MeshBuilder.CreateBox("rzLn",{width:0.12,height:0.02,depth:6.4},scene); ln.position.set((p0.x+p1.x)/2,0.095,(p0.z+p1.z)/2); ln.rotation.y=hE; ln.material=M.white; ln.parent=townRoot; ln.isPickable=false; Z.meshes.push(ln); }
-  RIVER.stall=Object.assign(W(stallA(12),STALL_B),{ h:hE });
-  const taken={ 11:1,12:1,13:1 }; let ci=0;
-  for(let i=0;i<24;i++){ if(taken[i]) continue; if(_rvRand(i,900)<0.5) continue; const p=W(stallA(i),STALL_B); try{ car(p.x,p.z,hE+(_rvRand(i,901)<0.5?0:Math.PI),ci++); }catch(e){} }
+  RIVER.stalls={ auto1:Object.assign(W(stallA(12),STALL_B),{ h:hE }), turbo:Object.assign(W(stallA(9),STALL_B),{ h:hE }) };   // ognuna il suo: Nelson 1 e The Beast non si sovrappongono
+  const taken={ 8:1,9:1,10:1,11:1,12:1,13:1 }; let ci=0;
+  for(let i=0;i<24;i++){ if(taken[i]) continue; if(_rvRand(i,900)<0.5) continue; const p=W(stallA(i),STALL_B); try{ car(p.x,p.z,hE+Math.PI/2+(_rvRand(i,901)<0.5?0:Math.PI),ci++); }catch(e){} }
   /* muretto della banchina (tutto il fronte) e acqua piu' in basso */
   { const wall=(a0,a1)=>{ const p0=W(a0,PROM_B1), p1=W(a1,PROM_B1), L=Math.hypot(p1.x-p0.x,p1.z-p0.z);
       const w=BABYLON.MeshBuilder.CreatePlane("rzQw",{width:Math.abs(a1-a0),height:1.0},scene); w.position.set((p0.x+p1.x)/2,QY-0.5,(p0.z+p1.z)/2); w.rotation.y=hE+Math.PI; w.material=M.concrete; w.parent=townRoot; w.isPickable=false; Z.meshes.push(w); };
@@ -86226,6 +86238,44 @@ function _rvTownRamp(){
 }
 function _rvRampPos(d,dir){          // d = metri percorsi sulla rampa; dir>0: verso ovest (andata)
   return dir>0 ? { x:-80-d, z:RAMP.z-2.75, h:-Math.PI/2 } : { x:-128+d, z:RAMP.z+2.75, h:Math.PI/2 }; }
+
+/* ---- COMPAGNI IN AUTOSTRADA (v660, fase 2): sorpassi ---------------------
+   Ognuno guida la SUA auto sul SUO schermo; il compagno e' un'auto-fantasma
+   messa dove dice di essere (Presenza, 2 campioni al secondo: a 100 km/h il
+   dato e' vecchio di 14-28 m). Quindi niente urti ne' contesa di corsia: la
+   regola e' simmetrica e a senso unico, decidono solo i dati di posizione:
+   · chi sta DIETRO e vuole andare piu' forte cambia corsia (verso lo
+     spartitraffico) se la corsia a fianco e' libera per ±16 m;
+   · chi non puo' (o non vuole) sorpassare segue alla velocita' dell'altro;
+   · a sorpasso fatto (l'altro e' 16 m dietro) rientra nella corsia lenta.
+   La posizione del compagno si legge dall'auto che Presenza disegna
+   (RIVER.peers); la velocita' e' la derivata del suo progresso sulla strada.
+   Il sorpasso dipende dalle risposte: il vt di ciascuno lo fanno le sue. */
+RIVER.peers=function(){ try{ return Presenza.autoPeers(); }catch(e){ return []; } };
+function _rvPeerStep(sMe,want){
+  const L=RIVER.peers(), d=RIVER.dir, offMe=-d*(3.25+3.5*RIVER.laneO), now=performance.now()/1000, P=_rvPath(), ST=RIVER.ST, near=[];
+  const i0=Math.max(0,Math.floor(sMe/ST)-40), i1=Math.min(P.n-2,Math.floor(sMe/ST)+40);
+  for(const C of L){ if(!C||!C.root||!C.root.position||(C.root.isEnabled&&!C.root.isEnabled())) continue; const q=C.root.position;
+    let bi=-1,bd=1e9; for(let i=i0;i<=i1;i++){ const dx=q.x-P.X[i], dz=q.z-P.Z[i], dd=dx*dx+dz*dz; if(dd<bd){ bd=dd; bi=i; } }
+    if(bi<0||bd>45*45) continue;
+    const h=P.H[bi], lat=(q.x-P.X[bi])*Math.cos(h)-(q.z-P.Z[bi])*Math.sin(h), sP=bi*ST;
+    if(lat*offMe<=0) continue;                                         // l'altra carreggiata
+    if(C.__rvS==null || now-C.__rvT>=0.3){
+      if(C.__rvS!=null){ const raw=Math.max(0,(sP-C.__rvS)/(now-C.__rvT)*d); C.__rvV=(C.__rvV==null)?raw:C.__rvV+(raw-C.__rvV)*0.5; }
+      C.__rvS=sP; C.__rvT=now; }
+    near.push({ ds:(sP-sMe)*d, pl:Math.max(0,Math.min(3,Math.round((Math.abs(lat)-3.25)/3.5))), v:(C.__rvV||0) }); }
+  let cap=1e9; const myLane=Math.round(RIVER.laneT);
+  const ahead=near.filter(n=>n.ds>0&&n.ds<45&&n.pl===myLane).sort((a,b)=>a.ds-b.ds)[0];
+  if(ahead){ const pk=ahead.v*3.6;
+    if(want>pk+4){ const tl=myLane>0?myLane-1:myLane+1;
+      if(!near.some(n=>n.pl===tl && Math.abs(n.ds)<16)){ RIVER.laneT=tl; RIVER.pass=true; try{ toast("\u{1F697} Overtaking! \u00b7 Sorpasso!",1600); }catch(e){} }
+      else cap=pk; }
+    else if(ahead.ds<22) cap=pk; }
+  if(RIVER.pass && Math.round(RIVER.laneT)<3){
+    const lastPl=Math.round(RIVER.laneT), still=near.some(n=>n.ds>-16 && n.ds<30 && n.pl===3);
+    if(!still && !near.some(n=>n.ds>-16 && n.ds<30 && n.pl===lastPl && false)){ RIVER.laneT=3; RIVER.pass=false; } }
+  else if(!near.length && RIVER.laneT!==3){ RIVER.laneT=3; RIVER.pass=false; }
+  return cap; }
 /* ---- il viaggio ---- */
 function _rvTopK(){ return tlAutoK().top; }
 function RIVER_fare(){ return RIVER.FARE[AUTO.fid]||RIVER.FARE.auto1; }
@@ -86291,6 +86341,7 @@ function _rvTick(){
   const remain=RIVER.TOT-RIVER.p, left=Math.max(6,RIVER.CAPS-RIVER.t), need=remain/left*3.6;     // il tetto dei 6 minuti
   if(!ramp && need>target) target=Math.min(kmCap,need*1.05);
   target=Math.min(target,Math.max(RIVER.MINK,curve));
+  if(!ramp){ const pc=_rvPeerStep(s,target); if(pc<target) target=Math.max(RIVER.MINK,pc); }          // v660: compagni davanti
   const tv=target/3.6, dv=tv-RIVER.v; RIVER.v+=Math.max(-7*dt,Math.min(3.6*dt,dv));
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
   RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
@@ -86311,7 +86362,7 @@ function _rvStop(){ RIVER.on=false; if(RIVER.obs){ scene.onBeforeRenderObservabl
 function _rvArrive(){
   _rvStop(); const C=AUTO.car, tc=C.tc, F=tlAutoF(); AUTO.phase="arrive"; tc.cv=0;
   if(RIVER.dir>0){
-    const Z=_rvZone(), st=RIVER.stall, root=C.root, A=new BABYLON.Vector3(root.position.x,0,root.position.z), P3=new BABYLON.Vector3(st.x,0,st.z), f=new BABYLON.Vector3(Math.sin(Z.hE),0,Math.cos(Z.hE));
+    const Z=_rvZone(), st=RIVER.stalls[F.id]||RIVER.stalls.auto1, root=C.root, A=new BABYLON.Vector3(root.position.x,0,root.position.z), P3=new BABYLON.Vector3(st.x,0,st.z), f=new BABYLON.Vector3(Math.sin(Z.hE),0,Math.cos(Z.hE));
     tlAutoCurve(A, A.add(f.scale(16)), P3.subtract(f.scale(16)), P3, 5200, true, ()=>{
       root.rotation.y=Z.hE+TRAFFIC_YAW; root.position.x=st.x; root.position.z=st.z; tc.cv=0;
       F.spot={ x:st.x, z:st.z };
@@ -100437,7 +100488,7 @@ const Presenza=(function(){
       lista.push({k:k, e:e, d:Math.hypot(player.position.x-q.x, player.position.z-q.z)});
     }
     lista.sort(function(a,b){ return a.d-b.d; });
-    const dentro=lista.slice(0,PRES_MAX).filter(function(o){ return o.d<PRES_CULL; });
+    const dentro=lista.slice(0,PRES_MAX).filter(function(o){ return o.d<((typeof RIVER!=="undefined" && RIVER.zone(player.position.x,player.position.z))?150:PRES_CULL); });   // v660: in autostrada si vedono da piu' lontano
     const vuole=Object.create(null);
     dentro.forEach(function(o){ vuole[o.k]=1; });
     for(const k in peers) if(peers[k].corpo && !vuole[k]) _rilascia(peers[k]);
@@ -100572,7 +100623,7 @@ const Presenza=(function(){
       const e=peers[k], b=e.corpo; if(!b) continue;
       const q=dove(e);
       const vis=(_zv(e)===area) &&
-        Math.hypot(player.position.x-q.x, player.position.z-q.z)<PRES_CULL;
+        Math.hypot(player.position.x-q.x, player.position.z-q.z)<((typeof RIVER!=="undefined" && RIVER.zone(player.position.x,player.position.z))?150:PRES_CULL);
       if(vis!==e.vista){ e.vista=vis;
         try{ b.carrier.setEnabled(vis); }catch(err){}
         if(!vis){ b.anim=null; if(b.cur){ try{ b.cur.stop(); }catch(err){} b.cur=null; } } }
