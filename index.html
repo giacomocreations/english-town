@@ -13913,14 +13913,15 @@ function dinerTakeawayPay(n,food,drink){
    risponde solo la piu' vicina */
 function dinerNearestSeat(){ const p=player.position; let b=null, bd=1e9;
   DINER.seats.forEach(q=>{ if(q.taken || !q.inter) return; const d=Math.hypot(q.x-p.x,q.z-p.z); if(d<bd){ bd=d; b=q; } }); return b; }
+function _dinerWorking(){ try{ return !!(typeof _dwOn==='function' && _dwOn() && SHIFT.on); }catch(e){ return false; } }
 function dinerSeatInteracts(){
   DINER.seats.forEach((s,i)=>{ if(s.taken) return;
     s.inter=addInteract({ id:"diner_seat_"+i, area:"town", radius:1.25,
       pos:()=>new BABYLON.Vector3(s.x,0,s.z),
-      prompt:()=>(dinerNearestSeat()!==s)?'':!dinerOpen()?'\u{1F319} The diner is closed now'
+      prompt:()=>(dinerNearestSeat()!==s || _dinerWorking())?'':!dinerOpen()?'\u{1F319} The diner is closed now'
         :dinerSeatTaken(s)?'\u{1FA91} This seat is taken'
         :(dinerTableMates(s).length?'Press <b>P</b> to ask: <b>can I sit here?</b>':'Press <b>P</b> to <b>sit down</b>'),
-      interact:()=>dinerSit(s) });
+      interact:()=>{ if(_dinerWorking()) return; dinerSit(s); } });   // 13 dic: in turno la P sulle sedie libere non ruba quella dei clienti
   });
   /* mentre sei seduto: una sola E, sempre la piu' vicina (e' su di te) */
   DINER.meInter=addInteract({ id:"diner_me", area:"town", radius:3.0, enabled:false, prio:-2, solo:true,
@@ -14591,9 +14592,11 @@ function svcDinerFallback(H,why){ if(DINER.human!==H) return; const st=H.st; svc
   else if(st==="o") svcDinerRayServe();
   else if(st==="b") { DINER.st="eating2"; dinerBill(); } }
 /* si e' seduto: il cameriere compagno lo saluta */
+/* 13 dic (Giacomo: «era segnato il tavolo sbagliato: diceva 3, i clienti erano al 4»): il numero NON si fida del posto registrato ma del tavolo (cartellino) PIU' VICINO alla posizione reale di chi e' seduto, lo stesso che si vede in sala */
+function dinerTableNoAt(x,z){ let b=0,bd=1e9; try{ DINER.tables.forEach((t,i)=>{ const d=Math.hypot(t.x-x,t.z-z); if(d<bd){ bd=d; b=(t.i!=null?t.i:i)+1; } }); }catch(e){ return 0; } return bd<6?b:0; }
 function svcDinerStart(W){
   const H=DINER.human={ key:W.key, seq:(++SVC.seq)%1000, st:"t", pn:{ name:svcName(W.key) } };
-  H.tab=(DINER.seat&&DINER.seat.t&&DINER.seat.t.i!=null)?DINER.seat.t.i+1:0;
+  H.tab=dinerTableNoAt(player.position.x,player.position.z) || ((DINER.seat&&DINER.seat.t&&DINER.seat.t.i!=null)?DINER.seat.t.i+1:0);
   svcPost("t"+H.key+":"+H.tab+"#"+H.seq,60000);
   H.t1=setTimeout(()=>{ if(DINER.human===H && H.st==="t") svcDinerFallback(H); },25000);
   toast("\u{1F64B} Table "+H.tab+" \u2014 "+H.pn.name+" is your waiter today! Wait a moment… · Il tuo cameriere è un compagno: aspetta che ti saluti",5200); }
@@ -14646,8 +14649,9 @@ function svcSet(k,st){ const O=SVC.orders[k]; if(!O) return; O.st=st; O.t=Date.n
 function svcBusy(k){ return Object.keys(SVC.orders).some(x=>x!==k && /^(greeted|ordered|kitchen|dkit|dserve|deat|bill|paying)$/.test(SVC.orders[x].st)); }
 function svcOnT(from,seq,tab){ const O=SVC.orders[from];
   if(O && O.seq===seq) return;
-  SVC.orders[from]={ seq:seq, st:"wait", slip:{}, t:Date.now(), tab:parseInt(tab,10)||0 };
-  toast("\u{1F64B} A classmate is waiting at table "+(parseInt(tab,10)||"?")+"! Go and greet them (P). · Un compagno aspetta al tavolo: vai a salutarlo",5200); svcTicket(); }
+  let tb=parseInt(tab,10)||0; try{ const v=Presenza.vicini().find(q=>q.key===from); if(v){ const m=dinerTableNoAt(v.x,v.z); if(m) tb=m; } }catch(e){}   // dove siede DAVVERO, non quanto dichiarato
+  SVC.orders[from]={ seq:seq, st:"wait", slip:{}, t:Date.now(), tab:tb };
+  toast("\u{1F64B} A classmate is waiting at table "+(tb||"?")+"! Go and greet them (P). · Un compagno aspetta al tavolo: vai a salutarlo",5200); svcTicket(); }
 function svcOnO(from,seq,codes){ const O=SVC.orders[from]; if(!O || O.seq!==seq || O.slip.__got) return;
   O.slip=svcDec(codes); O.slip.__got=1; svcSet(from,"ordered");
   toast("\u{1F4DD} The order is in! Press P on your classmate to write it. · L'ordine è arrivato: premi P sul compagno",5200); }
@@ -79777,7 +79781,7 @@ function dwCheckTable(n,p){
       else dwCall(n,"Everything's lovely, thank you! We'd like to stay a little longer."); } }); }
 function dwTalk(n){
   const p=n.__dwP;
-  if(p && SHIFT.cust && SHIFT.cust.p===p && n===p.lead){ jobCustTalk(true); return; }
+  if(p && SHIFT.cust && SHIFT.cust.p===p){ jobCustTalk(true); return; }   // 13 dic: qualunque membro del gruppo del tuo turno (non solo il primo) apre il servizio
   if(p && _dwOn() && SHIFT.on && !SHIFT.cust && p.billed && p.st==="eating"){ dwCheckTable(n,p); return; }
   if(p && (p.st==="seated"||p.st==="eating"||p.st==="wait")){ if(typeof tableGuestBusy==="function" && tableGuestBusy(n,"\u{1F354}","Customer","food")) return; }
   const full=p && p.full;
@@ -79980,8 +79984,8 @@ function dwShiftSeated(p){
   const cust={ dnr:true, p, n:p.lead, def:p.def, st:"wait", t0:0, errs:0, idle:0, cash:p.cash, y:_jobYear(), tw:{}, price:0, byePre:"", atPos:true, size:p.size };
   if(window.__jobCash!=null) cust.cash=!!window.__jobCash;
   SHIFT.cust=cust; p.st="wait";
-  try{ const n=p.lead; if(n.inter){ n.inter.radius=3.2; n.inter.prio=0;
-      n.inter.prompt=()=>(SHIFT.cust===cust && JOB_TALK.test(cust.st)) ? 'Press <b>P</b> to <b>serve</b> '+p.def.name : ""; } }catch(er){}
+  try{ p.members.forEach(n=>{ if(n && n.inter){ n.inter.radius=3.2; n.inter.prio=0;
+      n.inter.prompt=()=>(SHIFT.cust===cust && JOB_TALK.test(cust.st)) ? 'Press <b>P</b> to <b>serve</b> '+p.def.name : ""; } }); }catch(er){}
   jobHud();
   toast("\u{1F64B} A table is waiting! · Un tavolo ti aspetta: vai a salutarlo (P).",3500); }
 function dwShiftFull(p){                                  // il tuo cliente non trova tavoli: gli dici di prenotare/tornare dopo
