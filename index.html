@@ -14742,7 +14742,7 @@ function svcOnP(from,seq,tip36){ const O=SVC.orders[from]; if(!O || O.seq!==seq 
   delete SVC.orders[from]; svcPost("",0); svcTicket(); try{ svcTurnoSync(); }catch(e){} }
 function svcRicevi(from,txt){
   let m;
-  if((m=/^([tobpgrscexynzkhwqaf])([0-9a-z]{7})(?::([0-9a-z-]{1,8}))?#(\d+)$/.exec(txt)) && m[2]===svcMe()){
+  if((m=/^([tobpgrscexynzkhwqaf])([0-9a-z]{7})(?::([0-9a-zA-Z-]{1,24}))?#(\d+)$/.exec(txt)) && m[2]===svcMe()){
     const t=m[1], d=m[3]||"", n=m[4];
     if(svkRicevi(t,from,n,d)) return;
     if(t==="t" && svcDwOn()) svcOnT(from,n,d);
@@ -14887,7 +14887,7 @@ function svkGreetCode(v){ v=String(v||"").toLowerCase();
   if(/ready to order/.test(v)) return "d"; if(/can i help|what can i do/.test(v)) return "c"; if(/can i get/.test(v)) return "b"; return "a"; }
 const SVK_ALL=()=>CJ_DRINKS.concat(CJ_FOOD);
 function svkSiteLetter(site){ return site==="airport"?"a":"c"; }
-function svkMyLetter(){ try{ if(SHIFT.on && _jobCafe()) return svkSiteLetter(CJ.site); }catch(e){} return ""; }
+function svkMyLetter(){ try{ if(!SHIFT.on) return ""; if(_jobCafe()) return svkSiteLetter(CJ.site); if(_jobMarket()) return "m"; }catch(e){} return ""; }
 function svkOn(){ try{ if(!Presenza.acceso) return false; }catch(e){ return false; } return !!svkMyLetter(); }
 function svkFind(key){ if(SHIFT.cust && SHIFT.cust.peer===key) return SHIFT.cust; return (SHIFT.queue||[]).find(c=>c && c.peer===key)||null; }
 function svkPost(cust,t,data,ms){ svcPost(t+cust.peer+(data!=null&&data!==""?":"+data:"")+"#"+cust.pseq, ms||600000); }
@@ -14900,14 +14900,37 @@ function svkMakeCust(from,seq){
     helped:false, fetchT:0, idle:0, price:0, cash:false, n, door:null, tw:{}, c:{ pl:false }, it:{ en:"" }, hv:null, exact:"",
     sz:"", size:0, sizeOn:false, byePre:"", atPos:true, pa:{}, lines:[] }; }
 function svkOnK(from,seq,d){
-  if(d!==svkMyLetter()) return;
+  const L=d.charAt(0), pay=d.slice(1); if(L!==svkMyLetter()) return;
   const old=svkFind(from); if(old){ if(old.pseq===seq) return; svkDrop(old,true); }
-  const cust=svkMakeCust(from,seq), nm=cust.def.name;
+  const cust=L==="m" ? svmMakeCust(from,seq,pay) : svkMakeCust(from,seq); if(!cust) return;
+  const nm=cust.def.name, where=L==="m"?"checkout":"counter";
   if(!SHIFT.cust){ SHIFT.cust=cust; cust.st="wait"; try{ SFX.bell(); }catch(e){}
-    toast("\u{1F64B} "+nm+" (a classmate) is waiting at the counter! Greet them (P). · Un compagno ti aspetta al bancone: salutalo",5200); }
+    toast("\u{1F64B} "+nm+" (a classmate) is waiting at the "+where+"! Greet them (P). · Un compagno ti aspetta: salutalo",5200); }
   else { cust.st="next"; SHIFT.queue.push(cust);
     toast("\u{1F9CD} "+nm+" (a classmate) is in the queue: serve them after this customer. · Un compagno è in fila: tocca a lui dopo questo cliente",5200); }
   try{ jobHud(); }catch(e){} try{ svcTurnoSync(); }catch(e){} }
+/* 🛒 il Market: la spesa del compagno arriva come codici (un carattere per prodotto) */
+const SVM_B62="0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+let _svmCat=null;
+function svmCat(){ if(_svmCat) return _svmCat; const L=[];
+  try{ MARKET_GOODS_SHELF.forEach(g=>{ const k=g.en+"|"+(g.brand||""); if(L.indexOf(k)<0) L.push(k); }); }catch(e){}
+  Object.keys(MARKET.prices).forEach(k=>{ if(L.indexOf(k+"|")<0) L.push(k+"|"); });
+  return (_svmCat=L); }
+function svmCode(e){ const i=svmCat().indexOf(e.en+"|"+(e.brand||"")); return i>=0 && i<62 ? SVM_B62.charAt(i) : null; }
+function svmGood(ch){ const k=svmCat()[SVM_B62.indexOf(ch)]; if(!k) return null; const en=k.split("|")[0], br=k.split("|")[1]||"";
+  try{ const g=MARKET.goods.find(x=>x.en===en && (x.brand||"")===br); if(g) return g; }catch(e){}
+  return br ? { en, brand:br } : { en }; }
+function svmMakeCust(from,seq,pay){
+  const goods=String(pay||"").split("").map(svmGood).filter(Boolean); if(!goods.length) return null;
+  const c=svkMakeCust(from,seq); delete c.cafe; c.mkt=true;
+  c.e={ goods, belt:goods.slice(), scanned:0, n:c.n, def:c.def, bagYes:false, st:"order" }; c.bagYes=false;
+  return c; }
+const SVM_GREET={ a:"Hello! Did you find everything you need?", b:"Hi! Did you get everything?", c:"Hello! How are you?", d:"Next, please! Hello!" };
+function svmGreetCode(v){ v=String(v||"").toLowerCase(); if(/how are you/.test(v)) return "c"; if(/next/.test(v)) return "d"; if(/find|found|everything you need/.test(v)) return "a"; if(/get (everything|all)|got everything|is that all/.test(v)) return "b"; return "a"; }
+/* chi aspetta in fila (compagno) passa al bancone appena si libera (al Market non c'e' la fila del caffe') */
+setInterval(()=>{ try{ if(!SHIFT.on || SHIFT.cust || !SHIFT.queue.length || !SHIFT.queue[0].peer || _jobCafe()) return;
+  const c=SHIFT.queue.shift(); SHIFT.cust=c; c.st="wait"; try{ SFX.bell(); }catch(e){}
+  toast("\u{1F64B} "+c.def.name+" (a classmate) is next! Greet them (P). · Tocca al compagno: salutalo",4600); jobHud(); }catch(e){} },1000);
 /* il compagno se ne e' andato (gioco chiuso, uscito): via dal bancone o dalla fila */
 function svkDrop(cust,quiet){
   if(SHIFT.cust===cust){ try{ DialogueBox.close(); }catch(e){} try{ cjTrayClear(); }catch(e){} SHIFT.cust=null; if(SHIFT.queue.length) try{ _jobPromote(); }catch(e){} }
@@ -14926,32 +14949,33 @@ function svkOnW(cust,d){ if(cust.st!=="pord") return;
   toast("\u{1F4AC} "+cust.def.name+" is ordering: listen! · Il compagno ordina: ascolta",3000);
   cjOrder(); }
 /* le domande del barista: il cliente compagno risponde davvero */
-function svkQ(cust,q,cont){
+function svkQ(cust,q,cont,data){
   if(!cust || !cust.peer) return cont();
   if(cust.pa[q]) return cont();
   cust.pq={ q, cont, st:cust.st }; cust.st="pwait"; try{ DialogueBox.close(); }catch(e){}
-  svkPost(cust,"q",q+(q==="h"?String(Math.min(3,cust.y))+Math.round(cust.price||cjSum(cjAll(cust))).toString(36):""));
+  svkPost(cust,"q",q+(q==="h"?String(Math.min(3,cust.y))+Math.round(cust.price||(cust.cafe?cjSum(cjAll(cust)):0)).toString(36):(data||"")));
   try{ jobHud(); }catch(e){}
   toast("⏳ Wait for "+cust.def.name+"'s answer… · Aspetta la risposta del compagno",3200); }
 function svkOnA(cust,d){ const P=cust.pq; if(cust.st!=="pwait" || !P || d.charAt(0)!==P.q) return;
   const q=P.q, v=d.slice(1); cust.pa[q]=1; cust.pq=null; cust.st=P.st; svcPost("",0);
   if(q==="m"){ const k=v==="-"?null:SVK_ALL()[parseInt(v,36)]; cust.more=k||null; }
   else if(q==="e"){ cust.eatIn=(v==="i"); }
+  else if(q==="b"){ cust.bagYes=(v==="y"); if(cust.e) cust.e.bagYes=cust.bagYes; }
   else if(q==="h"){ cust.cash=(v.charAt(0)==="c"); cust.howDone=true;
     const g=parseInt(v.slice(1),36)||0; if(cust.cash){ cust.noteP=Math.max(g,cust.price); cust.cashSay="Cash, please. Here's "+priceWords(cust.noteP)+"."; }
     cust.note=true; }                                                 // ha gia' pagato: niente mano sul bancone, si va al resto
   P.cont(); }
 /* 7 · la consegna: il vassoio va al compagno (sul SUO schermo compare sul bancone) */
-function svkServe(cust){ try{ cjTrayClear(); }catch(e){}
-  svkPost(cust,"f",cust.eatIn?"i":"t",60000); }
+function svkServe(cust){ try{ cjTrayClear(); }catch(e){} }
 /* il compagno cliente che non manda piu' segnali sparisce (come al diner) */
 setInterval(()=>{ try{ if(!SHIFT.on) return; const L=[SHIFT.cust].concat(SHIFT.queue||[]).filter(c=>c && c.peer); if(!L.length) return;
   L.forEach(c=>{ const cur=Presenza.servizio.corrente(c.peer);
     if(cur && cur.charAt(0)==="~") c.dead=0; else c.dead=(c.dead||0)+1;
     if(c.dead>=8 && c.st!=="out") svkDrop(c); }); }catch(e){} },2000);
 /* ---------------- CLIENTE (il compagno al bancone) ---------------- */
-function svkBarista(site){ try{ if(!Presenza.acceso || SHIFT.on) return null;
-  const L=Presenza.colleghi(svkSiteLetter(site));
+function svkBarista(site){ return svkCol(svkSiteLetter(site)); }
+function svkCol(letter){ try{ if(!Presenza.acceso || SHIFT.on) return null;
+  const L=Presenza.colleghi(letter);
   L.sort((a,b)=>Math.hypot(a.x-player.position.x,a.z-player.position.z)-Math.hypot(b.x-player.position.x,b.z-player.position.z));
   return L[0]||null; }catch(e){ return null; } }
 function svkCancel(){ const K=SVK.me; if(!K) return; clearTimeout(K.t1); SVK.me=null; svcStatus("");
@@ -14959,8 +14983,36 @@ function svkCancel(){ const K=SVK.me; if(!K) return; clearTimeout(K.t1); SVK.me=
 function svkTimer(K,ms){ clearTimeout(K.t1); K.t1=setTimeout(()=>{ if(SVK.me===K) svkFallback(K); },ms); }
 function svkFallback(K){ if(SVK.me!==K) return; const npc=K.npc, paid=K.paid; svkCancel(); try{ DialogueBox.close(); }catch(e){}
   toast("☕ Your classmate isn't answering: "+(npc.name||"the barista")+" will serve you! · Il compagno non risponde: ci pensa il barista",4600);
+  if(K.kind==="mkt"){ if(paid) svmFinish(K); else { SHOP.paying=false; shopCheckout(); } return; }
   if(paid){ try{ cafeServe(npc,K.o); }catch(e){} return; }
   _CAFE=cafeInit(npc); runCafeOrder(); }
+function svkMktStart(){
+  const W=svkCol("m"); if(!W || !SHOP.items.length || SHOP.items.length>20) return false;
+  const codes=SHOP.items.map(svmCode); if(codes.some(c=>c==null)) return false;
+  svkCancel();
+  const npc=(typeof ANNA!=="undefined")?ANNA:null, tot=SHOP.items.reduce((a,e)=>a+(mktPrice(e)||0),0);
+  const K=SVK.me={ kind:"mkt", key:W.key, seq:(++SVC.seq)%1000, st:"k", npc, name:svcName(W.key), got:{}, tot };
+  SHOP.paying=true; try{ shopTick(true); }catch(e){}
+  svcPost("k"+K.key+":m"+codes.join("")+"#"+K.seq,600000);
+  svkTimer(K,120000);
+  svcStatus("\u{1F6D2} <b>"+_escHtml(K.name)+"</b> (a classmate) is the cashier: wait for them to serve you…");
+  toast("\u{1F6D2} "+K.name+" is the cashier today! Wait for the greeting. · Alla cassa c'è un compagno: aspetta che ti saluti",5600);
+  return true; }
+/* la fine della spesa (come finish di shopCheckout) */
+function svmFinish(K){
+  const res=K.res, tot=K.tot, lines={}, names={};
+  SHOP.items.forEach(e=>{ const k=mktKey(e); lines[k]=(lines[k]||0)+1; names[k]=mktName(e); });
+  let rows=""; Object.keys(lines).forEach(k=>{ const q=lines[k], p=MARKET.prices[k]||0;
+    rows+="<tr><td style='text-align:left'>"+(q>1?q+" x ":"")+names[k]+"</td><td style='text-align:right'>"+gbp(p*q)+"</td></tr>"; });
+  if(K.bag) rows+="<tr><td style='text-align:left'>bag</td><td style='text-align:right'>"+gbp(0)+"</td></tr>";
+  const html="<div style='font:14px/1.5 ui-monospace,monospace;background:#fffef8;border:1px dashed #b9b2a0;padding:10px 14px;max-width:320px;margin:0 auto'>"
+    +"<div style='text-align:center;font-weight:700'>THE MARKET</div><hr><table style='width:100%;border-collapse:collapse'>"+rows+"</table><hr>"
+    +"<table style='width:100%'><tr><td style='text-align:left'><b>TOTAL</b></td><td style='text-align:right'><b>"+gbp(tot)+"</b></td></tr></table>"
+    +(payLinesHtml(tot,res)||"")+"</div>";
+  try{ Stars.awardShopping(true); refreshStarHud(true); }catch(e){}
+  try{ sbagGive(SHOP.items); }catch(e){}
+  SHOP.paying=false; try{ shopReturnCart(); marketRestock(); marketDisplay(["THE MARKET","Welcome!"]); shopTick(true); }catch(e){}
+  return html; }
 function svkCafeStart(npc){
   const site=(typeof cqSiteOf==="function")?cqSiteOf(npc):null; if(!site) return false;
   const W=svkBarista(site); if(!W) return false;
@@ -14988,8 +15040,13 @@ function svkOrder(K,di,fi){ if(SVK.me!==K) return;
   svcStatus("⏳ <b>"+_escHtml(K.name)+"</b> is writing down your order…"); }
 /* le domande del barista */
 function svkAsk(K,d){ const q=d.charAt(0); if(K.got[q]) return; K.got[q]=1; svkTimer(K,300000);
-  const sub="☕ "+K.name+" · your barista", npc=_svkNpc(K);
-  const ans=v=>{ svcPost("a"+K.key+":"+q+v+"#"+K.seq,600000); svcStatus("⏳ <b>"+_escHtml(K.name)+"</b> is preparing your order…"); };
+  const mk=K.kind==="mkt", sub=(mk?"\u{1F6D2} "+K.name+" · your cashier":"☕ "+K.name+" · your barista"), npc={ name:K.name, sub:mk?"Cashier":"Barista" };
+  const ans=v=>{ svcPost("a"+K.key+":"+q+v+"#"+K.seq,600000); svcStatus("⏳ <b>"+_escHtml(K.name)+"</b> "+(mk?"is serving you…":"is preparing your order…")); };
+  if(q==="g"){ const c=d.charAt(1)||"a";
+    DialogueBox.open({ npc, icon:"\u{1F6D2}", sub, text:SVM_GREET[c]||SVM_GREET.a, italian:"Il cassiere (un compagno) ti saluta: rispondigli.",
+      choices:(c==="c"?["I'm fine, thanks!","I'm fine, thank you. And you?"]:c==="d"?["Hello!","Hi! Thank you."]:["Yes, thank you.","Yes, thanks!"]).map(l=>({ label:l, act:()=>ans("y") })) }); return; }
+  if(q==="b"){ DialogueBox.open({ npc, icon:"\u{1F6CD}", sub, text:"Would you like a bag?", italian:"Il cassiere ti chiede se vuoi un sacchetto.",
+      choices:[{ label:"\u{1F6CD} Yes, please.", act:()=>{ K.bag=true; ans("y"); } },{ label:"\u{1F64C} No, thanks.", act:()=>{ K.bag=false; ans("n"); } }] }); return; }
   if(q==="m"){ const A=SVK_ALL(), have=[K.o.slip.drink,K.o.slip.food].filter(Boolean).map(v=>v.en);
     DialogueBox.open({ npc, icon:"☕", sub, text:"Anything else?", italian:"Il barista ti chiede se vuoi altro.",
       choices:A.map((k,i)=>({ k, i })).filter(x=>have.indexOf(CJ_ITEMS[x.k].en)<0).map(x=>({ label:"Yes, "+CJ_ITEMS[x.k].a+", please.", act:()=>{ K.extra=x.k;
@@ -14999,13 +15056,20 @@ function svkAsk(K,d){ const q=d.charAt(0); if(K.got[q]) return; K.got[q]=1; svkT
       choices:[{ label:"Eat in, please.", act:()=>ans("i") },{ label:"Take away, please.", act:()=>ans("t") }] }); return; }
   if(q==="h"){ const y=parseInt(d.charAt(1),10)||1, tot=parseInt(d.slice(2),36)||0; K.tot=tot;
     pricePick({ npc, icon:"\u{1F9FE}", sub, said:"That's "+priceWords(tot)+".", price:tot, next:()=>{
-      DialogueBox.open({ npc, icon:"\u{1F4B3}", sub, text:y>=3?"How would you like to pay?":"Cash or card?", italian:"Il barista ti chiede come paghi.",
+      DialogueBox.open({ npc, icon:"\u{1F4B3}", sub, text:y>=3?"How would you like to pay?":"Cash or card?", italian:"Ti chiede come paghi.",
         choices:[{ label:"Cash, please.", act:()=>pay(true) },{ label:y>=3?"By card, please.":"Card, please.", act:()=>pay(false) }] }); } });
-    const pay=cash=>moneyPay({ npc:K.npc, icon:"☕", sub:K.o.luogo.nome, tot, cash, what:K.o.luogo.nome, force:true, noChange:true, done:res=>{
+    const pay=cash=>moneyPay({ npc:K.npc, icon:mk?"\u{1F4B3}":"☕", sub:mk?"Checkout":K.o.luogo.nome, tot, cash, what:mk?"The Market":K.o.luogo.nome, force:true, noChange:true, done:res=>{
       K.paid=true; K.res=res; ans((cash?"c":"k")+Math.round((res&&res.given)||tot).toString(36)); } });
     return; } }
 /* 7 · l'ordine consegnato */
-function svkServed(K,d){ if(K.st==="f") return; K.st="f"; const npc=K.npc, o=K.o, tot=K.tot||Math.round(cafeTotale(o)*100), res=K.res;
+function svkServed(K,d){ if(K.st==="f") return;
+  if(K.kind==="mkt"){ K.st="f"; svkCancel(); svcPost("",0); const res=K.res, tot=K.tot, ch=res && res.method==="cash" ? (res.given||tot)-tot : 0;
+    const html=svmFinish(K);
+    DialogueBox.open({ npc:{ name:K.name, sub:"Cashier" }, icon:"\u{1F9FE}", sub:"\u{1F6D2} "+K.name+" — checkout",
+      text:(ch>0?"Here's your change: "+priceWords(ch)+". ":"")+"Thank you! Goodbye!", italian:"Il compagno ti ha servito: saluta.",
+      html, choices:[{ label:"\u{1F44B} Thanks, bye!", act:()=>{} },{ label:"\u{1F60A} You too, bye!", act:()=>{} }] });
+    return; }
+  K.st="f"; const npc=K.npc, o=K.o, tot=K.tot||Math.round(cafeTotale(o)*100), res=K.res;
   svkCancel(); svcPost("",0);
   let got=0; try{ got=Stars.awardCafeOrder(npcCardId(npc),"cafeOrder"); }catch(e){}
   const ch=res && res.method==="cash" ? (res.given||tot)-tot : 0;
@@ -33746,6 +33810,7 @@ function shopCheckout(again){
           DialogueBox.open({ npc:npc0, icon:"\u{1F6D2}", sub:"Checkout", text:"No problem! Come back another day.",
             italian:"Niente spesa: i prodotti tornano sugli scaffali.", buttons:[{ label:"Bye!", cls:"primary", act:()=>{} }] }); } });
       return; } }
+  if(!again){ try{ if(svkMktStart()) return; }catch(e){} }             // 13 dic: alla cassa c'e' un compagno
   SHOP.paying=true; shopTick(true);
   const npc=(typeof ANNA!=="undefined")?ANNA:null, tot=SHOP.items.reduce((a,e)=>a+(mktPrice(e)||0),0);
   const typed=yrEnglish();                               // anni 2-3: si scrive
@@ -76566,7 +76631,7 @@ document.addEventListener("pointerdown",e=>{ const g=e.target; if(g && g.closest
    toccata) nel passo in corso; a 30 s la lamentela (un errore), a 60 s se ne
    va. Al Market conta anche il cliente alla cassa che aspetta il saluto. */
 function jobWaitTick(cust){
-  if(cust.st==="out") return;
+  if(cust.st==="out" || cust.peer) return;                             // 13 dic: il compagno non se ne va per il silenzio
   /* 10 dic (Giacomo: «il customer che voleva cambiare un capo ha aspettato
      perche' ne ho preso un altro, e non si e' lamentato: deve farlo se aspetta
      e vede che ho preso qualcosa di sbagliato o ci metto piu' di 1 minuto»):
@@ -76953,7 +77018,7 @@ const JOB_POS_SPOT={ x:3.85, z:1.70 }, JOB_POS_UP={ x:4.18, z:1.70 }, JOB_POS_RE
    e solo li' sparisce */
 function jobCustExit(cust){
   setTimeout(_jobQueueGo,1500);                                       // 5c-6: chi guardava la merce si avvia al bancone
-  if(cust.peer){ if(SHIFT.cust===cust){ SHIFT.cust=null; if(SHIFT.queue.length) _jobPromote(); } try{ svcTurnoSync(); }catch(e){} jobHud(); return; }   // 13 dic: il compagno se ne va da solo, sul suo schermo
+  if(cust.peer){ svkPost(cust,"f","",60000); if(SHIFT.cust===cust){ SHIFT.cust=null; if(SHIFT.queue.length) _jobPromote(); } try{ svcTurnoSync(); }catch(e){} jobHud(); return; }   // 13 dic: il compagno se ne va da solo, sul suo schermo
   if(cust.cafe) return cjExit(cust);                                  // 5e: si siede a un tavolino o va via col sacchetto
   if(cust.mkt) return mjExit(cust);                                   // 9 dic: riprende il carrello ed esce
   if(cust.cin) return bxExit(cust);                                   // 12 dic: esce dal botteghino
@@ -79309,7 +79374,7 @@ setInterval(()=>{ try{
   const h=MQ.list[0];
   if(h && !h.me && h.st==="line" && h.at && h.spot===0 && !MQ.__blk){
     if(!shift) mqServe(h);
-    else if(SHIFT.on && !SHIFT.cust) mjTake(h); }
+    else if(SHIFT.on && !SHIFT.cust && !(SHIFT.queue||[]).some(c=>c && c.peer)) mjTake(h); }
 }catch(e){ console.warn("[fila market]",e); } },900);
 
 /* ---------- 💼 IL TURNO DA CASSIERE ---------- */
@@ -79381,6 +79446,7 @@ function mjGreet(){
     model:"Hello! Did you find everything you need?", hint:"Hello! <b>Did you find</b> everything you need?", onErr:_jobE,
     next:v=>{ v=String(v||"");
       const re=/how are you/.test(v) ? "I'm fine, thanks!" : /find|found|everything|got all|is that all/.test(v) ? "Yes, thanks!" : "Hello!";
+      if(cust.peer) return svkQ(cust,"g",()=>{ try{ cust.n.say(re); }catch(e){} mjScan(); },svmGreetCode(v));   // 13 dic: risponde il compagno
       try{ cust.n.say(re); }catch(e){} mjScan(); } }); }
 const MJ_HELLO_RE=/\b(hello|hi|hey|hiya|good (morning|afternoon|evening)|morning|afternoon)\b|did you find|have you found|did you get (everything|all)|have you got everything|is that (all|everything)|how are you|next,? please|can i help/;
 /* 3 · lo scanner: un pezzo alla volta */
@@ -79419,9 +79485,9 @@ function mjBagQ(){
     ok:v=>/would you like a( \w+)? bag|(do|would) you (want|need) a( \w+)? bag|(need|want) a( \w+)? bag|any bags?|bags? for you|a bag\b.*\?|^a bag/.test(v) && !/do you like a bag|would you like bag\b/.test(v),
     ph:"Would you like ...?", model:"Would you like a bag?",
     hint:"<b>Would you like a bag?</b>",
-    onErr:_jobE, next:()=>jobCustHow(cust.bagYes?"Yes, please.":"No, thanks. I've got one.") }); }
+    onErr:_jobE, next:()=>svkQ(cust,"b",()=>jobCustHow(cust.bagYes?"Yes, please.":"No, thanks. I've got one.")) }); }
 /* 6 · pagato: il sacchetto nel carrello, i saluti */
-function mjPaid(cust){ try{ mqBagMake(cust.e); }catch(er){} jobCustBye(); }
+function mjPaid(cust){ if(!cust.peer) try{ mqBagMake(cust.e); }catch(er){} jobCustBye(); }
 /* 7 · servito (o se ne va): riprende il carrello ed esce; tocca al prossimo */
 function mjExit(cust){
   const e=cust.e; if(SHIFT.cust===cust) SHIFT.cust=null; _jobNavOff(); jobHud();
