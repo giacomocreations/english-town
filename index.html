@@ -14029,7 +14029,7 @@ function dinerResit(){ const s=DINER.seat; if(!s) return;
    ritardo si paga lo stesso, ma senza stelle. */
 function dinerStand(silent){
   const s=DINER.seat; if(!s) return;
-  clearTimeout(DINER.timer); DINER.timer=null;
+  clearTimeout(DINER.timer); DINER.timer=null; try{ svcDinerCancel(); }catch(e){}
   eatStop(); DINER.eating=false;
   playerStand();
   player.position.set(s.standX,DINER.gy,s.standZ);
@@ -14388,9 +14388,11 @@ function dinerKitchen(){
       DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"No problem! Come back another day.",
         italian:"Niente ordine: torna un altro giorno.", buttons:[{ label:"Goodbye!", cls:"primary", act:()=>dinerStand() }] }); } });
   DINER.st="cooking";
-  DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:"Perfect! I'll be right back with your order.",
+  const HW=svcDinerWaiter();                       // 13 dic: un compagno di turno fa il cameriere
+  DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name, text:HW?"Perfect! Your waiter will bring your order.":"Perfect! I'll be right back with your order.",
     italian:"Perfetto! Torno subito con la tua ordinazione.", html:dinerSlipHtml(DINER.o,false),
     buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
+  if(HW){ svcDinerOrder(HW); return; }
   dinerWaiterHome(()=>dinerLater(2200,()=>{ dinerCarry(["drink","main","side"]); dinerWaiterTo(s.t,_dinerServeMain); }));
 }
 function _dinerServeMain(){
@@ -14512,6 +14514,7 @@ function _dinerPaidEnd(o,late,res){
   }
   const kind=(_dnYear()<=1)?"cafeOrderReady":(o.sbagli?"cafeOrderRetry":"cafeOrder");
   let got=0; try{ got=Stars.awardCafeOrder(npcCardId(w),kind); }catch(e){}
+  try{ svcDinerTip(o); }catch(e){}
   DINER.st="paid";
   DialogueBox.open({ npc:w, icon:"\u{1F354}", sub:DINER.name+" — paid"+(got>0?"  ⭐ +"+got:""),
     text:"Thank you! Have a nice day, and come back soon!",
@@ -14522,6 +14525,97 @@ function _dinerPaidEnd(o,late,res){
              { label:"Stay a bit", cls:"ghost", act:()=>{} }] });
   dinerWaiterHome();
 }
+/* =====================================================================
+   13 dic — SERVIRE E FARSI SERVIRE DAI COMPAGNI (Giacomo: «cosa succede se
+   entra un alunno che si siede e un altro e' il cameriere?»; «deve valere
+   per tutti i lavori»). Ognuno ha il SUO diner con Ray, quindi di norma il
+   cliente e' servito da Ray. Se pero' un compagno e' DI TURNO da cameriere
+   (Presenza.colleghi("d")), l'ordine va a lui:
+     cliente: ordina come sempre (menu, inglese), poi invece di Ray manda il
+              codice dell'ordine («~o<cameriere>:<codici>#n») e aspetta;
+     cameriere: vede il biglietto, va al tavolo del compagno (nel suo diner
+              il compagno e' seduto allo stesso posto), preme P e dice
+              «Here you are!»: «~s<cliente>#n» -> al cliente compaiono i piatti;
+              paga la tariffa del cliente subito (jobServed), e la mancia
+              arriva col conto («~p<cameriere>:<pence>#n»).
+   ⚠️ MAI BLOCCARE NESSUNO: senza «ricevuto» entro 20 s (o senza servizio
+   entro 3 minuti) il cliente torna a Ray come prima. Dolce e conto restano a
+   Ray. Gli altri lavori (cafe', negozi, cinema...) usano lo stesso canale:
+   basta un'altra lettera di turno (Presenza.turno) e un altro «servi». */
+const SVC={ turno:"", seq:0, seen:{}, orders:{}, tk:null };
+const SVC_KEYS=["drink","main","side","dessert"], SVC_CATS=["drinks","mains","sides","desserts"];
+function svcEnc(o){ return SVC_KEYS.map((k,i)=>{ const v=o&&o.slip&&o.slip[k], ix=v?DINER_MENU[SVC_CATS[i]].indexOf(v):-1; return ix<0?"-":ix.toString(36); }).join(""); }
+function svcDec(c){ const slip={}; SVC_KEYS.forEach((k,i)=>{ const ch=String(c||"").charAt(i); if(!ch || ch==="-") return;
+  const v=DINER_MENU[SVC_CATS[i]][parseInt(ch,36)]; if(v) slip[k]=v; }); return slip; }
+function svcMe(){ try{ return String(Presenza.io||""); }catch(e){ return ""; } }
+function svcName(key){ try{ return Presenza.nomeDi(key)||"your classmate"; }catch(e){ return "your classmate"; } }
+/* ---- cliente ---- */
+function svcDinerWaiter(){ try{ if(!Presenza.acceso || area!=="town" || !DINER.seat) return null;
+  if(typeof _dwOn==="function" && _dwOn() && SHIFT.on) return null;
+  const L=Presenza.colleghi("d"); return L.length?L[0]:null; }catch(e){ return null; } }
+function svcDinerCancel(){ const H=DINER.human; if(!H) return; clearInterval(H.iv); clearTimeout(H.tAck); clearTimeout(H.tMax); DINER.human=null; }
+function svcDinerFallback(H){ if(DINER.human!==H) return; svcDinerCancel();
+  const s=DINER.seat; if(!s) return;
+  toast("\u{1F354} The waiter is busy: Ray will bring it! · Il compagno non risponde: ci pensa Ray");
+  dinerWaiterHome(()=>dinerLater(1500,()=>{ dinerCarry(["drink","main","side"]); dinerWaiterTo(s.t,_dinerServeMain); })); }
+function svcDinerOrder(W){
+  const H=DINER.human={ key:W.key, seq:(++SVC.seq)%1000, ack:false };
+  const send=()=>{ if(DINER.human!==H || !DINER.seat) return; try{ Presenza.servizio.invia("o"+H.key+":"+svcEnc(DINER.o)+"#"+H.seq,9000); }catch(e){} };
+  send(); H.iv=setInterval(()=>{ if(!H.ack) send(); },5000);
+  H.tAck=setTimeout(()=>{ if(!H.ack) svcDinerFallback(H); },20000);
+  H.tMax=setTimeout(()=>svcDinerFallback(H),180000);
+  toast("\u{1F4DD} "+svcName(W.key)+" is your waiter today! · Il tuo cameriere oggi è un compagno: aspetta che ti porti l'ordine",5200); }
+function svcDinerServed(H,from){
+  const s=DINER.seat, o=DINER.o; svcDinerCancel(); if(!s || !o) return;
+  DINER.humanKey=from; _dinerServe(["drink","main","side"]); DINER.st="eating"; o.served=true;
+  toast("\u{1F37D}️ "+svcName(from)+": “Here you are. Enjoy your meal!”",4200);
+  dinerLater(9000,_dinerCheckBack); }
+function svcDinerTip(o){ const k=DINER.humanKey; if(!k) return; DINER.humanKey=null;
+  const tip=Math.max(0,Math.round(dinerTotal(o)*100*0.1));
+  try{ Presenza.servizio.invia("p"+k+":"+tip.toString(36)+"#"+((++SVC.seq)%1000),12000); }catch(e){} }
+/* ---- cameriere ---- */
+function svcDwOn(){ try{ if(!Presenza.acceso) return false; }catch(e){ return false; }   // solo con la presenza accesa
+  return typeof _dwOn==="function" && _dwOn() && SHIFT.on; }
+function svcTurnoSync(){ const want=svcDwOn()?"d":""; if(want===SVC.turno) return; SVC.turno=want;
+  try{ Presenza.turno(want); }catch(e){} if(!want){ SVC.orders={}; svcTicket(); } }
+function svcTicket(){
+  let el=SVC.tk; const L=Object.keys(SVC.orders).filter(k=>!SVC.orders[k].done);
+  if(!L.length){ if(el) el.style.display="none"; return; }
+  if(!el){ el=SVC.tk=document.createElement("div"); el.style.cssText="position:fixed;left:50%;bottom:92px;transform:translateX(-50%);z-index:60;background:#f7f5ef;color:#23262b;border:2px solid #c8323a;border-radius:12px;padding:8px 14px;font:600 14px Segoe UI,sans-serif;max-width:92vw;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none";
+    document.body.appendChild(el); }
+  el.style.display="block";
+  el.innerHTML=L.map(k=>{ const O=SVC.orders[k], names=SVC_KEYS.map(x=>O.slip[x]&&O.slip[x].en).filter(Boolean).join(", ");
+    return "\u{1F9FE} <b>"+_escHtml(svcName(k))+"</b>: "+_escHtml(names||"…")+" → go to the table and press <b>P</b>"; }).join("<br>"); }
+function svcOnOrder(from,rest){
+  const m=/^o([0-9a-z]{7}):([0-9a-z-]{4})#(\d+)$/.exec(rest); if(!m || m[1]!==svcMe() || !svcDwOn()) return;
+  const O=SVC.orders[from];
+  if(!O || O.seq!==m[3]){ SVC.orders[from]={ seq:m[3], slip:svcDec(m[2]), done:false, t:Date.now() };
+    toast("\u{1F9FE} New order from "+svcName(from)+"! Go to their table and serve it (P). · Nuovo ordine di un compagno: portaglielo al tavolo",5200); svcTicket(); }
+  if(!O || !O.done) try{ Presenza.servizio.invia("k"+from+"#"+m[3],9000); }catch(e){} }
+function svcOnAck(from,rest){ const H=DINER.human; if(!H || H.key!==from) return;
+  const m=/^k([0-9a-z]{7})#(\d+)$/.exec(rest); if(!m || m[1]!==svcMe() || m[2]!==String(H.seq)) return; H.ack=true; }
+function svcOnServed(from,rest){ const H=DINER.human; if(!H || H.key!==from) return;
+  const m=/^s([0-9a-z]{7})#(\d+)$/.exec(rest); if(!m || m[1]!==svcMe() || m[2]!==String(H.seq)) return; svcDinerServed(H,from); }
+function svcOnTip(from,rest){ const m=/^p([0-9a-z]{7}):([0-9a-z]{1,4})#(\d+)$/.exec(rest); if(!m || m[1]!==svcMe() || !SHIFT.on) return;
+  if(SVC.seen["p"+from]===m[3]) return; SVC.seen["p"+from]=m[3];
+  const tip=parseInt(m[2],36); if(!(tip>0) || tip>2000) return;
+  SHIFT.tips+=tip; try{ Wallet.earn(tip,"Tip · "+_jobSite().name,"job"); }catch(e){} try{ jobHud(); }catch(e){}
+  toast("\u{1F4B7} "+svcName(from)+" left you a tip: "+gbp(tip)+"!",4200); }
+function svcPeerPrompt(key,n){ const O=SVC.orders[key]; if(!O || O.done || !svcDwOn()) return "";
+  return "<b>P</b> — \u{1F37D}️ serve "+(n||"your classmate")+" (order ready)"; }
+function svcPeerAct(key){ const O=SVC.orders[key]; if(!O || O.done || !svcDwOn()) return false;
+  const nm=svcName(key);
+  shopLine({ npc:{ name:nm }, icon:"\u{1F37D}️", sub:_JOB_SUB, text:"\u{1F4AC} Your turn! Serve "+nm+"'s order.", last:true,
+    italian:"Porta l'ordine al compagno e digli: «Here you are. Enjoy your meal!»",
+    right:["Here you are. Enjoy your meal!"], wrong:["Take it.","You eat now."],
+    ok:v=>/here (you are|it is|is)|enjoy/.test(v), ph:"Here you are. ...", model:"Here you are. Enjoy your meal!",
+    hint:"<b>Here you are.</b> <b>Enjoy your meal!</b>", onErr:()=>false,
+    next:()=>{ try{ DialogueBox.close(); }catch(e){}
+      if(O.done) return; O.done=true; svcTicket();
+      try{ Presenza.servizio.invia("s"+key+"#"+O.seq,25000); }catch(e){}
+      try{ jobServed(0); }catch(e){}
+      toast("✅ Served! "+nm+" will pay at the end of the meal. · Servito!",3200); } });
+  return true; }
 /* la E su di te mentre sei seduto */
 function dinerMePrompt(){
   const st=DINER.st;
@@ -79904,7 +79998,8 @@ function dwInit(){
     prompt:()=>'\u{1F373} Press <b>P</b> to <b>pick up the tray</b>', interact:()=>dwPass() });
   Object.defineProperty(DW.pass,"enabled",{ get:()=>_dwOn() && !!SHIFT.cust && SHIFT.cust.st==="dkit", set:()=>{}, configurable:true }); }
 /* il camice bianco di Ray mentre sei in turno; chi esce col vassoio viene rincorso e licenziato */
-function dwUniformSync(){ const want=!!(_dwOn() && SHIFT.on); if(!!window.__uniform===want) return;
+function dwUniformSync(){ try{ svcTurnoSync(); }catch(e){}
+  const want=!!(_dwOn() && SHIFT.on); if(!!window.__uniform===want) return;
   window.__uniform=want?{ hood:"#f4f1ea", legs:"#23262b" }:null; try{ applyLook(); }catch(e){ console.warn("[camice]",e); } }
 /* in turno ti siedi: Ray viene a dirti di alzarti; se entro un minuto sei ancora li', sei licenziato */
 function dwSitWork(s){
@@ -98138,7 +98233,8 @@ const Presenza=(function(){
   let acceso=false, motivo="non avviato", classe="", mio="", pubblica=true, parla=true;
   let ref=null, radice=null, timer=null, t0=0;
   let ultimoInvio=0, ultimoStato="", ultimaScelta=0;
-  let mioM="", mioMt=0, mioSeq=0, ultimaFrase=0, ultimoId="";
+  let mioM="", mioMt=0, mioSeq=0, ultimaFrase=0, ultimoId="", mioTurno="";
+  const svcAscolto=[];   // 13 dic: chi ascolta i messaggi di servizio (« ~ »)
   let nInv=0, nRic=0, byteRic=0, nRifiutate=0, ultimoRifiuto="", kMax=PRES_K_MAX;
   const peers=Object.create(null);
   const corpi=[];
@@ -98302,6 +98398,7 @@ const Presenza=(function(){
       const w=s.w||"", o=s.o?(","+s.o):"";
       let q=((p+w+o).length<=48)?p+w+o:(((p+o).length<=48)?p+o:(((p+w).length<=48)?p+w:p));
       if(iv && (q+iv).length<=48) q+=iv;
+      { const tc=_turnoCampo(); if(tc && (q+tc).length<=48) q+=tc; }     // 13 dic: sono di turno
       /* 🛹 seduto con la tavola accanto: la vedono anche i compagni */
       try{ const rp=(typeof RIDE!=="undefined")?(RIDE.parked||RIDE.on):null; if(rp && (q+",v"+rp.code).length<=48) q+=",v"+rp.code; }catch(e){}
       try{ const rk=(typeof RIDE!=="undefined")?RIDE.racked:null; if(rk && rk.k>=0 && (q+",k"+rk.R.code+rk.k).length<=48) q+=",k"+rk.R.code+rk.k; }catch(e){}
@@ -98317,8 +98414,13 @@ const Presenza=(function(){
     try{ if(typeof RIDE!=="undefined" && RIDE.racked && RIDE.racked.k>=0) q+=",k"+RIDE.racked.R.code+RIDE.racked.k; }catch(e){}
     { const a=_inAutoCampo(); if(a) q+=a; }                             // 🚗 v616: sale o scende dalla sua auto
     { const g=_gtCampo(); if(g) q+=g; }                                   // 🌿 v625: i tavoli del suo gruppo
-    return (iv && (q+iv).length<=48)?q+iv:q;
+    q=(iv && (q+iv).length<=48)?q+iv:q;
+    { const tc=_turnoCampo(); if(tc && (q+tc).length<=48) q+=tc; }       // 13 dic: sono di turno
+    return q;
   }
+  /* 13 dic (Giacomo: «far servire gli alunni da compagni in ogni lavoro»): chi e' di turno
+     lo dice ai compagni con «,u<lavoro>» in coda a `p` (d = diner). I client vecchi lo ignorano. */
+  function _turnoCampo(){ return mioTurno?(",u"+mioTurno):""; }
   /* 🌿 v625 (Giacomo: «se uno prenota per piu' compagni, gli altri vengono
      fatti sedere agli altri tavoli»): chi ha prenotato per un gruppo ed e'
      in sala manda i tavoli del gruppo («,g» + gli indici, es. «,g45»). Il
@@ -98353,7 +98455,7 @@ const Presenza=(function(){
     if(!isFinite(x)||!isFinite(z)) return null;
     const m=/^s(-?\d{1,4})_(-?\d{1,4})([db]?)(c?)$/.exec(p[4]||"");
     /* dal sesto campo in poi: il cameriere (w...) e il tavolo (o... / c..., v309) */
-    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg="";
+    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg=""; let tu="";
     for(let i=4;i<p.length;i++){ const f=p[i]||""; let mm;
       if(!iv && (mm=/^i([0-9a-z]{1,8})$/.exec(f))){ iv=parseInt(mm[1],36)*SK_CYCLE; continue; }   // v309e: l'invito alla crew
       if(!ij && (mm=/^j([0-9a-z]{1,8})$/.exec(f))){ ij=parseInt(mm[1],36)*SK_CYCLE; continue; }   // 🛹 l'invito allo skate
@@ -98361,13 +98463,14 @@ const Presenza=(function(){
       if(!rk && (mm=/^k([1-9])([0-9])$/.exec(f))){ rk={ code:+mm[1], k:+mm[2] }; continue; }       // 🅿️ il suo monopattino parcheggiato
       if(!au && (mm=/^a([12])$/.exec(f))){ au=+mm[1]; continue; }                                  // 🚗 v616: nella sua auto
       if(!gg && (mm=/^g([0-7]{1,4})$/.exec(f))){ gg=mm[1]; continue; }                             // 🌿 v625: i tavoli del suo gruppo
+      if(!tu && (mm=/^u([a-z])$/.exec(f))){ tu=mm[1]; continue; }                                  // 13 dic: di turno al lavoro (d = diner)
       if(i<5) continue;
       if(!w && (mm=/^w(-?\d{1,4}(?:\.\d)?):(-?\d{1,4}(?:\.\d)?)$/.exec(f))) w=mm;
       else if(!ta && (mm=/^o([0-9a-u]{4})([0-3-])$/.exec(f))) ta={ k:"o", c:mm[1], cur:mm[2] };
       else if(!ta && (mm=/^c([0-7])([0-4])([0-4])([0-4])([01-])$/.exec(f))) ta={ k:"c", c:mm[1]+mm[2]+mm[3]+mm[4], cur:mm[5] }; }
     const d=/^d(\d{1,3})$/.exec(p[4]||"");            // v304: balla (fase in centesimi di battito)
     const mz=/^m([hbmsStar])(\d{1,3})(?:@(\d{2,3}))?$/.exec(p[4]||""); // v309: i passi (mossa, battiti x10, @bpm dello schiocco)
-    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), ride:rv, rack:rk, auto:au, gt:gg,
+    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), turno:tu, ride:rv, rack:rk, auto:au, gt:gg,
              balla:d?{ ph:+d[1]/100 }:null,
              mossa:mz?{ mv:_MOSSA_DA[mz[1]], sdir:(mz[1]==="S"?-1:1), b:+mz[2]/10, bpm:mz[3]?+mz[3]:0 }:null,
              siede:m?{ seat:+m[1]/100, gy:+m[2]/100, eat:m[3]||"", c:!!m[4], ta:ta }:null,
@@ -98444,6 +98547,7 @@ const Presenza=(function(){
     e.p0=q; e.p1=p; e.t0=ora; e.ricev=ora;
     if(!arriva) visto[key]=ora;                        // v495: l'ultima volta che c'era
     e.zona=String(v.a||"town");
+    e.turno=p.turno||"";                               // 13 dic: di turno al lavoro
     e.siede=p.siede;                                   // v302: seduto / mangia / beve
     e.balla=p.balla;                                   // v304: balla al concerto
     e.ride=p.ride||0;                                  // 🛹🛴 skate (1) / monopattino (2)
@@ -98474,9 +98578,12 @@ const Presenza=(function(){
     const mm=String(v.m||"");
     if(mm && mm!==e.m){
       e.m=mm;
+      if(mm.charAt(0)==="~"){ _svcRicevi(key, mm.slice(1)); }   // 13 dic: messaggio di servizio, non una frase
+      else {
       const pz=mm.split("#"), corpo=pz[0]||"", sq=pz[1]||"";
       const du=corpo.split(":"), fid=du[0]||"", sig=du[1]||"";
       if(frasePer(fid) && sq!==e.mseq){ e.mseq=sq; _sentito(key, e, fid, sig); }
+      }
     } else if(!mm){ e.m=""; }
     const nk=String(v.k||"");
     if(nk && nk!==e.look){
@@ -98833,8 +98940,9 @@ const Presenza=(function(){
       b.inter=addInteract({ area:area, radius:3.2, prio:1,
         pos:function(){ const q=dove(e); return { x:q.x, y:1.2, z:q.z }; },
         prompt:function(){ const n=_nomeDi(_chiaveDi(e));
+          try{ const sp=(typeof svcPeerPrompt==="function")?svcPeerPrompt(_chiaveDi(e),n):""; if(sp) return sp; }catch(err){}
           return "<b>P</b> \u2014 \u{1F4AC} parla" + (n?(" con "+n):"") ; },
-        interact:function(){ apriParlato(_chiaveDi(e)); } });
+        interact:function(){ try{ if(typeof svcPeerAct==="function" && svcPeerAct(_chiaveDi(e))) return; }catch(err){} apriParlato(_chiaveDi(e)); } });
     }
     b.inter.enabled=true;
   }
@@ -99550,6 +99658,26 @@ const Presenza=(function(){
     _invia(true);
     return "ok";
   }
+  /* ---- SERVIZIO FRA COMPAGNI (13 dic) ------------------------------------
+     Ordini, «servito» e mance viaggiano nello STESSO campo `m` delle frasi,
+     con un « ~ » davanti: nessuna regola nuova su Firebase, nessun testo
+     libero (solo codici del menu). Vive piu' di una frase (vita, ms) e ogni
+     messaggio sostituisce il precedente: chi ascolta deduplica col numero. */
+  function _svcRicevi(key, txt){
+    for(let i=0;i<svcAscolto.length;i++){ try{ svcAscolto[i](key, txt); }catch(err){ console.warn("[servizio]",err); } }
+  }
+  function _svcInvia(txt, vita){
+    if(!acceso || !ref || !pubblica) return false;
+    txt="~"+String(txt||""); if(txt.length>40) return false;
+    mioM=txt; mioMt=Date.now()+Math.max(0,(vita||TALK_VITA)-TALK_VITA);
+    _invia(true); return true;
+  }
+  function _svcTurno(c){ c=/^[a-z]$/.test(c||"")?c:""; if(c===mioTurno) return; mioTurno=c; ultimoStato=""; if(acceso) _invia(true); }
+  function _svcColleghi(c){
+    const o=[]; for(const k in peers){ const e=peers[k]; if(e.prof || e.turno!==c || e.zona!==area) continue;
+      const q=dove(e); o.push({ key:k, x:q.x, z:q.z, nome:_nomeDi(k) }); }
+    return o;
+  }
   function chiudi(){ try{ if(ref) ref.remove(); }catch(e){}
     multi.forEach(function(x){ try{ x.ref.remove(); }catch(e){} }); }
   /* v404 — IL DOCENTE IN TUTTE LE CLASSI (vedi `multi`). Stesso
@@ -99710,6 +99838,8 @@ const Presenza=(function(){
            campione:_campione, scaduti:scaduti, scegli:_scegli, prova:prova, autoPeers:autoPeers,
            nomi:_nomi, aggiungiNomi:function(t){ return _nomi(Object.assign({}, nomi, t||{})); }, quantiNomi:function(){ return Object.keys(nomi).length; },
            dire:dire, nomeDi:_nomeDi, eProf:_eProf,
+           servizio:{ invia:_svcInvia, su:function(fn){ svcAscolto.push(fn); } },
+           turno:_svcTurno, colleghi:_svcColleghi,
            /* il genere del compagno c'e' gia': e' il primo campo del look
               che pubblica lui stesso ("m"/"f"). Serve solo una porta. */
            rigDi:function(k){ if(_eProf(k)) return "f"; const e=peers[k];
@@ -99732,6 +99862,9 @@ const Presenza=(function(){
                                  return pubblica; },
            get acceso(){ return acceso; } };
 })();
+/* 13 dic: servizio fra compagni (vedi SVC, sopra al diner): ci si registra dopo Presenza */
+try{ Presenza.servizio.su(function(from,txt){ const t=txt.charAt(0);
+  if(t==="o") svcOnOrder(from,txt); else if(t==="k") svcOnAck(from,txt); else if(t==="s") svcOnServed(from,txt); else if(t==="p") svcOnTip(from,txt); }); }catch(e){ console.warn("[servizio]",e); }
 /* ---- IL VENTAGLIO -------------------------------------------------------
    ⚠️ Non c'e' interfaccia nuova: DialogueBox con `choices` E' gia' il
    ventaglio del «Chiedi tu». Riusarlo significa che il pulsante 🔊, la
