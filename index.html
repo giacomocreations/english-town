@@ -88222,8 +88222,9 @@ function busPax(){
     const deck=c.d==="U"?BUS.UP:BUS.FLOOR, S=busL2W(c.x,deck,c.z), h=busH();
     const n=spawnNPC({ id:"bus_pax"+i, name:c.name, sub:"Passenger", area:"town", model:c.model, tint:c.tint, height:c.h, kid:c.kid, x:S.x, z:S.z, face:h, watch:false, snap:false, radius:1.4,
       interact:npc=>{ if(BUS.ride) return; DialogueBox.open({ npc, icon:"\u{1F68C}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
-    if(!n) return; try{ _pkNoLabel(n); }catch(e){}   /* niente cartellino col nome: si vedrebbe attraverso il pavimento */
+    if(!n) return; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){}   /* niente cartellino col nome: si vedrebbe attraverso il pavimento */
     n.carrier.position.y=S.y; n.carrier.computeWorldMatrix(true);
+    n.__standPins=n.pins; n.__holderY=n.holder.position.y;                          // v664e: per cambiare posto (busPaxNeighbour)
     npcSitAt(n,S.x,S.z,h,S.y+0.46,S.y,0.04);   /* v664: 2 cm sopra il cuscino (deck+0,44): le cosce sopra, non dentro */
     const L=busW2L(n.carrier.position);
     BUS.pax.push({ n, k:c.k, l:L, dry:n.carrier.rotation.y-h, c });
@@ -88231,22 +88232,71 @@ function busPax(){
 /* v664b (Giacomo: «gli NPC tremano … incastrati nel banco»): i passeggeri si mettono al loro posto DOPO che il
    veicolo si e' mosso in questo fotogramma (prima della resa della camera). Chiamati all'inizio del tick restavano
    indietro di un passo: a 85 km/h mezzo metro, avanti e indietro a ogni fotogramma. */
+/* v664e (Giacomo: «ora mi fa parlare con Rose ma non si gira quando mi parla, non e' naturale, non capisco chi e'»).
+   Mentre un passeggero ti parla (la finestra del dialogo e' sua) resta seduto ma si gira verso di te: busto, collo e
+   testa insieme (fino a ~75 gradi in tutto, la testa anche un po' su o giu' verso la tua faccia), poi torna dritto
+   quando chiudi. Sopra la testa compare il fumetto 💬: si vede subito chi sta parlando. */
+const PAXLOOK={ n:null, w:0, t:0, bub:null };
+function _plBones(n){ if(n.__plB) return n.__plB; const ds=n.holder.getDescendants(false), out=[];
+  [["Torso",0.18],["Chest",0.24],["Neck",0.24],["Head",0.34]].forEach(([k,w])=>{ const t=ds.find(d=>new RegExp("(^|_)"+k+"$").test(d.name||"")); if(t) out.push({ tn:t, w, k }); });
+  const sw=out.reduce((a,b)=>a+b.w,0)||1; out.forEach(b=>b.w/=sw); return n.__plB=out; }
+function _plRestore(n){ (n&&n.__plB||[]).forEach(b=>{ const q=b.tn.rotationQuaternion; if(q && b.tn.__plSet && b.tn.__plBase && q.equalsWithEpsilon(b.tn.__plSet,1e-6)) q.copyFrom(b.tn.__plBase); b.tn.__plSet=null; b.tn.__plBase=null; }); }
+function _plBubble(n,on){
+  if(!PAXLOOK.bub){ const MB=BABYLON.MeshBuilder, pl=MB.CreatePlane("paxTalkBub",{size:0.3},scene), dt=new BABYLON.DynamicTexture("paxTalkBubT",{width:128,height:128},scene,true), c=dt.getContext();
+    c.clearRect(0,0,128,128); c.font="96px serif"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("\u{1F4AC}",64,70); dt.hasAlpha=true; dt.update();
+    const m=new BABYLON.StandardMaterial("paxTalkBubM",scene); m.diffuseTexture=dt; m.useAlphaFromDiffuseTexture=true; m.emissiveColor=new BABYLON.Color3(1,1,1); m.disableLighting=true; m.backFaceCulling=false;
+    pl.material=m; pl.billboardMode=BABYLON.Mesh.BILLBOARDMODE_ALL; pl.isPickable=false; pl.renderingGroupId=1; pl.alwaysSelectAsActiveMesh=true; PAXLOOK.bub=pl; try{ _rvReg([pl]); }catch(e){} }
+  const B=PAXLOOK.bub; B.setEnabled(!!on); if(!on || !n) return;
+  const hb=(n.__plB||[]).find(b=>b.k==="Head"); let p=null; if(hb){ _eatChain(hb.tn); p=hb.tn.getAbsolutePosition(); } else { p=n.carrier.position.add(new BABYLON.Vector3(0,1.3,0)); }
+  B.position.set(p.x,p.y+0.36+0.03*Math.sin(performance.now()/260),p.z); }
+function paxLookTick(){
+  const el=document.getElementById("quest-modal"), cur=(el && el.classList.contains("show"))?el.__npc:null;
+  const now=performance.now(), dt=Math.min(0.1,(now-(PAXLOOK.t||now))/1000); PAXLOOK.t=now;
+  if(cur && cur.__paxLook && cur!==PAXLOOK.n){ if(PAXLOOK.n) _plRestore(PAXLOOK.n); PAXLOOK.n=cur; PAXLOOK.w=0; }
+  const n=PAXLOOK.n; if(!n){ if(PAXLOOK.bub) PAXLOOK.bub.setEnabled(false); return; }
+  const on=cur===n && n.carrier && n.carrier.isEnabled();
+  PAXLOOK.w=Math.max(0,Math.min(1,PAXLOOK.w+(on?1:-1)*dt/0.5));
+  const bones=_plBones(n);
+  /* l'animazione rimette le ossa ogni fotogramma; un osso che non tocca torna alla sua posa (niente accumulo) */
+  bones.forEach(b=>{ const q=b.tn.rotationQuaternion; if(!q) return; if(b.tn.__plSet && q.equalsWithEpsilon(b.tn.__plSet,1e-6)) q.copyFrom(b.tn.__plBase); else b.tn.__plBase=q.clone(); });
+  if(PAXLOOK.w<=0 && !on){ _plRestore(n); PAXLOOK.n=null; _plBubble(null,false); return; }
+  if(!n.carrier.isEnabled() || !bones.length){ _plBubble(null,false); return; }
+  const e=PAXLOOK.w*PAXLOOK.w*(3-2*PAXLOOK.w), V=BABYLON.Vector3;
+  n.holder.computeWorldMatrix(true);
+  const hd=bones.find(b=>b.k==="Head")||bones[bones.length-1]; _eatChain(hd.tn); const hp=hd.tn.getAbsolutePosition().clone();
+  let tg=null; try{ const h=_povHeadNode(); if(h){ _eatChain(h); tg=h.getAbsolutePosition().clone(); } }catch(er){} if(!tg) tg=player.position.add(new V(0,1.35,0));
+  const ry=n.carrier.rotation.y+(n.holder.rotation?n.holder.rotation.y:0), dx=tg.x-hp.x, dz=tg.z-hp.z, dh=Math.hypot(dx,dz);
+  let da=Math.atan2(dx,dz)-ry; while(da>Math.PI) da-=2*Math.PI; while(da<-Math.PI) da+=2*Math.PI;
+  da=Math.max(-1.3,Math.min(1.3,da))*e;
+  const pa=Math.max(-0.38,Math.min(0.38,Math.atan2(tg.y-hp.y,Math.max(0.3,dh))))*e;
+  const dirY=a=>new V(Math.sin(a),0,Math.cos(a));
+  let acc=0;
+  bones.forEach(b=>{ const part=da*b.w; _eatChain(b.tn);
+    if(Math.abs(part)>1e-4) _sitWorldRot(b.tn,b.tn.getAbsolutePosition().clone(),dirY(ry+acc),dirY(ry+acc+part));
+    acc+=part;
+    if(b===hd && Math.abs(pa)>1e-4){ _eatChain(b.tn); const f0=dirY(ry+acc), f1=new V(Math.sin(ry+acc)*Math.cos(pa),Math.sin(pa),Math.cos(ry+acc)*Math.cos(pa)); _sitWorldRot(b.tn,b.tn.getAbsolutePosition().clone(),f0,f1); }
+    b.tn.__plSet=b.tn.rotationQuaternion?b.tn.rotationQuaternion.clone():null; });
+  _plBubble(n,on); }
 function vehPaxHook(){ if(window.__vehPaxHook) return; window.__vehPaxHook=true;
   scene.onBeforeCameraRenderObservable.add(cam=>{ if(cam!==scene.activeCamera) return;
     try{ if(typeof BUS!=="undefined" && BUS.pax) busPaxTick(); }catch(e){}
     try{ if(typeof TRN!=="undefined" && TRN.pax) trPaxTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){}
-    try{ if(typeof BUS!=="undefined" && BUS.board) busBoardTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){} }); }   // v664d: chi sale e paga prima di te
+    try{ if(typeof BUS!=="undefined" && BUS.board) busBoardTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){}
+    try{ paxLookTick(); }catch(e){ console.warn("[bus] sguardo",e); } }); }   // v664d: chi sale e paga prima di te
 /* v664d (Giacomo: «puoi parlare se vuoi con gli NPC del treno o del bus, come per gli altri NPC»). Seduti in bus o
    in treno la P parla col passeggero piu' vicino (entro 3,2 m): la sua frase, poi «Let's talk!» (la chiacchierata
    di allenamento, come con gli altri NPC), «Where are you going?» o i saluti. Se gli riparli subito, ti risponde
    con garbo un'altra cosa (non ripete la stessa frase). Nel pannello c'e' anche il pulsante, per chi usa il tocco. */
-const PAX_TALK={ R:3.2 };
+const PAX_TALK={ R:2.6 };
 function paxSeated(){ return (typeof BUS!=="undefined" && BUS.ride && BUS.pst==="seated") || (typeof TRN!=="undefined" && TRN.ride && TRN.pst==="seated"); }
 function paxNear(){
   if(!paxSeated()) return null;
   const L=(BUS.ride?(BUS.pax||[]).concat(BUS.board&&BUS.board.seated?[BUS.board.q]:[]):(TRN.pax||[]));
   const P=player.position; let best=null, bd=PAX_TALK.R;
-  L.forEach(q=>{ if(!q || !q.n || !q.n.carrier) return; const c=q.n.carrier.position, d=Math.hypot(c.x-P.x,c.z-P.z)+Math.abs((c.y||0)-(P.y||0))*0.5; if(d<bd){ bd=d; best=q; } });
+  /* v664e (Giacomo: «nel bus mi fa parlare con una che sta sotto! devono essere quelli vicini»): solo sullo stesso
+     piano (dislivello < 1 m) e a pochi passi */
+  L.forEach(q=>{ if(!q || !q.n || !q.n.carrier || !q.n.carrier.isEnabled()) return; const c=q.n.carrier.position;
+    if(Math.abs((c.y||0)-(P.y||0))>1.0) return; const d=Math.hypot(c.x-P.x,c.z-P.z); if(d<bd){ bd=d; best=q; } });
   return best; }
 const PAX_AGAIN=[ ["I'm enjoying the view now. Look out of the window!","Ora mi godo il panorama. Guarda dal finestrino!","Good idea!"],
   ["It was nice to talk to you! I want to read a bit now.","E' stato bello parlare con te! Ora vorrei leggere un po'.","OK! Enjoy your book!"],
@@ -88267,7 +88317,11 @@ function paxTalk(q,o){
   try{ if(typeof ambientReady==="function" && ambientReady(n,null)) ch.push({ label:"\u{1F4AC} Let's talk!"+(isChatty(n)?" ⭐×"+STAR_RULES.chattyMul:""), cls:"primary", act:()=>openAmbient(n,null,icon,who) }); }catch(e){}
   ch.push({ label:"\u{1F5FA}️ Where are you going?", act:where });
   ch.push({ label:"Have a nice trip!", cls:"ghost", act:()=>{} });
-  DialogueBox.open({ npc:n, icon, sub:who, autoSpeak:true, text:greetJoin(gr.en,(first?"I'm "+n.name+". ":"")+(c.en||"Hello!")), italian:greetJoin(gr.it,(first?"Sono "+n.name+". ":"")+(c.it||"Ciao!")), choices:ch }); }
+  /* la sua frase comincia gia' con un saluto («Hi!», «Good morning!»): niente secondo saluto davanti */
+  const en=c.en||"Hello!", it=c.it||"Ciao!", hasG=/^(hi|hello|good (morning|afternoon|evening))\b/i.test(en);
+  if(hasG){ const m=en.match(/^[^!.?]*[!.?]\s*/), mi=it.match(/^[^!.?]*[!.?]\s*/);
+    DialogueBox.open({ npc:n, icon, sub:who, autoSpeak:true, text:(m?m[0]:"")+(first?"I'm "+n.name+". ":"")+en.slice(m?m[0].length:0), italian:(mi?mi[0]:"")+(first?"Sono "+n.name+". ":"")+it.slice(mi?mi[0].length:0), choices:ch }); return; }
+  DialogueBox.open({ npc:n, icon, sub:who, autoSpeak:true, text:greetJoin(gr.en,(first?"I'm "+n.name+". ":"")+en), italian:greetJoin(gr.it,(first?"Sono "+n.name+". ":"")+it), choices:ch }); }
 function paxTalkNear(){ const q=paxNear(); if(q){ paxTalk(q); return true; }
   toast("\u{1F4AC} Nobody is sitting near you. · Non c'e' nessuno seduto vicino a te.",2600); return false; }
 function paxBtnHtml(cls){ const q=paxNear(); return q?' <button type="button" class="qm-btn '+cls+'" style="padding:5px 14px;font-weight:700">\u{1F4AC} Talk to '+_escHtml(q.n.name||"your neighbour")+' (P)</button>':""; }
@@ -88319,7 +88373,7 @@ function _trbMake(key){
   const c=TRB.cfg[key], S=_trbSpots(key); if(!S) return null;
   const n=spawnNPC({ id:c.id, name:c.name, sub:"Passenger", area:"town", model:containers[c.model]?c.model:"npcMan", tint:c.tint, height:c.h, x:S.from.x, z:S.from.z, face:0, watch:false, snap:false, radius:1.6,
     interact:npc=>{ if(TRN.ride) return; paxTalkOn(npc,TRB.cfg[key],"\u{1F686}",TRN.at==="town"?"river":"town"); } });
-  if(!n) return null; n.carrier.position.y=0.6; n.carrier.setEnabled(false);
+  if(!n) return null; n.__paxLook=true; n.carrier.position.y=0.6; n.carrier.setEnabled(false);
   return TRB.list[key]={ key, n, st:"off", t:0, W:null, cool:performance.now()+4000 }; }
 function _trbHide(B){ B.st="off"; B.W=null; try{ B.n.carrier.setEnabled(false); }catch(e){} B.cool=performance.now()+60000+Math.random()*60000; }
 function trBuyersTick(dt){
@@ -88355,7 +88409,7 @@ function _bbMake(){
   if(BUS.board) return BUS.board; if(typeof containers==="undefined" || !containers.npcMan) return null; const c=BUS_BOARD_C;
   const n=spawnNPC({ id:c.id, name:c.name, sub:"Passenger", area:"town", model:containers[c.model]?c.model:"npcWoman", tint:c.tint, height:c.h, x:player.position.x, z:player.position.z+4, face:0, watch:false, snap:false, radius:1.6,
     interact:npc=>{ if(BUS.ride) return; paxTalkOn(npc,BUS_BOARD_C,"\u{1F68C}",RIVER.zone(player.position.x,player.position.z)?"town":"river"); } });
-  if(!n) return null; try{ _pkNoLabel(n); }catch(e){} n.carrier.setEnabled(false);
+  if(!n) return null; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){} n.carrier.setEnabled(false);
   return BUS.board={ n, st:"off", W:null, seated:false, q:{ n, c, l:null, dry:0 } }; }
 function _bbOff(){ const B=BUS.board; if(!B) return; B.st="off"; B.W=null; B.seated=false; _vbStand(B.n); try{ B.n.carrier.setEnabled(false); }catch(e){} }
 /* ti siedi alla fermata: arriva lungo il marciapiede e si mette in piedi accanto alla pensilina */
@@ -88543,7 +88597,22 @@ function busPickSeat(){ const L=[], busy=(BUS.pax||[]).map(q=>q.k);
   [-4.45,-3.67,-2.89,-2.11,1.79,2.57,3.35].forEach(z=>L.push({ x:-0.97, z }));
   [-4.45,-3.67,-2.89,-2.11].forEach(z=>L.push({ x:0.97, z }));
   const ok=L.filter(q=>busy.indexOf("U"+q.x.toFixed(2)+"_"+q.z.toFixed(2))<0);
-  BUS.seat=ok[Math.floor(Math.random()*ok.length)]||{ x:-0.97, z:-3.67}; }
+  BUS.seat=ok[Math.floor(Math.random()*ok.length)]||{ x:-0.97, z:-3.67};
+  try{ busPaxNeighbour(); }catch(e){ console.warn("[bus] vicino",e); } }
+/* v664e (Giacomo: «devono essere quelli vicini»): una passeggera di sopra (Priya) si mette vicino al tuo posto, dall'altra
+   parte del corridoio o nella fila davanti: mentre sali le scale (non la vedi spostarsi) */
+function busPaxNeighbour(){
+  const q=(BUS.pax||[]).find(x=>x.c && x.c.name==="Priya"); if(!q || !BUS.seat) return;
+  const s=BUS.seat, busy=(BUS.pax||[]).filter(x=>x!==q).map(x=>x.k), rows=[-4.45,-3.67,-2.89,-2.11,1.79,2.57,3.35];
+  const cand=[{ x:-s.x, z:s.z },{ x:s.x, z:s.z+0.78 },{ x:-s.x, z:s.z+0.78 },{ x:s.x, z:s.z-0.78 },{ x:-s.x, z:s.z-0.78 }]
+    .filter(c=>rows.some(r=>Math.abs(r-c.z)<0.01) && busy.indexOf("U"+c.x.toFixed(2)+"_"+c.z.toFixed(2))<0);
+  const c=cand[0]; if(!c) return;
+  const n=q.n, h=busH(), S=busL2W(c.x,BUS.UP,c.z);
+  if(!n.__standPins) return;
+  try{ n.pins=n.__standPins; n.holder.position.y=n.__holderY; n.__seated=false; _applyPins(n.pins); }catch(e){}
+  n.carrier.position.set(S.x,S.y,S.z); n.carrier.computeWorldMatrix(true);
+  npcSitAt(n,S.x,S.z,h,S.y+0.46,S.y,0.04);
+  q.k="U"+c.x.toFixed(2)+"_"+c.z.toFixed(2); q.l=busW2L(n.carrier.position); q.dry=n.carrier.rotation.y-h; }
 function busStairsUp(){ const F=BUS.FLOOR, U=BUS.UP, sz=BUS.seat.z+0.36; return [{ x:-0.05,z:3.55,y:F },{ x:0.76,z:3.45,y:F },{ x:0.76,z:0.15,y:U,ms:3300 },{ x:0.72,z:-0.2,y:U },{ x:-0.02,z:-0.15,y:U },{ x:-0.02,z:sz,y:U },{ x:BUS.seat.x,z:sz,y:U },{ x:BUS.seat.x,z:sz,y:U,ry:0,ms:300 }]; }
 function busStairsDown(){ const F=BUS.FLOOR, U=BUS.UP, sz=BUS.seat.z+0.36; return [{ x:BUS.seat.x,z:sz,y:U },{ x:-0.02,z:sz,y:U },{ x:-0.02,z:-0.2,y:U },{ x:0.72,z:-0.2,y:U },{ x:0.76,z:0.15,y:U },{ x:0.76,z:3.45,y:F,ms:3300 },{ x:-0.1,z:2.9,y:F },{ x:-0.12,z:0.5,y:F },{ x:-0.85,z:0.0,y:F,ry:-Math.PI/2 }]; }
 function busBoard(where){
@@ -89401,7 +89470,7 @@ function trPax(){
     const S=trL2W(c.x,TRN.FL,c.z), face=h+(c.f>0?0:Math.PI);
     const n=spawnNPC({ id:"trn_pax"+i, name:c.name, sub:"Passenger", area:"town", model:containers[c.model]?c.model:"npcMan", tint:c.tint, height:c.h, kid:c.kid, x:S.x, z:S.z, face, watch:false, snap:false, radius:1.4,
       interact:npc=>{ if(TRN.ride) return; DialogueBox.open({ npc, icon:"\u{1F686}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
-    if(!n) return; try{ _pkNoLabel(n); }catch(e){}
+    if(!n) return; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){}
     n.carrier.position.y=S.y; n.carrier.computeWorldMatrix(true);
     npcSitAt(n,S.x,S.z,face,S.y+TRN.SEATH,S.y,TRN.HIPB);
     TRN.pax.push({ n, l:trW2L(n.carrier.position), dry:n.carrier.rotation.y-h, c });
