@@ -15824,6 +15824,10 @@ function _newsSrc(){
   if(BSIT.b) return BSIT.tab?{ T:BSIT.tab, hip:BSIT.L.hip, scoot:BSIT.scoot }:null;
   if(COMIC_ST.veh==="trn" && typeof TRN!=="undefined" && TRN.seat){ const S=trL2W(TRN.seat.x,TRN.FL,TRN.seat.z);
     return { T:{ d:0.35, y:S.y+0.72 }, hip:0.02, scoot:0 }; }
+  /* sul bus davanti c'e' lo schienale del sedile avanti (a 0,49 m, bordo alto a 1,015 m dal piano): ci si appoggiano
+     i gomiti e il fumetto sta SOPRA (prima era nascosto dietro lo schienale) */
+  if(COMIC_ST.veh==="bus" && typeof BUS!=="undefined" && BUS.seat){ const S=busL2W(BUS.seat.x,BUS.UP,BUS.seat.z);
+    return { T:{ d:0.49, y:S.y+1.015 }, hip:0.04, scoot:0 }; }
   return null; }
 function newsTilt(){ return _newsSrc()?NEWS_TAV.tilt:NEWS_TILT; }
 /* il tavolo nel sistema del corpo che si sta calcolando (vedi SIT_FRAME):
@@ -16109,7 +16113,8 @@ function newsTick(){
     if(want) NEWS.open.getChildMeshes().forEach(m=>{ if(m.material!==want) m.material=want; }); }catch(e){}
   const vis=(NEWS.has||_cv) && avatarRoot && avatarRoot.isEnabled() && !(typeof SHOW!=="undefined" && SHOW.seated);
   const reading=vis && (BSIT.b ? BSIT.reading : !!COMIC_ST.veh);
-  NEWS.open.setEnabled(!!reading); NEWS.fold.setEnabled(!!vis && !reading);
+  let _vs=false; try{ _vs=paxSeated(); }catch(e){}            // seduti su bus/treno: il giornale piegato non resta a mezz'aria
+  NEWS.open.setEnabled(!!reading); NEWS.fold.setEnabled(!!vis && !reading && !_vs);
   _newsFingers(!!reading);
   if(!vis) return;
   const H=_newsHands(), ry=player.rotation.y, f=new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry));
@@ -87714,13 +87719,21 @@ function _htNew(){
   const all=root.getChildMeshes(false); all.forEach(m=>{ m.isPickable=false; if(m.getTotalVertices&&m.getTotalVertices()>0) m.__cast=true; });   // ombre: vedi refreshShadowCasters
   _rvReg(all); try{ refreshShadowCasters(); }catch(e){}
   root.setEnabled(false); HT.n++; return c; }
+/* v665 (Giacomo: «le macchine parcheggiate nei piers: non devi attraversarle»): ogni auto nel parcheggio (ferma o in manovra)
+   ha il suo solido, che la segue (rettangolo attorno alla scocca); in strada non serve */
+function _htSolid(c){
+  const lot=(c.mode==="park"||c.mode==="lotIn"||c.mode==="lotOut"||c.mode==="road"&&false);
+  if(!lot){ if(c.sol){ const i=solids.indexOf(c.sol); if(i>=0) solids.splice(i,1); c.sol=null; } return; }
+  const q=c.root.position, h=c.root.rotation.y-TRAFFIC_YAW, fx=Math.abs(Math.sin(h)), fz=Math.abs(Math.cos(h)), ex=2.2*fx+0.95*fz, ez=2.2*fz+0.95*fx;
+  if(!c.sol){ c.sol={ x0:0,x1:0,z0:0,z1:0,area:"town" }; solids.push(c.sol); }
+  c.sol.x0=q.x-ex; c.sol.x1=q.x+ex; c.sol.z0=q.z-ez; c.sol.z1=q.z+ez; }
 function _htLights(c,on){ if(c.lightOn===on) return; c.lightOn=on;
   (on?c.lit:c.orig).forEach(([m,mt])=>{ try{ if(!m.isDisposed()) m.material=mt; }catch(e){} }); }
 function _htGet(){ const c=HT.pool.pop(); return c||null; }
 function _htPut(c){ const k=HT.cars.indexOf(c); if(k>=0) HT.cars.splice(k,1);
   if(c.st>=0 && HT.st[c.st]){ if(HT.st[c.st].car===c) HT.st[c.st].car=null; if(HT.st[c.st].res===c) HT.st[c.st].res=null; }
   if(HT.own===c) HT.own=null;
-  c.mode="pool"; c.st=-1; c.path=null; c.own=false; c.root.setEnabled(false); _htLights(c,false); HT.pool.push(c); }
+  c.mode="pool"; _htSolid(c); c.st=-1; c.path=null; c.own=false; c.root.setEnabled(false); _htLights(c,false); HT.pool.push(c); }
 /* ---- chi c'e' sulla strada: auto del traffico, giocatore, bus (stessa forma: d s lo lt v len) ---- */
 function _htPlayerEnt(){ if(!RIVER.on || RIVER.stage!=="road" || !AUTO.car) return null;
   const d=RIVER.dir; return { who:"P", d, s:d>0?RIVER.p:RIVER.TOT-RIVER.p, lo:RIVER.laneO, lt:RIVER.laneT, v:RIVER.v, len:4.6 }; }
@@ -87872,6 +87885,7 @@ function _htStep(dt){
   if(HT.seedQ.length && HT.pool.length){ const f=HT.seedQ.shift(); try{ f(); }catch(e){ console.warn("[ht] semina",e); } }
   const L=_htEnts();
   HT.cars.slice().forEach(c=>{ if(c.mode==="road") _htRoadStep(c,dt,L); else if(c.mode==="park") _htParkStep(c,dt,L); else if(c.mode==="lotIn"||c.mode==="lotOut") _htLotStep(c,dt); });
+  HT.cars.forEach(_htSolid);
   HT.spawnT-=dt; if(HT.spawnT<=0){ HT.spawnT=_htR(5,11); try{ _htSpawnOut(_htEnts()); }catch(e){ console.warn("[ht] nuova",e); } }
   if(HT.wait){ HT.waitT+=dt; if(HT.own==null || HT.waitT>14){ const cb=HT.wait; HT.wait=null; try{ cb(); }catch(e){ console.warn("[ht] partenza",e); } } } }
 function _htView(){ try{ if(AUTO.on && AUTO.car) return AUTO.car.root.position; }catch(e){} return player.position; }
