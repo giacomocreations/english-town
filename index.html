@@ -8053,9 +8053,20 @@ function hzSkyline(NORTH,railGap){
   }
   /* fusione per materiale: una mesh per materiale (coordinate mondo, townRoot = identita') */
   Object.keys(parts).forEach(k=>{ const arr=parts[k]; if(!arr.length) return;
-    const m=arr.length===1?arr[0]:BABYLON.Mesh.MergeMeshes(arr,true,true);
+    const m=arr.length===1?arr[0]:BABYLON.Mesh.MergeMeshes(arr,true,true); parts[k]=[];
     if(!m) return; m.name="hzSky_"+k; m.material=mats[k]; m.parent=townRoot; m.isPickable=false; m.__horizon=true;
     if(typeof glowL!=="undefined"&&glowL) glowL.addExcludedMesh(m); });
+  /* v662 (Giacomo: «i grattacieli dello sfondo al fiume copiali esattamente, con le lucine, come quelli della citta'»):
+     lo stesso kit (stesse texture, stessi materiali: finestre accese di notte, tinte del giorno) per l'altra sponda (_rvZone). */
+  window.HZ_KIT={ tower:(x,z,ry,w,d,h,ti)=>{ tower(x,z,ry,w,d,h,ti%PAL.length,1); },      // la fila velata (ring 1), come le torri lontane della citta'
+    flush:(tag)=>{ const out=[];
+      Object.keys(parts).forEach(k=>{ const arr=parts[k]; if(!arr.length) return; const m=arr.length===1?arr[0]:BABYLON.Mesh.MergeMeshes(arr,true,true); parts[k]=[];
+        if(!m) return; m.name=tag+k; m.material=mats[k]; m.parent=townRoot; m.isPickable=false; m.__horizon=true;
+        if(typeof glowL!=="undefined"&&glowL) glowL.addExcludedMesh(m); out.push(m); });
+      if(tallest){ const bm=mat(tag+"Bcn","#5a1512"); bm.emissiveColor=new C3(0,0,0); bm.__nightEmissive=C3.FromHexString("#ff4038"); nightLights.push(bm);
+        const bc=BABYLON.MeshBuilder.CreateBox(tag+"Bcn",{size:0.9},scene); bc.material=bm; bc.parent=townRoot; bc.position.set(tallest.x,tallest.h+0.2,tallest.z); bc.isPickable=false; bc.__horizon=true; out.push(bc); }
+      tallest=null; return out; },
+    reset:()=>{ tallest=null; } };
   if(tallest){                                               // faro rosso notturno sulla piu' alta
     const bm=mat("hzBcnM","#5a1512");
     bm.emissiveColor=new C3(0,0,0);
@@ -19535,7 +19546,8 @@ function _sandPrintPool(){ if(SANDP.list.length) return;
     if(typeof glowL!=="undefined"&&glowL) glowL.addExcludedMesh(g);
     g.setEnabled(false); SANDP.list.push({ m:g, t:0 }); } }
 function sandPrintsTick(dt){
-  if(!LAKE_SAND || typeof player==="undefined" || !player) return;
+  const RS=window.RIVER_SAND;                         // v662: la spiaggia in fondo alla passeggiata del fiume (riferimento a,b del fiume)
+  if((!LAKE_SAND && !RS) || typeof player==="undefined" || !player) return;
   if(SANDP.list.length) for(const q of SANDP.list){ if(q.t>0){ q.t-=dt;
     if(q.t<=0){ q.t=0; q.m.setEnabled(false); } else q.m.visibility=Math.min(1,q.t/12)*0.8; } }
   if(typeof area!=="undefined" && area!=="town"){ SANDP.last=null; return; }
@@ -19545,14 +19557,17 @@ function sandPrintsTick(dt){
   if(d<0.0005) return;
   SANDP.last.x=P.x; SANDP.last.z=P.z;
   if(d>2){ SANDP.acc=0; return; }                    // teletrasporto (taxi, cambio area)
-  const L=LAKE_SAND, r=Math.hypot(P.x-L.x,P.z-L.z);
-  if(r<L.r0+0.15 || r>L.r1 || P.y>L.y+0.8){ SANDP.acc=0; return; }
+  const L=LAKE_SAND; let sy=null;
+  if(L){ const r=Math.hypot(P.x-L.x,P.z-L.z); if(!(r<L.r0+0.15 || r>L.r1 || P.y>L.y+0.8)) sy=L.y; }
+  if(sy==null && RS){ const ex=P.x-RS.ex, ez=P.z-RS.ez, a=ex*RS.rx+ez*RS.rz, b=ex*RS.fx+ez*RS.fz;
+    if(a>RS.a0 && a<RS.a1 && b>RS.b0 && b<RS.b1 && P.y<RS.y+0.8) sy=RS.y; }
+  if(sy==null){ SANDP.acc=0; return; }
   SANDP.acc+=d; if(SANDP.acc<0.62) return; SANDP.acc=0;
   _sandPrintPool();
   const h=Math.atan2(dx,dz); SANDP.side=-SANDP.side;
   const q=SANDP.list[SANDP.next]; SANDP.next=(SANDP.next+1)%SANDP.list.length;
   const ox=Math.cos(h)*0.10*SANDP.side, oz=-Math.sin(h)*0.10*SANDP.side;   // di lato rispetto alla marcia
-  q.m.position.set(P.x+ox, L.y+0.012, P.z+oz);
+  q.m.position.set(P.x+ox, sy+0.012, P.z+oz);
   q.m.rotation.y=h; q.m.scaling.x=SANDP.side;        // piede sinistro = destro specchiato
   q.m.visibility=0.8; q.t=45; q.m.setEnabled(true); }
 /* Il bagnato insegue la pioggia: si bagna in ~15 s, si asciuga in ~1,5 min.
@@ -19579,9 +19594,10 @@ function acquaTick(dt){
   WATERFX.t=(WATERFX.t+dt)%3600;                   // 1 h di ciclo: il float dello shader resta preciso
   WATERFX.rain=(typeof RAIN!=="undefined")?Math.max(0,Math.min(1,RAIN.forza)):0;
   WATERFX.jet+=((_jetOn?1:0)-WATERFX.jet)*Math.min(1,dt*1.5);   // onde e schiuma dei getti sfumano
-  for(let i=0;i<_ACQUE.length;i++){ const a=_ACQUE[i];
-    a.tx.uOffset=(a.tx.uOffset+dt*a.su)%1;
-    a.tx.vOffset=(a.tx.vOffset+dt*a.sv)%1; }
+  for(let i=0;i<_ACQUE.length;i++){ const a=_ACQUE[i], k=a.mod?a.mod(WATERFX.t):1;     // v662: il fiume ha la corrente che cambia (a.mod)
+    a.tx.uOffset=(a.tx.uOffset+dt*a.su*k)%1;
+    a.tx.vOffset=(a.tx.vOffset+dt*a.sv*k)%1;
+    if(a.lv) a.tx.level=a.lv(WATERFX.t); }
   if(!FOUNT_PS) return;
   let on=false;
   try{ on = qAlmenoAlto() && area==="town" && FOUNT_XZ &&
@@ -86176,6 +86192,44 @@ function _rvStream(){
   [...RIVER.ch.keys()].forEach(k=>{ if(k<from-1 || k>to+1) _rvDrop(k); });
 }
 /* ---- la zona del fiume (una volta) ---- */
+/* v662: la sabbia della spiaggia del fiume. La stessa ricetta della riva del laghetto (lakeBankMat), ma a piastrella
+   (512 px = 4 m) perche' la spiaggia e' un rettangolo. wet: la fascia bagnata; "fringe": il bordo che sfuma nel prato. */
+function _rvSandTex(){ if(RIVER.sandT) return RIVER.sandT;
+  const SZ=512, rnd=_seedRand("river-sand"), R=(a,b)=>a+rnd()*(b-a);
+  const tx=new BABYLON.DynamicTexture("rvSandTx",{width:SZ,height:SZ},scene,true), c=tx.getContext();
+  c.fillStyle="rgb(226,210,170)"; c.fillRect(0,0,SZ,SZ);
+  const wrap=(f)=>{ [0,-SZ,SZ].forEach(ox=>[0,-SZ,SZ].forEach(oy=>f(ox,oy))); };
+  for(let i=0;i<24;i++){ const x=R(0,SZ), y=R(0,SZ), r=R(30,90), l=rnd()<0.7;                            // chiazze larghe (appena accennate)
+    wrap((ox,oy)=>{ const g=c.createRadialGradient(x+ox,y+oy,0,x+ox,y+oy,r); g.addColorStop(0,l?"rgba(244,234,206,0.18)":"rgba(200,182,140,0.08)"); g.addColorStop(1,"rgba(0,0,0,0)"); c.fillStyle=g; c.fillRect(x+ox-r,y+oy-r,2*r,2*r); }); }
+  c.lineCap="round";
+  for(let i=0;i<320;i++){ const x=R(0,SZ), y=R(0,SZ), L=R(14,40), w=R(0.7,1.5), cv=R(-3,3);                // increspature del vento
+    wrap((ox,oy)=>{ if(x+ox<-50||x+ox>SZ+50||y+oy<-10||y+oy>SZ+10) return;
+      c.strokeStyle="rgba(160,140,104,"+R(0.10,0.2).toFixed(2)+")"; c.lineWidth=w*1.6; c.beginPath(); c.moveTo(x+ox-L/2,y+oy+1.6); c.quadraticCurveTo(x+ox,y+oy+1.6+cv,x+ox+L/2,y+oy+1.6); c.stroke();
+      c.strokeStyle="rgba(246,236,204,"+R(0.28,0.48).toFixed(2)+")"; c.lineWidth=w; c.beginPath(); c.moveTo(x+ox-L/2,y+oy); c.quadraticCurveTo(x+ox,y+oy+cv,x+ox+L/2,y+oy); c.stroke(); }); }
+  for(let i=0;i<10000;i++){ const v=R(-34,26), dark=rnd()<0.42;                                         // granelli (fitti come sulla riva del laghetto)
+    c.fillStyle=dark?"rgba("+Math.round(150+v)+","+Math.round(132+v)+","+Math.round(98+v)+",0.55)":"rgba("+Math.round(214+v)+","+Math.round(198+v)+","+Math.round(156+v)+",0.55)";
+    const sz=R(0.9,2.2); c.fillRect(R(0,SZ),R(0,SZ),sz,sz*R(0.7,1.3)); }
+  for(let i=0;i<70;i++){ const x=R(8,SZ-8), y=R(8,SZ-8), ra=R(1.4,3.4), rb=ra*R(0.6,0.9), ro=R(0,3), g0=R(140,190);   // sassolini con l'ombra
+    c.fillStyle="rgba(70,60,45,0.25)"; c.beginPath(); c.ellipse(x+1.2,y+1.2,ra,rb,ro,0,6.283); c.fill();
+    c.fillStyle="rgba("+Math.round(g0)+","+Math.round(g0-R(4,14))+","+Math.round(g0-R(12,30))+",0.9)"; c.beginPath(); c.ellipse(x,y,ra,rb,ro,0,6.283); c.fill(); }
+  tx.update(); tx.wrapU=tx.wrapV=BABYLON.Texture.WRAP_ADDRESSMODE; tx.anisotropicFilteringLevel=8;
+  return RIVER.sandT=tx; }
+function _rvSandMat(kind){ RIVER.sandM=RIVER.sandM||{}; const key=String(kind); if(RIVER.sandM[key]) return RIVER.sandM[key];
+  const m=new BABYLON.StandardMaterial("rvSand_"+key,scene);
+  if(kind==="fringe"){ const SZ=256, H=64, rnd=_seedRand("river-sand-fringe"), R=(a,b)=>a+rnd()*(b-a);
+    const tx=new BABYLON.DynamicTexture("rvSandFr",{width:SZ,height:H},scene,true), c=tx.getContext();
+    c.fillStyle="rgb(222,206,166)"; c.fillRect(0,0,SZ,H);
+    for(let i=0;i<5000;i++){ const v=R(-30,24); c.fillStyle="rgba("+Math.round(196+v)+","+Math.round(180+v)+","+Math.round(140+v)+",0.6)"; c.fillRect(R(0,SZ),R(0,H),1.5,1.5); }
+    const id=c.getImageData(0,0,SZ,H), d=id.data;                                                       // alpha: 0 verso il prato, 1 verso la spiaggia, a ciuffi
+    for(let y=0;y<H;y++) for(let x=0;x<SZ;x++){ const t=1-y/(H-1), e=0.5+0.22*Math.sin(x*0.071)+0.12*Math.sin(x*0.31+1.7)+(rnd()-0.5)*0.35;
+      let a=(t-e)/0.25+0.5; a=Math.max(0,Math.min(1,a)); d[(y*SZ+x)*4+3]=Math.round(a*255); }
+    c.putImageData(id,0,0); tx.update(); tx.hasAlpha=true; tx.wrapU=BABYLON.Texture.WRAP_ADDRESSMODE; tx.wrapV=BABYLON.Texture.CLAMP_ADDRESSMODE;
+    m.diffuseTexture=tx; m.useAlphaFromDiffuseTexture=true; m.specularColor=BABYLON.Color3.Black(); m.backFaceCulling=false; m.zOffset=-1; }
+  else { m.diffuseTexture=_rvSandTex();
+    if(kind){ m.diffuseColor=new BABYLON.Color3(0.72,0.66,0.58); m.specularColor=new BABYLON.Color3(0.18,0.18,0.18); m.specularPower=40; }
+    else { m.specularColor=BABYLON.Color3.Black(); }
+    m.backFaceCulling=false; }
+  return RIVER.sandM[key]=m; }
 function _rvZone(){
   if(RIVER.zone_) return RIVER.zone_;
   const M=_rvMats(), E=_rvAt(RIVER.TOT), hE=E[2], fx=Math.sin(hE), fz=Math.cos(hE), rx=Math.cos(hE), rz=-Math.sin(hE);
@@ -86191,12 +86245,13 @@ function _rvZone(){
     bx.position.set(p.x,y0+h/2,p.z); bx.rotation.y=hE; bx.material=m; bx.parent=townRoot; bx.isPickable=false; Z.meshes.push(bx); return bx; };
   const solid=(a0,a1,b0,b1)=>{ const p=[W(a0,b0),W(a1,b0),W(a0,b1),W(a1,b1)]; addSolid(Math.min(...p.map(q=>q.x)),Math.max(...p.map(q=>q.x)),Math.min(...p.map(q=>q.z)),Math.max(...p.map(q=>q.z)),"town"); };
   const QY=0.10;                       // quota della banchina, del parcheggio e dei pier
+  const BEACH_A0=201, BEACH_A1=260, BEACH_B0=53, BEACH_B1=74, BEACH_Y=0.05;   // v662: la spiaggia in fondo alla passeggiata (a est)
   const LOT_B0=0, LOT_B1=37, PROM_B0=62, PROM_B1=70, WAT_B0=70, WAT_B1=135;
   /* prato attorno, passeggiata */
   rect("rzGrass",-300,300,-60,PROM_B0+1,0.0,M.grass,1,1,true);
   rect("rzGrassFar",-300,300,WAT_B1,330,0.0,M.grass,1,1,true);
   rect("rzProm",-200,200,PROM_B0,PROM_B1,QY,M.paving,6,6,true);                         // 400 m x 8 m
-  rect("rzPromG",-260,-200,58,PROM_B1,0.03,M.grass,1,1,true); rect("rzPromG2",200,260,58,PROM_B1,0.03,M.grass,1,1,true);
+  rect("rzPromG",-260,-200,58,PROM_B1,0.03,M.grass,1,1,true);                           // a est (a > 200) c'e' la spiaggia (piu' sotto)
   /* v661 — IL PARCHEGGIO RIFATTO (Giacomo: «il parcheggio al fiume da sistemare»), come un parcheggio vero
      (b = metri verso il fiume, a = di lato; la strada arriva a b = 0):
        0-14   corsia d'ingresso, larga: da qui si entra negli stalli della fila A
@@ -86232,11 +86287,14 @@ function _rvZone(){
     for(let i=0;i<30;i++){ if(!free[i] && _rvRand(i,900)<0.55){ const p=W(stallA(i),ROW_A); try{ car(p.x,p.z,hE+Math.PI/2+(_rvRand(i,901)<0.75?0:Math.PI),ci++); }catch(e){} }
       if(i!==14 && i!==15 && _rvRand(i,902)<0.5){ const p=W(stallA(i),ROW_B); try{ car(p.x,p.z,hE-Math.PI/2+(_rvRand(i,903)<0.75?0:Math.PI),ci++); }catch(e){} } } }
   /* l'aiuola: alberi e lampioni alternati; le siepi ai lati; i globi delle zebre; la cassa; il cartello P */
-  try{ for(let a=-32.5;a<=33;a+=13){ const p=W(a,21), t=spawnProp(_rvRand(a+99,410)<0.5?"tree_broad":"tree_pine",p.x,p.z,6.5+_rvRand(a+99,411)*1.5,{ byHeight:true, occluder:false }); if(t) Z.nodes.push(t); }
+  try{ /* v662 (Giacomo: «hai messo alberi in mezzo ai parcheggi»): nell'aiuola solo cespugli bassi, niente alberi */
+    for(let a=-35;a<=35;a+=5){ const p=W(a+(_rvRand(a+99,412)-0.5)*1.2,21), k=_rvRand(a+99,410)<0.5?"bush_flower":"bush_a";
+      if(Math.abs(((a+26)%13+13)%13)<1.2) continue;                                         // lascia liberi i lampioni (a = -26, -13, 0, 13, 26)
+      const t=spawnProp(k,p.x,p.z,0.9+_rvRand(a+99,411)*0.5,{ byHeight:true, occluder:false }); if(t) Z.nodes.push(t); }
     for(let a=-26;a<=26;a+=13){ const p=W(a,21), pole=BABYLON.MeshBuilder.CreateCylinder("rzIlp",{height:6,diameterTop:0.1,diameterBottom:0.16,tessellation:8},scene);
       pole.position.set(p.x,0.2+3,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
       [-1,1].forEach(sd=>{ const q=W(a,21+sd*0.9), h=BABYLON.MeshBuilder.CreateBox("rzIlh",{width:0.3,height:0.12,depth:1.9},scene); h.position.set((p.x+q.x)/2,6.15,(p.z+q.z)/2); h.rotation.y=hE; h.material=sd>0?M.lampHead:M.steel; h.parent=townRoot; h.isPickable=false; Z.meshes.push(h); }); }
-    const hedge=mat("rzHedge","#46703a"); [-49,49].forEach(a=>{ box("rzHg",a,18.5,1.0,37,0.0,1.1,hedge); solid(a-0.5,a+0.5,0,37); });
+    [-49,49].forEach(a=>{ const p=W(a,0.6), q=W(a,36.4); try{ hedge(p.x,p.z,q.x,q.z,1.1); }catch(e){ console.warn("[river] siepe",e); } solid(a-0.5,a+0.5,0,37); });   // v662: la siepe della citta' (foglie, cordolo, pacciame)
     const blk=mat("rzBlk","#1b1d20"), wht=mat("rzWht","#f2f2ee"), glo=mat("rzGlobe","#ff9a1f","#ff8a10");
     [[-1.9,37.6],[1.9,37.6],[-1.9,27.5],[1.9,27.5]].forEach(([a,b])=>{ for(let k=0;k<5;k++) box("rzBp",a,b,0.11,0.11,(b>30?0.16:0.08)+k*0.4,0.4,k%2?wht:blk);
       const p=W(a,b), s=BABYLON.MeshBuilder.CreateSphere("rzBg",{diameter:0.36,segments:8},scene); s.position.set(p.x,(b>30?0.16:0.08)+2.15,p.z); s.material=glo; s.parent=townRoot; s.isPickable=false; Z.meshes.push(s); });
@@ -86265,25 +86323,33 @@ function _rvZone(){
   /* muretto della banchina (tutto il fronte) e acqua piu' in basso */
   { const wall=(a0,a1)=>{ const p0=W(a0,PROM_B1), p1=W(a1,PROM_B1), L=Math.hypot(p1.x-p0.x,p1.z-p0.z);
       const w=BABYLON.MeshBuilder.CreatePlane("rzQw",{width:Math.abs(a1-a0),height:1.0},scene); w.position.set((p0.x+p1.x)/2,QY-0.5,(p0.z+p1.z)/2); w.rotation.y=hE+Math.PI; w.material=M.concrete; w.parent=townRoot; w.isPickable=false; Z.meshes.push(w); };
-    wall(-260,260);
-    rect("rzKerb",-260,260,PROM_B1,PROM_B1+0.5,QY+0.0,M.concrete,6,6,false); }
+    wall(-260,BEACH_A0);
+    rect("rzKerb",-260,BEACH_A0,PROM_B1,PROM_B1+0.5,QY+0.0,M.concrete,6,6,false);
+    { const p0=W(BEACH_A0,PROM_B1), p1=W(BEACH_A0,BEACH_B1), w=BABYLON.MeshBuilder.CreatePlane("rzQe",{width:BEACH_B1-PROM_B1,height:1.1,sideOrientation:BABYLON.Mesh.DOUBLESIDE},scene);
+      w.position.set((p0.x+p1.x)/2,-0.5,(p0.z+p1.z)/2); w.rotation.y=hE+Math.PI/2; w.material=M.concrete; w.parent=townRoot; w.isPickable=false; Z.meshes.push(w); } }
   /* acqua: il materiale del laghetto (riflesso del cielo + increspature) su un nastro largo 65 m */
   const lakeM=new BABYLON.StandardMaterial("rvWater",scene);
   lakeM.diffuseColor=BABYLON.Color3.FromHexString("#2f7fb2"); lakeM.specularColor=new BABYLON.Color3(0.65,0.75,0.85); lakeM.specularPower=96; lakeM.alpha=0.86; lakeM.backFaceCulling=false;
   if(scene.environmentTexture){ lakeM.reflectionTexture=scene.environmentTexture; const fr=new BABYLON.FresnelParameters(); fr.bias=0.08; fr.power=2.2;
     fr.leftColor=new BABYLON.Color3(0.8,0.9,1.0); fr.rightColor=new BABYLON.Color3(0.05,0.15,0.25); lakeM.reflectionFresnelParameters=fr; }
   acquaViva(lakeM,10,0.045,0.028,0.55);
+  /* v662 (Giacomo: «l'acqua piu' o meno agitata: il flusso scorre a caso piu' veloce, un po' piu' lento»): la corrente e le
+     increspature seguono tre onde lente con periodi che non si ripetono mai uguali (1,5 - 8 minuti) */
+  { const A=_ACQUE[_ACQUE.length-1]; if(A && A.tx===lakeM.bumpTexture){
+      const n=(t,a,b,c)=>Math.sin(t*a)*0.55+Math.sin(t*b+1.3)*0.3+Math.sin(t*c+2.1)*0.15;
+      A.mod=t=>Math.max(0.35,1+1.1*n(t,0.069,0.0193,0.2111));
+      A.lv=t=>Math.max(0.3,0.55+0.22*n(t+40,0.051,0.0137,0.317)); } }
   if(lakeM.bumpTexture){ lakeM.bumpTexture.uScale=520/3.2; lakeM.bumpTexture.vScale=65/3.2; }
   const wat=rect("rzWater",-260,260,WAT_B0,WAT_B1,-0.28,lakeM,520,65,false); wat.alphaIndex=2;
   { const dm=new BABYLON.StandardMaterial("rvDeep",scene); dm.diffuseColor=BABYLON.Color3.FromHexString("#1f5f88"); dm.specularColor=new BABYLON.Color3(0,0,0); dm.backFaceCulling=false;
     rect("rzDeep",-260,260,WAT_B0,WAT_B1,-1.1,dm,10,10,false); }
-  /* sponda opposta: prato + skyline (torri con finestre) */
-  { const dt=new BABYLON.DynamicTexture("rvTow",{width:256,height:512},scene,true), c=dt.getContext();
-    c.fillStyle="#5d6772"; c.fillRect(0,0,256,512);
-    for(let y=14;y<500;y+=22) for(let x=10;x<250;x+=22){ c.fillStyle=(Math.sin(x*7.3+y*3.1)>0.1)?"#f2d98a":"#2b3744"; c.fillRect(x,y,12,12); }
-    dt.update(); const tm=new BABYLON.StandardMaterial("rvTowM",scene); tm.diffuseTexture=dt; tm.specularColor=BABYLON.Color3.Black(); tm.emissiveColor=new BABYLON.Color3(0.15,0.15,0.17);
-    for(let k=0;k<22;k++){ const a=-300+k*28+_rvRand(k,300)*10, b=170+_rvRand(k,301)*60, hgt=30+Math.pow(_rvRand(k,302),1.6)*110, w=14+_rvRand(k,303)*14;
-      const bx=box("rzTw",a,b,w,w,0,hgt,tm); } }
+  /* sponda opposta: i grattacieli della citta' (HZ_KIT: stesse facciate, finestre che si accendono la sera, faro rosso sul piu' alto) */
+  try{ if(window.HZ_KIT){ const K=window.HZ_KIT; K.reset();
+      for(let k=0;k<26;k++){ const a=-330+k*26+_rvRand(k,300)*8, b=165+_rvRand(k,301)*18, p=W(a,b);      // fila davanti: piu' bassi
+        K.tower(p.x,p.z,hE+(_rvRand(k,304)-0.5)*0.2,14+_rvRand(k,303)*10,12+_rvRand(k,305)*8,16+Math.pow(_rvRand(k,302),1.3)*30,k); }
+      for(let k=0;k<22;k++){ const a=-320+k*30+_rvRand(k,310)*12, b=200+_rvRand(k,311)*50, p=W(a,b);     // dietro: le torri
+        K.tower(p.x,p.z,hE+(_rvRand(k,314)-0.5)*0.3,13+_rvRand(k,313)*9,13+_rvRand(k,315)*8,45+Math.pow(_rvRand(k,312),1.5)*105,k+3); }
+      K.flush("rvSky_").forEach(m=>Z.meshes.push(m)); } }catch(e){ console.warn("[river] grattacieli",e); }
   /* i tre pier: assi di legno lunghi 40 m dentro l'acqua, con pali e panchine */
   { /* v660d (Giacomo: «i pier non hanno texture tipo legno … riusa le cose che abbiamo in citta'»): il parquet a
        listoni dei negozi (floorTex "wood"), assi di traverso come i pontili veri; panchine = bench() della citta'
@@ -86296,16 +86362,84 @@ function _rvZone(){
       [-3.05,3.05].forEach(sd=>box("rzPb",a+sd,PROM_B1+20,0.22,40,QY-0.42,0.43,wd,hE));                    // le travi di bordo
       box("rzPb",a,PROM_B1+40.05,6.3,0.22,QY-0.42,0.43,wd,hE);
       for(let b=PROM_B1+4;b<=PROM_B1+40;b+=9) [-3,3].forEach(s=>{ const p=W(a+s,b), ps=BABYLON.MeshBuilder.CreateCylinder("rzPp",{height:2.2,diameter:0.34,tessellation:8},scene); ps.position.set(p.x,-0.7,p.z); ps.material=post; ps.parent=townRoot; ps.isPickable=false; Z.meshes.push(ps); });
-      /* ringhiera bassa sui due lati e in fondo */
-      [-3,3].forEach(s=>{ const p=W(a+s,PROM_B1+20), r=BABYLON.MeshBuilder.CreateBox("rzRl",{width:0.08,height:0.08,depth:40},scene); r.position.set(p.x,QY+1.05,p.z); r.rotation.y=hE; r.material=post; r.parent=townRoot; r.isPickable=false; Z.meshes.push(r); });
-      { const p=W(a,PROM_B1+40), r=BABYLON.MeshBuilder.CreateBox("rzRl",{width:6,height:0.08,depth:0.08},scene); r.position.set(p.x,QY+1.05,p.z); r.rotation.y=hE; r.material=post; r.parent=townRoot; r.isPickable=false; Z.meshes.push(r); }
       try{ [[PROM_B1+12,1],[PROM_B1+28,-1]].forEach(([b,sd])=>{ const p=W(a+sd*2.25,b), rx=Math.cos(hE)*-sd, rz=-Math.sin(hE)*-sd;
         bench(p.x,p.z,Math.atan2(rx,rz)); }); }catch(e){ console.warn("[river] panchine pier",e); }
     });
     /* NON calpestabile in acqua: fasce di solidi con i varchi dei pier */
     const gaps=[-103,-97,-3,3,97,103]; let a0=-262;
-    for(let g=0; g<gaps.length; g+=2){ solid(a0,gaps[g],PROM_B1+0.4,WAT_B1); a0=gaps[g+1]; } solid(a0,262,PROM_B1+0.4,WAT_B1);
+    for(let g=0; g<gaps.length; g+=2){ solid(a0,gaps[g],PROM_B1+0.4,WAT_B1); a0=gaps[g+1]; } solid(a0,BEACH_A0,PROM_B1+0.4,WAT_B1);
+    solid(BEACH_A0,262,BEACH_B1+0.3,WAT_B1); solid(BEACH_A1,BEACH_A1+2,BEACH_B0,BEACH_B1+0.3);                   // sulla spiaggia si arriva fin quasi all'acqua
     [-100,0,100].forEach(a=>{ solid(a-3.4,a-3,PROM_B1+0.4,PROM_B1+40); solid(a+3,a+3.4,PROM_B1+0.4,PROM_B1+40); solid(a-3.4,a+3.4,PROM_B1+40,PROM_B1+41); }); }
+  /* v662 (Giacomo: «manca un pezzo di ringhiera, migliora le ringhiere nel complesso»): la ringhiera della passeggiata
+     (tutto il fronte, con i varchi dei pier) e dei pier, come quelle dei lungofiume di New York: montanti in acciaio
+     scuro ogni 1,8 m, colonnine fitte, tre correnti e il corrimano di legno. Colonnine e montanti in istanze sottili. */
+  try{ const steel=mat("rzRailSt","#2a3036","#0a0c0e"); steel.specularColor=new BABYLON.Color3(0.35,0.35,0.35); steel.specularPower=48;
+    const topM=floorMat("rvRailWood",{ style:"wood", hex:"#8a6440", tile:1.2, dc:0.8, spec:0.08 },1.2,1.2);
+    const bars=[], tops=[], posts=[], pick=[], Y=QY;
+    const run=(a0,b0,a1,b1)=>{ const L=Math.hypot(a1-a0,b1-b0), ua=(a1-a0)/L, ub=(b1-b0)/L;
+      const dx=rx*ua+fx*ub, dz=rz*ua+fz*ub, ry=Math.atan2(dx,dz), c=W((a0+a1)/2,(b0+b1)/2);
+      const bx=(arr,w,h,y)=>{ const m=BABYLON.MeshBuilder.CreateBox("rzRb",{width:w,height:h,depth:L},scene); m.position.set(c.x,y,c.z); m.rotation.y=ry; arr.push(m); };
+      bx(tops,0.11,0.06,Y+1.06); bx(bars,0.05,0.035,Y+1.0); [0.12,0.55].forEach(y=>bx(bars,0.04,0.03,Y+y));
+      const n=Math.max(1,Math.round(L/1.8)); for(let i=0;i<=n;i++){ const p=W(a0+(a1-a0)*i/n,b0+(b1-b0)*i/n); posts.push(BABYLON.Matrix.RotationY(ry).multiply(BABYLON.Matrix.Translation(p.x,Y+0.52,p.z))); }
+      const m=Math.max(1,Math.round(L/0.13)); for(let i=1;i<m;i++){ const p=W(a0+(a1-a0)*i/m,b0+(b1-b0)*i/m); pick.push(BABYLON.Matrix.Translation(p.x,Y+0.565,p.z)); } };
+    const qb=PROM_B1-0.08;
+    [[-259,-103.3],[-96.7,-3.3],[3.3,96.7],[103.3,BEACH_A0-0.2]].forEach(([a,b])=>run(a,qb,b,qb));
+    [-100,0,100].forEach(a=>{ run(a-2.95,PROM_B1,a-2.95,PROM_B1+39.95); run(a+2.95,PROM_B1,a+2.95,PROM_B1+39.95); run(a-2.95,PROM_B1+39.95,a+2.95,PROM_B1+39.95);
+      run(a-3.3,qb,a-2.95,PROM_B1); run(a+3.3,qb,a+2.95,PROM_B1); });                                       // il raccordo fra la passeggiata e il pier: niente buchi
+    const fuse=(arr,m,nm)=>{ const x=BABYLON.Mesh.MergeMeshes(arr,true,true,undefined,false,false); x.name=nm; x.material=m; x.parent=townRoot; x.isPickable=false; Z.meshes.push(x); return x; };
+    fuse(bars,steel,"rzRailBars"); fuse(tops,topM,"rzRailTop");
+    const thin=(mesh,list,nm)=>{ const buf=new Float32Array(list.length*16); list.forEach((q,j)=>q.copyToArray(buf,j*16)); mesh.thinInstanceSetBuffer("matrix",buf,16,true);
+      mesh.name=nm; mesh.material=steel; mesh.parent=townRoot; mesh.isPickable=false; mesh.alwaysSelectAsActiveMesh=true; Z.meshes.push(mesh); };
+    thin(BABYLON.MeshBuilder.CreateBox("rzRp",{width:0.07,height:1.04,depth:0.07},scene),posts,"rzRailPosts");
+    thin(BABYLON.MeshBuilder.CreateBox("rzRk",{width:0.022,height:0.87,depth:0.022},scene),pick,"rzRailPick");
+  }catch(e){ console.warn("[river] ringhiere",e); }
+  /* v662 (Giacomo: «ombre leggere per dare stacco fra il pontile e la passeggiata verso il fiume»): ombre morbide
+     (vertici scuri che sfumano a zero) sull'acqua lungo i pier e la banchina, e sul legno all'attacco dei pier */
+  try{ const pos=[], col=[], ind=[];
+    const strip=(a0,b0,a1,b1,na,nb,y,al)=>{ for(let r=0;r<=4;r++){ const t=r/4, k=al*(1-t)*(1-t);           // (a0,b0)-(a1,b1): il bordo scuro; (na,nb): verso dove sfuma
+        [[a0,b0],[a1,b1]].forEach(([a,b])=>{ const p=W(a+na*t,b+nb*t); pos.push(p.x,y,p.z); col.push(0.02,0.05,0.08,k); }); }
+      const o=pos.length/3-10; for(let r=0;r<4;r++){ const i=o+r*2; ind.push(i,i+1,i+2, i+1,i+3,i+2, i,i+2,i+1, i+1,i+2,i+3); } };
+    const WY=-0.268;
+    [-100,0,100].forEach(a=>{ strip(a-3.1,PROM_B1+0.5,a-3.1,PROM_B1+40.2,-2.8,0,WY,0.5); strip(a+3.1,PROM_B1+0.5,a+3.1,PROM_B1+40.2,2.8,0,WY,0.5);
+      strip(a-3.1,PROM_B1+40.2,a+3.1,PROM_B1+40.2,0,2.8,WY,0.5);
+      strip(a-3,PROM_B1+0.02,a+3,PROM_B1+0.02,0,1.1,QY+0.016,0.32); });                            // sul legno, all'attacco: il pier comincia un gradino piu' in la'
+    strip(-260,PROM_B1+0.5,BEACH_A0,PROM_B1+0.5,0,2.2,WY,0.42);                                  // lungo la banchina
+    const m=new BABYLON.Mesh("rzShade",scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.colors=col; vd.indices=ind;
+    const nor=[]; for(let i=0;i<pos.length/3;i++) nor.push(0,1,0); vd.normals=nor; vd.applyToMesh(m); m.hasVertexAlpha=true;
+    const sm=new BABYLON.StandardMaterial("rzShadeM",scene); sm.disableLighting=true; sm.emissiveColor=new BABYLON.Color3(0.02,0.05,0.08); sm.diffuseColor=BABYLON.Color3.Black(); sm.specularColor=BABYLON.Color3.Black(); sm.backFaceCulling=false; sm.zOffset=-2;
+    m.useVertexColors=true; m.material=sm; m.parent=townRoot; m.isPickable=false; m.alphaIndex=3; Z.meshes.push(m);
+    /* il giunto d'acciaio fra la passeggiata e il legno del pier */
+    [-100,0,100].forEach(a=>box("rzJoint",a,PROM_B1+0.02,6.0,0.12,QY,0.018,mat("rzJointM","#3b3f44")));
+  }catch(e){ console.warn("[river] ombre",e); }
+  /* v662 (Giacomo: «dove finisce la passeggiata una parte sabbiosa, con le orme»): la spiaggia a est, con la sabbia
+     come quella del laghetto (granelli chiari e scuri, increspature del vento, sassolini) e le orme (sandPrintsTick) */
+  try{ const sm=_rvSandMat(false), wm=_rvSandMat(true);
+    rect("rzSand",BEACH_A0-1.5,BEACH_A1,BEACH_B0,BEACH_B1-2.5,BEACH_Y,sm,4,4,true);
+    rect("rzSandW",BEACH_A0-1.5,BEACH_A1,BEACH_B1-2.5,BEACH_B1,BEACH_Y+0.001,wm,4,4,true);
+    { /* la riva: la sabbia bagnata scende sotto l'acqua */
+      const pos=[], uv=[], ind=[], rows=[[BEACH_B1,BEACH_Y],[BEACH_B1+2,-0.12],[BEACH_B1+4,-0.38],[BEACH_B1+7,-0.8]];
+      rows.forEach(([b,y])=>{ [BEACH_A0,BEACH_A1].forEach(a=>{ const p=W(a,b); pos.push(p.x,y,p.z); uv.push(a/4,b/4); }); });
+      for(let r=0;r<rows.length-1;r++){ const i=r*2; ind.push(i,i+1,i+2, i+1,i+3,i+2); }
+      const nor=[]; BABYLON.VertexData.ComputeNormals(pos,ind,nor); if(nor[1]<0){ for(let i=0;i<ind.length;i+=3){ const t=ind[i+1]; ind[i+1]=ind[i+2]; ind[i+2]=t; } nor.length=0; BABYLON.VertexData.ComputeNormals(pos,ind,nor); }
+      const m=new BABYLON.Mesh("rzShore",scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.uvs=uv; vd.indices=ind; vd.normals=nor; vd.applyToMesh(m);
+      m.material=wm; m.parent=townRoot; m.isPickable=false; Z.meshes.push(m); }
+    { /* il bordo verso il prato: sabbia che sfuma, a ciuffi */
+      const fm=_rvSandMat("fringe"), pos=[], uv=[], ind=[];
+      [[BEACH_B0-3,0],[BEACH_B0+0.05,1]].forEach(([b,v])=>[BEACH_A0-1.5,BEACH_A1].forEach(a=>{ const p=W(a,b); pos.push(p.x,BEACH_Y-0.004,p.z); uv.push(a/8,v); }));
+      ind.push(0,1,2, 1,3,2); const m=new BABYLON.Mesh("rzSandF",scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.uvs=uv; vd.indices=ind; vd.normals=[0,1,0,0,1,0,0,1,0,0,1,0]; vd.applyToMesh(m);
+      m.material=fm; m.parent=townRoot; m.isPickable=false; m.alphaIndex=1; Z.meshes.push(m); }
+    window.RIVER_SAND={ ex:E[0], ez:E[1], rx, rz, fx, fz, a0:BEACH_A0-1.2, a1:BEACH_A1-0.5, b0:BEACH_B0+0.3, b1:BEACH_B1+0.3, y:BEACH_Y };
+    /* due sdraio e un salvagente sul palo, come su una spiaggia vera */
+    const blu=mat("rzDeckB","#2d6fb5"), wht=mat("rzDeckW","#f1efe8"), lw=mat("rzDeckL","#9b7650"), red=mat("rzBuoy","#e8452c");
+    { const dt=new BABYLON.DynamicTexture("rzDeckT",{width:64,height:64},scene,true), c=dt.getContext();       // la tela a righe
+      for(let k=0;k<8;k++){ c.fillStyle=k%2?"#f1efe8":"#2d6fb5"; c.fillRect(k*8,0,8,64); } dt.update();
+      const tm=new BABYLON.StandardMaterial("rzDeckTM",scene); tm.diffuseTexture=dt; tm.specularColor=BABYLON.Color3.Black(); tm.backFaceCulling=false;
+      [[222,61.5,0.15],[225.5,62,-0.2]].forEach(([a,b,tw])=>{ const g=new BABYLON.TransformNode("rzDeck",scene), p=W(a,b); g.parent=townRoot; g.position.set(p.x,BEACH_Y,p.z); g.rotation.y=hE+tw;
+        const part=(w,h,d,x,y,z,m,rx)=>{ const q=BABYLON.MeshBuilder.CreateBox("rzDc",{width:w,height:h,depth:d},scene); q.parent=g; q.position.set(x,y,z); if(rx) q.rotation.x=rx; q.material=m; q.isPickable=false; Z.meshes.push(q); };
+        [-0.29,0.29].forEach(x=>{ part(0.04,0.04,1.25,x,0.34,-0.1,lw); part(0.04,0.34,0.04,x,0.17,-0.65,lw); part(0.04,0.34,0.04,x,0.17,0.45,lw); part(0.04,0.04,0.8,x,0.62,0.78,lw,-0.85); });
+        part(0.56,0.015,1.15,0,0.36,-0.1,tm); part(0.56,0.015,0.78,0,0.64,0.76,tm,-0.85); }); }    { const p=W(240,BEACH_B1-1.2), pole=BABYLON.MeshBuilder.CreateCylinder("rzBuP",{height:1.8,diameter:0.08,tessellation:8},scene); pole.position.set(p.x,0.9,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
+      const t=BABYLON.MeshBuilder.CreateTorus("rzBuT",{diameter:0.62,thickness:0.12,tessellation:18},scene); t.position.set(p.x,1.45,p.z); t.rotation.x=Math.PI/2; t.rotation.y=hE; t.material=red; t.parent=townRoot; t.isPickable=false; Z.meshes.push(t); }
+  }catch(e){ console.warn("[river] spiaggia",e); }
   /* lampioni della passeggiata + panchine sulla banchina */
   try{ for(let a=-190;a<=190;a+=38){ const p=W(a,PROM_B0+0.8), pole=BABYLON.MeshBuilder.CreateCylinder("rzLp",{height:4.2,diameterTop:0.1,diameterBottom:0.16,tessellation:8},scene);
       pole.position.set(p.x,QY+2.1,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
