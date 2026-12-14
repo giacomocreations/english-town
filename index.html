@@ -7248,6 +7248,10 @@ function ambientBonusOpen(){ if(DAY.override!==null) return DAY.override>=0;
 function townOpen(){ if(DAY.override!==null) return DAY.override>=0;
   const h=new Date().getHours();
   return !isNightNow() || (h>=6 && h<22); }
+/* 14 dic (Giacomo, opzione 3: «ritorno sempre possibile»): di notte (22-6) la citta' chiude, ma chi e' al fiume torna
+   sempre: treno, bus R1 e l'auto parcheggiata al fiume lo riportano in citta' a qualunque ora (solo in quel verso).
+   Prima un setInterval lo riportava a casa con una dissolvenza. */
+function rvNightBack(){ try{ return !townOpen() && RIVER.zone(player.position.x,player.position.z); }catch(e){ return false; } }
 /* Registro degli NPC "di città" che non sono né pedoni né clienti del café
    (Ruby, l'orologiaio, l'edicolante, il sindaco, gli NPC di Weather/Sport/
    City Life, il terminal dell'aeroporto): un unico interruttore (townOpen),
@@ -59740,6 +59744,7 @@ function shadowSweepRoot(root,walls){
   });
   return n; }
 function enterUnit(u, noQuest, _ok){
+  if(u && u.area && u.area!=="town" && scooterGate("inside","dentro","outside, by the door",()=>enterUnit(u,noQuest,_ok))) return;
   if(!_ok && questBusyBlock(u, ()=>enterUnit(u,noQuest,true))) return;
   if(u.build) u.build(); else buildInterior(u);
   enterArea(u.area);
@@ -59805,6 +59810,21 @@ function homeScooterBlocks(){
     text:"You can't take your "+n+" into the house! Park it at the \u{1F17F}\uFE0F scooter parking "+(K?K.where:"nearby")+", then come back on foot.",
     italian:"In casa non si entra col monopattino: parcheggialo alla rastrelliera \u{1F17F}\uFE0F qui vicino"+(K&&K.id==="diner"?" (fuori dal Sunny Side Diner, dietro casa)":"")+": avvicinati e premi P, poi torna a piedi.",
     buttons:[{ label:"OK", cls:"primary", act:()=>{} }] });
+  return true; }
+/* 14 dic (Giacomo: «sono entrato con lo scooter: dovrebbe dirmi che non posso entrare, devo parcheggiare… anche
+   al cinema mi ha fatto entrare»). Prima, entrando in un luogo (o salendo in auto/treno) in monopattino, all'alunno
+   restava fuori dalla porta senza dire niente e al docente SPARIVA (e ricompariva in mano lo skate che aveva prima).
+   Ora per tutti ci si ferma alla porta: non si entra, si parcheggia. «Park it here» lo lascia accanto a te (come
+   rideLeaveHere) e poi si entra; se no lo si porta alla rastrelliera e si torna a piedi. Lo skate invece entra
+   (in mano), come prima. en/it = dove («into the cinema» / «al cinema»), go = l'ingresso da rifare. */
+function scooterGate(en,it,where,go){
+  try{ if(!(RIDE.on && RIDE.on.kind==="scooter")) return false; }catch(e){ return false; }
+  const K=rideRackNear(), R=RIDE.on, n=R.en.toLowerCase();
+  DialogueBox.open({ icon:"\u{1F6F4}", name:"Scooter", sub:"Scooter parking",
+    text:"Sorry, you can't take your "+n+" "+en+"! Park it first: leave it here, or at the \u{1F17F}\uFE0F scooter parking "+(K?K.where:"nearby")+".",
+    italian:"Col monopattino non si entra "+it+": prima parcheggialo, qui accanto o alla rastrelliera \u{1F17F}\uFE0F pi\u00f9 vicina, poi vai a piedi.",
+    buttons:[{ label:"\u{1F17F}\uFE0F Park it here", cls:"primary", act:()=>{ try{ rideLeaveHere(R,where); }catch(e){ try{ rideOff(true); }catch(e2){} } if(go) setTimeout(()=>{ try{ go(); }catch(e){} },400); } },
+             { label:"OK", cls:"ghost", act:()=>{} }] });
   return true; }
 function enterHome(){
   if(homeScooterBlocks()) return;
@@ -60107,6 +60127,7 @@ function enterCinema(_ok){
   /* ⚠️ il cinema NON passa da enterUnit (ha un ingresso suo): la guardia
      "quest in corso" va ripetuta qui o entrando all'ODEON si perdeva il
      passo di qualunque unit open-world in corso. */
+  if(scooterGate("into the cinema","al cinema","outside the cinema",()=>enterCinema(_ok))) return;
   if(!_ok && questBusyBlock(QUESTS.u2_4, ()=>enterCinema(true))) return;
   buildCinema(); enterArea("cinema");
   player.position.copyFrom(AREAS.cinema.spawn); player.rotation.y=AREAS.cinema.faceY||0;
@@ -85021,19 +85042,21 @@ function tlAutoBook(id){
   if(AUTO.on){ return; }
   if(AUTO.busy){ toast(AUTO.busy==="call"?"\u{1F697} "+tlAutoName()+" is on its way to you — wait by the road!"
                                           :"\u{1F697} "+tlAutoName()+" is still driving back to the car park — wait a moment!"); return; }
-  if(!townOpen()){ toast("\u{1F319} "+F.name+" sleeps at night. Come back in the morning!"); return; }
+  if(!townOpen() && !rvNightBack()){ toast("\u{1F319} "+F.name+" sleeps at night. Come back in the morning!"); return; }
   if(AUTO_CALL.phase==="wait") AUTO_CALL.phase="ride";            // v604: chiamata e salita
   tlAutoStart("book",id);
 }
 /* ---- il giro: salire ---- */
 function tlAutoStart(mode,id){
   if(AUTO.on) return;
+  if(scooterGate("in the car","in macchina","next to the car",()=>tlAutoStart(mode,id))) return;
   if(AUTO.busy && id && id!==AUTO.fid){ toast("\u{1F697} "+tlAutoName()+" is still driving back — wait a moment!"); return; }
   tlAutoUse(id||AUTO.fid||"auto1");
   try{ povSet(false,true); }catch(e){}
   try{ DialogueBox.close(); }catch(e){}
   try{ if(RIDE.on) rideOff(true); }catch(e){}
   try{ standUpAll(); }catch(e){}
+  AUTO.nightBack=rvNightBack();                             // 14 dic: di notte dal fiume si torna (vedi tlAutoTick)
   AUTO.on=true; AUTO.mode=mode||"book"; AUTO.phase="ask"; AUTO.pov=false; AUTO.said={}; AUTO.idle=0; AUTO.wantDest=null;
   document.body.classList.add("veh","auto");               // v500: schermo pulito in auto (vedi CSS body.veh)
   AUTO.micOn=false; AUTO.micEnd=0;
@@ -86027,7 +86050,7 @@ function tlAutoTick(){
   if(!AUTO.on || !AUTO.car) return;
   if(AUTO.phase==="enter" || AUTO.phase==="exit") return;   // v517/v521: si sta salendo o scendendo
   const dt=Math.min(0.05,engine.getDeltaTime()/1000), root=AUTO.car.root;
-  if(!townOpen() && AUTO.phase!=="ask"){ tlAutoEnd(null,true,true); return; }
+  if(!townOpen() && !AUTO.nightBack && AUTO.phase!=="ask"){ tlAutoEnd(null,true,true); return; }
   tlAutoSeatFollow();
   try{ tlAutoReclineTick(); }catch(e){}                  // v517
   const h=tlAutoH();
@@ -86403,6 +86426,9 @@ function tlAutoQuiz(){
   if(!Q){ Q=AUTO_QS[AUTO.qi%AUTO_QS.length]; AUTO.qi++; }
   AUTO.q=Q; Q.tries=0; tlAutoPanelDraw();
   tlAutoSayGap(AUTO.q.q); }
+/* 14 dic (Giacomo: «aumenta la frequenza delle domande mentre sono in macchina, cosi' posso andare piu' veloce»):
+   secondi fra una domanda e l'altra (dopo il riscontro), in autostrada e nel giro della citta' (erano 12 e 20) */
+const AUTO_QGAP={ river:5, town:12 };
 function tlAutoAnswer(i){
   const Q=AUTO.q; if(!Q) return; const w=Q.o[i], fb=document.getElementById("auto1-qfb");
   if(w===Q.ok){ const full=Q.q.replace("___",Q.ok);
@@ -86410,12 +86436,12 @@ function tlAutoAnswer(i){
     const st=(Q.tries===0)?vehStars(3,tlAutoName()):(Q.tries===1?vehStars(1,tlAutoName()):0);   // v506
     if(fb){ fb.textContent="✓ Right! “"+full+"”"+(st?"  +"+st+" ⭐":""); fb.style.color="#166534"; }
     try{ SFX.correct(); }catch(e){}                       // v503: la frase giusta resta scritta, non si legge
-    setTimeout(()=>{ if(AUTO.q===Q){ AUTO.q=null; AUTO.qT=odOn()?10:(RIVER.on?12:20); tlAutoPanelDraw(); } }, 2600);
+    setTimeout(()=>{ if(AUTO.q===Q){ AUTO.q=null; AUTO.qT=odOn()?10:(RIVER.on?AUTO_QGAP.river:AUTO_QGAP.town); tlAutoPanelDraw(); } }, 2600);
   } else { Q.tries++;
     try{ if(RIVER.on) RIVER_answer(false,Q.tries); }catch(e){}   // v660
     try{ SFX.wrong(); }catch(e){}
     if(fb){ fb.textContent=Q.tries>=2?"❌ It's “"+Q.ok+"” — "+Q.it+".":"❌ Not “"+w+"” — try again!"; fb.style.color="#991b1b"; }
-    if(Q.tries>=2) setTimeout(()=>{ if(AUTO.q===Q){ AUTO.q=null; AUTO.qT=odOn()?10:(RIVER.on?12:20); tlAutoPanelDraw(); } }, 3200); }
+    if(Q.tries>=2) setTimeout(()=>{ if(AUTO.q===Q){ AUTO.q=null; AUTO.qT=odOn()?10:(RIVER.on?AUTO_QGAP.river:AUTO_QGAP.town); tlAutoPanelDraw(); } }, 3200); }
 }
 /* =====================================================================
    v660 — L'AUTOSTRADA E IL FIUME (Giacomo, 13 dic: «una strada a piu'
@@ -86450,7 +86476,7 @@ function tlAutoAnswer(i){
      banchina, passeggiata di 400 m, 3 pier, parcheggio da 24 stalli, sponda
      opposta con lo skyline. Non e' calpestabile in acqua (addSolid).
    ===================================================================== */
-const RIVER={ on:false, ORG:{x:0,z:1000}, TUN:120, SW:3, TOT:4500, CH:100, ST:5, FARE:{ auto1:2000, turbo:2500 }, MINK:30, CAPS:360,
+const RIVER={ on:false, ORG:{x:0,z:1000}, TUN:120, SW:3, TOT:4500, CH:100, ST:5, FARE:{ auto1:2000, turbo:2500 }, MINK:30, TOPK:300, CAPS:360,
   ch:new Map(), v:0, vt:50, p:0, dir:1, t:0, lane:3, laneT:3, laneO:0, obs:null, P:null, M:null, zone_:null, stall:null, y0:0, seed:7, q:[] };
 RIVER.zone=function(x,z){ return x*x+z*z>650*650; };   // v660d: l'autostrada e il fiume stanno sull'anello a ~1 km (gli interni sono entro 530 m)
 /* ---- il percorso: heading(s) integrando la curvatura ---- */
@@ -86652,7 +86678,7 @@ function _rvGantryAt(ax,az,h,t1,t2,hw){
 /* ---- lo streaming dei pezzi attorno a p (progresso) ---- */
 function _rvStream(){
   const s=RIVER.dir>0?RIVER.p:RIVER.TOT-RIVER.p, ci=Math.floor(s/RIVER.CH), maxI=Math.ceil(RIVER.TOT/RIVER.CH)-1;
-  const from=RIVER.dir>0?ci-1:ci-5, to=RIVER.dir>0?ci+5:ci+1;
+  const ah=RIVER.v>45?8:5, from=RIVER.dir>0?ci-1:ci-ah, to=RIVER.dir>0?ci+ah:ci+1;   // a 300 km/h (83 m/s) 5 pezzi sono 6 s
   let made=0;
   for(let i=Math.max(0,from); i<=Math.min(maxI,to) && made<1; i++) if(!RIVER.ch.has(i)){ _rvChunk(i); made++; }   // 1 pezzo per fotogramma
   if(!made){ let best=null; RIVER.ch.forEach(e=>{ if(e.k<e.cnt){ const d=Math.abs(e.i-ci); if(!best || d<best.d) best={ e, d }; } }); if(best) _rvScen(best.e); }
@@ -86976,16 +87002,43 @@ function _rvZone(){
    tetto. Gina serve come in citta' (Mrs. Reed all'edicola): si sceglie il gusto, cono o coppetta, una o due palline;
    il prezzo si ascolta (pricePick), poi carta o contanti (moneyAskHow / moneyPay); il gelato toglie un po' di fame.
    ===================================================================== */
-const RV_GELATO={ flav:[["strawberry","\u{1F353}","fragola"],["chocolate","\u{1F36B}","cioccolato"],["vanilla","\u{1F366}","vaniglia"],["lemon","\u{1F34B}","limone"],["pistachio","\u{1F95C}","pistacchio"],["mint","\u{1F33F}","menta"]],
+const RV_GELATO={ id:"rv_gelato", A:12, B:59.8, name:"Gina", title:"Riverside Gelato", model:"avatarW", h:1.64, tint:{ Purple:"#f27aa0", LightBlue:"#fdf6ee", Hair:"#5a3a22" },
+  col:{ body:"#9fd8c5", accent:"#f29bb5", awning:"#f27aa0", sign:"#d9467a" },
+  flav:[["strawberry","\u{1F353}","fragola"],["chocolate","\u{1F36B}","cioccolato"],["vanilla","\u{1F366}","vaniglia"],["lemon","\u{1F34B}","limone"],["pistachio","\u{1F95C}","pistacchio"],["mint","\u{1F33F}","menta"]],
   price:{ 1:200, 2:350 }, said:{ 1:"That's two pounds, please.", 2:"That's three pounds fifty, please." }, npc:null };
-function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){
-  if(RV_GELATO.npc) return;
-  const A=12, B=59.8, c0=W(A,B), MB=BABYLON.MeshBuilder;
+/* 14 dic (Giacomo: «aggiungi diversi chioschi sempre di hot dog e gelati, cambia i colori e i prezzi si differenziano,
+   cosi' un alunno puo' comprare dove conviene»): altre due gelaterie sulla passeggiata, stessa costruzione di Riverside
+   Gelato (colori, insegna, gelataio e listino loro), ognuna col suo POS. Lemon Tree costa meno ma e' lontana, verso la
+   stazione; Beach Ice Cream, vicino alla spiaggia, costa di piu'. */
+const RV_GELATOS=[ RV_GELATO,
+  { id:"rv_gelato2", A:-96, B:59.8, name:"Paolo", title:"Lemon Tree Gelato", model:"npcMan", h:1.76, tint:{ Purple:"#f6e27a", LightBlue:"#2c3e66", Hair:"#2a1d14" },
+    col:{ body:"#f6e27a", accent:"#5b93e0", awning:"#3c7dd9", sign:"#2c5fb0" }, flav:RV_GELATO.flav,
+    price:{ 1:150, 2:280 }, said:{ 1:"That's one pound fifty, please.", 2:"That's two pounds eighty, please." }, npc:null },
+  { id:"rv_gelato3", A:176, B:59.8, name:"Lucy", title:"Beach Ice Cream", model:"npcWomanB", h:1.66, tint:{ Purple:"#f28c38", LightBlue:"#fdf6ee", Hair:"#d8b061" },
+    col:{ body:"#8fd3e8", accent:"#f6a35c", awning:"#f28c38", sign:"#e06a1c" }, flav:RV_GELATO.flav,
+    price:{ 1:250, 2:400 }, said:{ 1:"That's two pounds fifty, please.", 2:"That's four pounds, please." }, npc:null } ];
+/* 14 dic (Giacomo: «ovviamente chioschi e la gente al molo sono andati via»): di notte (townOpen) i venditori non ci
+   sono (regTownPop) e su ogni chiosco compare il cartello CLOSED con l'orario; il vapore del carretto si spegne */
+const RV_CLOSED={ list:[], on:null, t:0 };
+function _rvClosedSign(par,x,y,z,w){
+  const dt=new BABYLON.DynamicTexture("rvClosedT",{width:256,height:128},scene,true), c=dt.getContext();
+  c.fillStyle="#7a1d22"; c.fillRect(0,0,256,128); c.strokeStyle="#f4f1ea"; c.lineWidth=8; c.strokeRect(6,6,244,116);
+  c.fillStyle="#fff"; c.textAlign="center"; c.textBaseline="middle"; c.font="bold 56px Arial"; c.fillText("CLOSED",128,52); c.font="24px Arial"; c.fillText("open 6am - 10pm",128,98); dt.update();
+  const m=new BABYLON.StandardMaterial("rvClosedM",scene); m.diffuseTexture=dt; m.emissiveColor=new BABYLON.Color3(0.45,0.45,0.45); m.specularColor=BABYLON.Color3.Black();
+  const pl=BABYLON.MeshBuilder.CreatePlane("rvClosedP",{width:w||0.8,height:(w||0.8)/2},scene); pl.parent=par; pl.position.set(x,y,z); pl.rotation.y=Math.PI; pl.material=m; pl.isPickable=false; pl.setEnabled(false);
+  RV_CLOSED.list.push(pl); return pl; }
+function rvClosedTick(){ const now=performance.now(); if(now-RV_CLOSED.t<700) return; RV_CLOSED.t=now; const shut=!townOpen(); if(shut===RV_CLOSED.on) return; RV_CLOSED.on=shut;
+  RV_CLOSED.list.forEach(m=>{ try{ m.setEnabled(shut); }catch(e){} }); }
+function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){ if(!RV_CLOSED.obs) RV_CLOSED.obs=scene.onBeforeRenderObservable.add(rvClosedTick); RV_GELATOS.forEach(K=>{ try{ _rvGelatoOne(K,W,hE,solid); }catch(e){ console.warn("[river] gelateria "+K.id,e); } }); }
+function _rvGelatoK(npc){ return (npc && npc.__rvK) || RV_GELATO; }
+function _rvGelatoOne(K,W,hE,solid){
+  if(K.npc) return;
+  const A=K.A, B=K.B, c0=W(A,B), MB=BABYLON.MeshBuilder, KI=K.id;
   const g=new BABYLON.TransformNode("rvGelato",scene); g.parent=townRoot; g.position.set(c0.x,0.0,c0.z); g.rotation.y=hE;   // x locale = lungo la passeggiata, z locale = verso il fiume
   const parts={}, M={};
-  const pm=(k,hex,em)=>{ if(!M[k]) M[k]=mat("rvGl_"+k,hex,em); return k; };
+  const pm=(k,hex,em)=>{ if(!M[k]) M[k]=mat(KI+"_"+k,hex,em); return k; };
   const bx=(k,w,h,d,x,y,z)=>{ const b=MB.CreateBox("rvGlB",{width:w,height:h,depth:d},scene); b.position.set(x,y,z); (parts[k]=parts[k]||[]).push(b); return b; };
-  pm("mint","#9fd8c5"); pm("white","#f6f3ec"); pm("pink","#f29bb5"); pm("dark","#3b3f44"); pm("marble","#eceae4");
+  pm("mint",K.col.body); pm("white","#f6f3ec"); pm("pink",K.col.accent); pm("dark","#3b3f44"); pm("marble","#eceae4");
   bx("dark",3.3,0.14,2.5,0,0.07,0);                                        // la pedana
   bx("mint",3.0,2.45,0.1,0,1.36,-1.05);                                    // il retro
   [-1.5,1.5].forEach(x=>bx("mint",0.1,2.45,2.2,x,1.36,0));                 // i fianchi
@@ -86997,7 +87050,7 @@ function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){
   /* la vetrina dei gusti: vaschette colorate sotto il vetro */
   const tubs=["#f6a5b8","#6b3e26","#f7ecc8","#f4e46a","#a8c66c","#9ee0c8"];
   tubs.forEach((hex,i)=>{ const k=pm("tub"+i,hex); bx(k,0.32,0.07,0.28,-0.85+i*0.34,1.22,0.98); });
-  const glass=new BABYLON.StandardMaterial("rvGl_glass",scene); glass.diffuseColor=new BABYLON.Color3(0.8,0.92,1); glass.alpha=0.3; glass.specularColor=new BABYLON.Color3(0.8,0.8,0.8); glass.backFaceCulling=false; M.glass=glass;
+  const glass=new BABYLON.StandardMaterial(KI+"_glass",scene); glass.diffuseColor=new BABYLON.Color3(0.8,0.92,1); glass.alpha=0.3; glass.specularColor=new BABYLON.Color3(0.8,0.8,0.8); glass.backFaceCulling=false; M.glass=glass;
   { const v=MB.CreateBox("rvGlB",{width:2.1,height:0.02,depth:0.5},scene); v.position.set(0,1.42,1.0); v.rotation.x=0.25; (parts.glass=[]).push(v); }
   /* il cono gigante sul tetto */
   pm("cone","#d9a45b"); pm("scoopP","#f6a5b8"); pm("scoopC","#6b3e26");
@@ -87007,10 +87060,11 @@ function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){
   const meshes=[];
   Object.keys(parts).forEach(k=>{ const m=BABYLON.Mesh.MergeMeshes(parts[k],true,true,undefined,false,false); if(!m) return; m.name="rvGelato_"+k; m.material=M[k]; m.parent=g; m.isPickable=false; meshes.push(m); });
   _rvReader(g,1.25,1.18,1.25);                                                  // v663: il POS sul marmo, verso il cliente
+  _rvClosedSign(g,-0.35,1.62,1.13,0.8);                                       // di notte: CLOSED sul vetro
   /* la tenda a righe davanti, inclinata */
-  { const dt=new BABYLON.DynamicTexture("rvGlAw",{width:256,height:64},scene,true), c=dt.getContext();
-    for(let k=0;k<16;k++){ c.fillStyle=k%2?"#ffffff":"#f27aa0"; c.fillRect(k*16,0,16,64); } dt.update();
-    const am=new BABYLON.StandardMaterial("rvGlAwM",scene); am.diffuseTexture=dt; am.specularColor=BABYLON.Color3.Black(); am.backFaceCulling=false;
+  { const dt=new BABYLON.DynamicTexture(KI+"Aw",{width:256,height:64},scene,true), c=dt.getContext();
+    for(let k=0;k<16;k++){ c.fillStyle=k%2?"#ffffff":K.col.awning; c.fillRect(k*16,0,16,64); } dt.update();
+    const am=new BABYLON.StandardMaterial(KI+"AwM",scene); am.diffuseTexture=dt; am.specularColor=BABYLON.Color3.Black(); am.backFaceCulling=false;
     const aw=MB.CreatePlane("rvGlAwP",{width:3.6,height:1.1},scene); aw.parent=g; aw.position.set(0,2.32,1.55); aw.rotation.x=-Math.PI/2+0.55; aw.material=am; aw.isPickable=false; meshes.push(aw);
     for(let k=0;k<12;k++){ const t=MB.CreateCylinder("rvGlFl",{diameterTop:0.3,diameterBottom:0.3,height:0.012,tessellation:12,arc:0.5},scene);   // la frangia a smerlo
       t.parent=g; t.position.set(-1.65+k*0.3,2.02,2.02); t.rotation.x=Math.PI/2; t.rotation.z=Math.PI; t.material=k%2?M.white:M.pink; t.isPickable=false; meshes.push(t); } }
@@ -87018,66 +87072,80 @@ function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){
   const sign=(name,w,h,x,y,z,ry,draw)=>{ const TW=512, TH=Math.round(512*h/w), dt=new BABYLON.DynamicTexture(name,{width:TW,height:TH},scene,true), c=dt.getContext(); draw(c,TW,TH); dt.update();
     const sm=new BABYLON.StandardMaterial(name+"M",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.35,0.35,0.35); sm.specularColor=BABYLON.Color3.Black();
     const pl=MB.CreatePlane(name+"P",{width:w,height:h},scene); pl.parent=g; pl.position.set(x,y,z); pl.rotation.y=ry; pl.material=sm; pl.isPickable=false; meshes.push(pl); };
-  sign("rvGlSign",2.9,0.46,0,2.36,1.115,Math.PI,(c,W,H)=>{ c.fillStyle="#fdf6ee"; c.fillRect(0,0,W,H); c.fillStyle="#d9467a"; c.font="bold 56px Georgia, serif"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("\u{1F366} Riverside Gelato \u{1F366}",W/2,H/2+2); });
-  sign("rvGlMenu",1.1,1.3,1.56,1.55,0.1,-Math.PI/2,(c,W,H)=>{ c.fillStyle="#26302b"; c.fillRect(0,0,W,H); c.strokeStyle="#c8a46a"; c.lineWidth=12; c.strokeRect(6,6,W-12,H-12);
+  sign(KI+"Sign",2.9,0.46,0,2.36,1.115,Math.PI,(c,W,H)=>{ c.fillStyle="#fdf6ee"; c.fillRect(0,0,W,H); c.fillStyle=K.col.sign; c.font="bold 56px Georgia, serif"; c.textAlign="center"; c.textBaseline="middle";
+    const t="\u{1F366} "+K.title+" \u{1F366}"; let fs=56; while(fs>30 && c.measureText(t).width>W-24){ fs-=2; c.font="bold "+fs+"px Georgia, serif"; } c.fillText(t,W/2,H/2+2); });
+  sign(KI+"Menu",1.1,1.3,1.56,1.55,0.1,-Math.PI/2,(c,W,H)=>{ c.fillStyle="#26302b"; c.fillRect(0,0,W,H); c.strokeStyle="#c8a46a"; c.lineWidth=12; c.strokeRect(6,6,W-12,H-12);
     c.fillStyle="#fff"; c.textAlign="center"; c.font="bold 54px Georgia, serif"; c.fillText("ICE CREAM",W/2,80);
-    c.font="34px Georgia, serif"; c.textAlign="left"; RV_GELATO.flav.forEach((f,i)=>c.fillText("• "+f[0],60,150+i*48));
-    c.fillStyle="#ffd27a"; c.font="bold 36px Georgia, serif"; c.fillText("1 scoop  £2.00",60,470); c.fillText("2 scoops £3.50",60,520); c.font="28px Georgia, serif"; c.fillStyle="#cfe";
+    c.font="34px Georgia, serif"; c.textAlign="left"; K.flav.forEach((f,i)=>c.fillText("• "+f[0],60,150+i*48));
+    c.fillStyle="#ffd27a"; c.font="bold 36px Georgia, serif"; c.fillText("1 scoop  "+gbp(K.price[1]),60,470); c.fillText("2 scoops "+gbp(K.price[2]),60,520); c.font="28px Georgia, serif"; c.fillStyle="#cfe";
     c.fillText("cone or cup",60,570); });
   meshes.forEach(m=>{ try{ if(typeof shadowGen!=="undefined" && shadowGen && m.material!==M.glass) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   solid(A-1.75,A+1.75,B-1.3,B+1.42);
   /* la gelataia dietro il banco */
   const sp=W(A,B+0.5);                                                          // v664c: vicina al banco (porge il gelato)
-  { const s=W(A,B+1.74), t=W(A,B+1.26); RV_GELATO.hand={ spot:{ x:s.x, z:s.z }, T:new BABYLON.Vector3(t.x,1.56,t.z) }; }   // sopra il vetro della vetrina
-  const npc=RV_GELATO.npc=spawnNPC({ id:"rv_gelato", name:"Gina", sub:"Ice cream seller", area:"town", model:"avatarW", height:1.64,
-    tint:{ Purple:"#f27aa0", LightBlue:"#fdf6ee", Hair:"#5a3a22" }, x:sp.x, z:sp.z, face:hE, snap:false, radius:3.2,
-    prompt:'\u{1F366} Press <b>P</b>: <b>Riverside Gelato</b>', interact:()=>rvGelatoTalk(RV_GELATO.npc) });
-  if(npc){ npc.carrier.position.y=0.14; try{ regTownPop(npc); }catch(e){} } }
+  { const s=W(A,B+1.74), t=W(A,B+1.26); K.hand={ spot:{ x:s.x, z:s.z }, T:new BABYLON.Vector3(t.x,1.56,t.z) }; }   // sopra il vetro della vetrina
+  const npc=K.npc=spawnNPC({ id:K.id, name:K.name, sub:"Ice cream seller", area:"town", model:(K.model==="avatarW"||containers[K.model])?K.model:"avatarW", height:K.h,
+    tint:K.tint, x:sp.x, z:sp.z, face:hE, snap:false, radius:3.2,
+    prompt:'\u{1F366} Press <b>P</b>: <b>'+K.title+'</b>', interact:()=>rvGelatoTalk(K.npc) });
+  if(npc){ npc.__rvK=K; npc.carrier.position.y=0.14; try{ regTownPop(npc); }catch(e){} } }
 function rvGelatoTalk(npc){ if(!npc) return;
-  const first=!npc.metPlayer, gr=npcGreet(npc); npcTouch(npc); npc.metPlayer=true;
-  DialogueBox.open({ npc, icon:"\u{1F366}", sub:"Ice cream seller — Riverside Gelato",
-    text:greetJoin(gr.en,first?"I'm Gina. Welcome to Riverside Gelato! What would you like?":"What would you like today?"),
-    italian:greetJoin(gr.it,first?"Sono Gina. Benvenuto alla gelateria del fiume! Cosa desideri?":"Cosa prendi oggi?"),
+  const K=_rvGelatoK(npc), first=!npc.metPlayer, gr=npcGreet(npc); npcTouch(npc); npc.metPlayer=true;
+  DialogueBox.open({ npc, icon:"\u{1F366}", sub:"Ice cream seller — "+K.title,
+    text:greetJoin(gr.en,first?"I'm "+K.name+". Welcome to "+K.title+"! What would you like?":"What would you like today?"),
+    italian:greetJoin(gr.it,first?"Sono "+K.name+". Benvenuto da "+K.title+"! Cosa desideri?":"Cosa prendi oggi?"),
     choices:[ { label:"\u{1F366} Can I have an ice cream, please?", cls:"primary", act:()=>rvGelatoFlavour(npc) },
               { label:"\u{1F4AC} Let's talk!"+(isChatty(npc)?" ⭐×"+STAR_RULES.chattyMul:""), act:()=>openAmbient(npc,null,"\u{1F366}","Ice cream seller") },
               { label:"Goodbye", cls:"ghost", act:()=>{} } ] }); }
-function rvGelatoFlavour(npc){
-  DialogueBox.open({ npc, icon:"\u{1F366}", sub:"Riverside Gelato", text:"Of course! Which flavour would you like?", italian:"Certo! Che gusto vuoi?",
-    choices:RV_GELATO.flav.map(f=>({ label:f[1]+" "+f[0][0].toUpperCase()+f[0].slice(1)+", please.", act:()=>rvGelatoHow(npc,f) })) }); }
+function rvGelatoFlavour(npc){ const K=_rvGelatoK(npc);
+  DialogueBox.open({ npc, icon:"\u{1F366}", sub:K.title, text:"Of course! Which flavour would you like?", italian:"Certo! Che gusto vuoi?",
+    choices:K.flav.map(f=>({ label:f[1]+" "+f[0][0].toUpperCase()+f[0].slice(1)+", please.", act:()=>rvGelatoHow(npc,f) })) }); }
 function rvGelatoHow(npc,f){
-  DialogueBox.open({ npc, icon:"\u{1F366}", sub:"Riverside Gelato", text:"Lovely! In a cone or in a cup?", italian:"Ottimo! Nel cono o nella coppetta?",
+  DialogueBox.open({ npc, icon:"\u{1F366}", sub:_rvGelatoK(npc).title, text:"Lovely! In a cone or in a cup?", italian:"Ottimo! Nel cono o nella coppetta?",
     choices:[ { label:"\u{1F366} In a cone, please.", act:()=>rvGelatoScoops(npc,f,"cone") }, { label:"\u{1F368} In a cup, please.", act:()=>rvGelatoScoops(npc,f,"cup") } ] }); }
-function rvGelatoScoops(npc,f,how){
-  DialogueBox.open({ npc, icon:"\u{1F366}", sub:"Riverside Gelato", text:"One scoop or two?", italian:"Una pallina o due? (one scoop = £2.00, two scoops = £3.50)",
+function rvGelatoScoops(npc,f,how){ const K=_rvGelatoK(npc);
+  DialogueBox.open({ npc, icon:"\u{1F366}", sub:K.title, text:"One scoop or two?", italian:"Una pallina o due? (one scoop = "+gbp(K.price[1])+", two scoops = "+gbp(K.price[2])+")",
     choices:[ { label:"One scoop, please.", act:()=>rvGelatoPay(npc,f,how,1) }, { label:"Two scoops, please.", act:()=>rvGelatoPay(npc,f,how,2) } ] }); }
 function rvGelatoPay(npc,f,how,n){
-  const tot=RV_GELATO.price[n], sub="Riverside Gelato";
+  const K=_rvGelatoK(npc), tot=K.price[n], sub=K.title;
   if(!moneyCan(tot)) return DialogueBox.open({ npc, icon:"\u{1F4B7}", sub, text:"Sorry, you haven't got enough money.",
     italian:"Non bastano i soldi: costa "+gbp(tot)+", hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
-  pricePick({ npc, icon:"\u{1F366}", sub, said:RV_GELATO.said[n], price:tot,
+  pricePick({ npc, icon:"\u{1F366}", sub, said:K.said[n], price:tot,
     next:()=>moneyAskHow({ npc, sub }, cash=>moneyPay({ npc, icon:"\u{1F366}", sub, tot, cash, what:sub, done:()=>rvGelatoGive(npc,f,how,n), fail:()=>{} })) }); }
 function rvGelatoGive(npc,f,how,n){
   const what=(n===2?"two scoops of ":"one scoop of ")+f[0]+(how==="cone"?" in a cone":" in a cup");
   try{ Needs.eat("ice cream",n===2?1:0.6); }catch(e){}
   const fin=()=>{ try{ SFX.ding(); }catch(e){}
     toast(f[1]+" You've got your ice cream: "+what+"!",3600);
-    DialogueBox.open({ npc, icon:f[1], sub:"Riverside Gelato", text:"Here you are: "+what+". Enjoy it by the river!",
+    DialogueBox.open({ npc, icon:f[1], sub:_rvGelatoK(npc).title, text:"Here you are: "+what+". Enjoy it by the river!",
       italian:"Ecco a te: "+(n===2?"due palline":"una pallina")+" al gusto "+f[2]+(how==="cone"?" nel cono":" nella coppetta")+". Gustatelo in riva al fiume!",
       buttons:[{ label:"Thank you! \u{1F60B}", cls:"primary", act:()=>{} }] }); };
   /* v664c: il gelato passa di mano davvero, poi si mangia (hfGive) */
-  const h=RV_GELATO.hand;
+  const h=_rvGelatoK(npc).hand;
   try{ hfGive({ npc, spot:h&&h.spot, T:h&&h.T, spec:{ kind:how, flav:f[0], n }, done:fin }); }catch(e){ console.warn("[river] gelato in mano",e); fin(); } }
 /* =====================================================================
    v662 (Giacomo: «facciamo chiosco di hot dog … occhio ai dettagli»): il CARRETTO DEGLI HOT DOG, come quelli di
    New York: carrello d'acciaio con le ruote, l'ombrellone a spicchi, il vapore del bollitore, senape e ketchup, il
    listino. Tony vende hot dog, pretzel e bibite: si sceglie, si ascolta il prezzo, si paga (come Gina).
    ===================================================================== */
-const RV_HOTDOG={ npc:null, steam:null,
+const RV_HOTDOG={ id:"rv_hotdog", A:-12, B:60.0, name:"Tony", title:"Hot dogs", model:"npcMan", h:1.78, tint:{ Purple:"#f4f1ea", LightBlue:"#2b3a55", Hair:"#3a2a1c" },
+  col:{ umbA:"#f2c230", umbB:"#1f5fb4", panel:"#f2c230", band:"#c8323a", text:"#c8323a" }, head:"\u{1F32D} HOT DOGS",
+  npc:null, steam:null,
   menu:[ { k:"hot dog", ic:"\u{1F32D}", it:"un hot dog", p:350, said:"That's three pounds fifty, please." },
          { k:"pretzel", ic:"\u{1F968}", it:"un pretzel", p:250, said:"That's two pounds fifty, please." },
          { k:"lemonade", ic:"\u{1F34B}", it:"una limonata", p:180, said:"That's one pound eighty, please." },
          { k:"cola", ic:"\u{1F964}", it:"una cola", p:180, said:"That's one pound eighty, please." },
          { k:"water", ic:"\u{1F4A7}", it:"una bottiglietta d'acqua", p:120, said:"That's one pound twenty, please." } ] };
+/* 14 dic (vedi RV_GELATOS): altri due carretti, colori e prezzi loro. Big Joe's fa l'hot dog che costa meno ma le
+   bibite care; Sunny Dogs l'hot dog caro e le bibite che costano meno: conviene guardare il listino. */
+const _rvHdMenu=(ps)=>RV_HOTDOG.menu.map((m,i)=>Object.assign({},m,{ p:ps[i], said:"That's "+priceWords(ps[i])+", please." }));
+const RV_HOTDOGS=[ RV_HOTDOG,
+  { id:"rv_hotdog2", A:-56, B:60.0, name:"Joe", title:"Big Joe's", model:"npcMan2", h:1.84, tint:{ Purple:"#c8323a", LightBlue:"#22262c", Hair:"#111111" },
+    col:{ umbA:"#ffffff", umbB:"#c8323a", panel:"#c8323a", band:"#22262c", text:"#ffffff" }, head:"\u{1F32D} BIG JOE'S",
+    npc:null, steam:null, menu:_rvHdMenu([290,280,220,200,150]) },
+  { id:"rv_hotdog3", A:132, B:60.0, name:"Rosie", title:"Sunny Dogs", model:"npcWoman", h:1.66, tint:{ Purple:"#3f9a4a", LightBlue:"#f4f1ea", Hair:"#7a4b2a" },
+    col:{ umbA:"#f28c38", umbB:"#3f9a4a", panel:"#3f9a4a", band:"#f28c38", text:"#fff6d8" }, head:"\u2600\uFE0F SUNNY DOGS",
+    npc:null, steam:null, menu:_rvHdMenu([400,220,150,150,100]) } ];
+function _rvHotdogK(npc){ return (npc && npc.__rvK) || RV_HOTDOG; }
 /* v663 (Giacomo: «ci deve essere un POS, perche' abbiamo gia' introdotto l'animazione dove lui si avvicina e paga
    mettendo sopra la carta»): il lettore di carte dei chioschi del fiume, lo stesso del caffe' e del cinema. par = il
    chiosco, (x,y,z) sul piano, verso il cliente = +z locale del chiosco (la base girata di -90: la sua +x e' il cliente). */
@@ -87087,12 +87155,13 @@ function _rvReader(par,x,y,z){
   b(0.08,0.035,0.15,0,0.018,0,mat("rdrRv","#23272b")); b(0.05,0.004,0.05,0,0.037,-0.03,mat("rdrSRv","#7fd08f","#2f7a3f"));
   const m=new BABYLON.TransformNode("posReader",scene); m.parent=rd; m.position.set(0,0.039,0);
   return rd; }
-function _rvHotDog(W,hE,solid){
-  if(RV_HOTDOG.npc) return;
-  const A=-12, B=60.0, c0=W(A,B), MB=BABYLON.MeshBuilder, V3=BABYLON.Vector3;
+function _rvHotDog(W,hE,solid){ RV_HOTDOGS.forEach(K=>{ try{ _rvHotDogOne(K,W,hE,solid); }catch(e){ console.warn("[river] hot dog "+K.id,e); } }); }
+function _rvHotDogOne(K,W,hE,solid){
+  if(K.npc) return;
+  const A=K.A, B=K.B, c0=W(A,B), MB=BABYLON.MeshBuilder, V3=BABYLON.Vector3, KI=K.id;
   const g=new BABYLON.TransformNode("rvHotDog",scene); g.parent=townRoot; g.position.set(c0.x,0,c0.z); g.rotation.y=hE;
   const parts={}, M={};
-  const pm=(k,hex,em,sp)=>{ if(!M[k]){ M[k]=mat("rvHd_"+k,hex,em); if(sp){ M[k].specularColor=new BABYLON.Color3(sp,sp,sp); M[k].specularPower=64; } } return k; };
+  const pm=(k,hex,em,sp)=>{ if(!M[k]){ M[k]=mat(KI+"_"+k,hex,em); if(sp){ M[k].specularColor=new BABYLON.Color3(sp,sp,sp); M[k].specularPower=64; } } return k; };
   const put=(k,m)=>{ (parts[k]=parts[k]||[]).push(m); return m; };
   const bx=(k,w,h,d,x,y,z)=>{ const b=MB.CreateBox("rvHdB",{width:w,height:h,depth:d},scene); b.position.set(x,y,z); return put(k,b); };
   const cy=(k,dt,db,h,x,y,z,tes,rx,rz)=>{ const c=MB.CreateCylinder("rvHdC",{diameterTop:dt,diameterBottom:db,height:h,tessellation:tes||14},scene); c.position.set(x,y,z); if(rx) c.rotation.x=rx; if(rz) c.rotation.z=rz; return put(k,c); };
@@ -87118,26 +87187,28 @@ function _rvHotDog(W,hE,solid){
   cy("dark",0.045,0.045,1.75,0.1,2.2,-0.1,8);
   const meshes=[];
   Object.keys(parts).forEach(k=>{ const m=BABYLON.Mesh.MergeMeshes(parts[k],true,true,undefined,false,false); if(!m) return; m.name="rvHotDog_"+k; m.material=M[k]; m.parent=g; m.isPickable=false; meshes.push(m); });
-  { const dt=new BABYLON.DynamicTexture("rvHdUmT",{width:512,height:64},scene,true), c=dt.getContext();
-    for(let k=0;k<12;k++){ c.fillStyle=k%2?"#f2c230":"#1f5fb4"; c.fillRect(k*512/12,0,512/12+1,64); } dt.update();
-    const um=new BABYLON.StandardMaterial("rvHdUmM",scene); um.diffuseTexture=dt; um.specularColor=BABYLON.Color3.Black(); um.backFaceCulling=false;
+  { const dt=new BABYLON.DynamicTexture(KI+"UmT",{width:512,height:64},scene,true), c=dt.getContext();
+    for(let k=0;k<12;k++){ c.fillStyle=k%2?K.col.umbA:K.col.umbB; c.fillRect(k*512/12,0,512/12+1,64); } dt.update();
+    const um=new BABYLON.StandardMaterial(KI+"UmM",scene); um.diffuseTexture=dt; um.specularColor=BABYLON.Color3.Black(); um.backFaceCulling=false;
     const u=MB.CreateCylinder("rvHdUm",{diameterTop:0.06,diameterBottom:2.7,height:0.62,tessellation:24,cap:BABYLON.Mesh.NO_CAP},scene); u.parent=g; u.position.set(0.1,3.25,-0.1); u.material=um; u.isPickable=false; meshes.push(u);
     const tip=MB.CreateSphere("rvHdUmT",{diameter:0.12,segments:6},scene); tip.parent=g; tip.position.set(0.1,3.58,-0.1); tip.material=M.dark; meshes.push(tip); }
   /* il pannello davanti e il listino in piedi */
   const sign=(name,w,h,x,y,z,ry,draw,par)=>{ const TW=512, TH=Math.round(512*h/w), dt=new BABYLON.DynamicTexture(name,{width:TW,height:TH},scene,true), c=dt.getContext(); draw(c,TW,TH); dt.update();
     const sm=new BABYLON.StandardMaterial(name+"M",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); sm.specularColor=BABYLON.Color3.Black();
     const pl=MB.CreatePlane(name+"P",{width:w,height:h},scene); pl.parent=par||g; pl.position.set(x,y,z); pl.rotation.y=ry; pl.material=sm; pl.isPickable=false; meshes.push(pl); return pl; };
-  sign("rvHdFront",1.9,0.62,0,0.84,0.436,Math.PI,(c,W,H)=>{ c.fillStyle="#f2c230"; c.fillRect(0,0,W,H); c.fillStyle="#c8323a"; c.fillRect(0,H*0.62,W,H*0.38);
-    c.fillStyle="#c8323a"; c.font="bold 58px Arial Black, Arial"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("\u{1F32D} HOT DOGS",W/2,H*0.33);   // v663: era 78 px e usciva dal pannello
+  sign(KI+"Front",1.9,0.62,0,0.84,0.436,Math.PI,(c,W,H)=>{ c.fillStyle=K.col.panel; c.fillRect(0,0,W,H); c.fillStyle=K.col.band; c.fillRect(0,H*0.62,W,H*0.38);
+    c.fillStyle=K.col.text; c.font="bold 58px Arial Black, Arial"; c.textAlign="center"; c.textBaseline="middle";
+    let fs=58; while(fs>30 && c.measureText(K.head).width>W-24){ fs-=2; c.font="bold "+fs+"px Arial Black, Arial"; } c.fillText(K.head,W/2,H*0.33);   // v663: era 78 px e usciva dal pannello
     c.fillStyle="#fff"; c.font="bold 36px Arial"; c.fillText("PRETZELS · COLD DRINKS",W/2,H*0.81); });
   { const st=new BABYLON.TransformNode("rvHdMenu",scene); st.parent=g; st.position.set(1.55,0,0.75); st.rotation.y=-0.5;
     const legs=MB.CreateBox("rvHdMl",{width:0.6,height:0.05,depth:0.05},scene); legs.parent=st; legs.position.set(0,0.1,0); legs.material=M.dark; meshes.push(legs);
-    sign("rvHdBoard",0.6,0.85,0,0.62,0.0,Math.PI,(c,W,H)=>{ c.fillStyle="#1d2a25"; c.fillRect(0,0,W,H); c.strokeStyle="#9b7650"; c.lineWidth=18; c.strokeRect(9,9,W-18,H-18);
+    sign(KI+"Board",0.6,0.85,0,0.62,0.0,Math.PI,(c,W,H)=>{ c.fillStyle="#1d2a25"; c.fillRect(0,0,W,H); c.strokeStyle="#9b7650"; c.lineWidth=18; c.strokeRect(9,9,W-18,H-18);
       c.fillStyle="#fff"; c.textAlign="center"; c.font="bold 64px Georgia, serif"; c.fillText("MENU",W/2,95); c.textAlign="left"; c.font="40px Georgia, serif";
-      RV_HOTDOG.menu.forEach((m,i)=>{ c.fillStyle="#fff"; c.fillText(m.k,48,190+i*82); c.fillStyle="#ffd27a"; c.textAlign="right"; c.fillText(gbp(m.p),W-48,190+i*82); c.textAlign="left"; });
+      K.menu.forEach((m,i)=>{ c.fillStyle="#fff"; c.fillText(m.k,48,190+i*82); c.fillStyle="#ffd27a"; c.textAlign="right"; c.fillText(gbp(m.p),W-48,190+i*82); c.textAlign="left"; });
       c.fillStyle="#cfe"; c.font="italic 30px Georgia, serif"; c.fillText("ketchup · mustard · onions",48,H-60); },st); }
   meshes.forEach(m=>{ try{ if(typeof shadowGen!=="undefined" && shadowGen) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   _rvReader(g,0.62,1.35,0.38);                                                  // il POS sul piano, verso il cliente
+  _rvClosedSign(g,0,0.86,0.448,0.7);                                          // di notte: CLOSED appeso al pannello
   solid(A-1.25,A+1.25,B-0.55,B+0.55);
   /* il vapore che sale dal bollitore (poche particelle, solo da vicino) */
   try{ const tx=new BABYLON.DynamicTexture("rvHdStT",{width:32,height:32},scene,true), c=tx.getContext(); const rg=c.createRadialGradient(16,16,0,16,16,16);
@@ -87146,42 +87217,43 @@ function _rvHotDog(W,hE,solid){
     const pe=new BABYLON.TransformNode("rvHdStE",scene); pe.parent=g; pe.position.set(-0.45,1.72,0); ps.emitter=pe;
     ps.minSize=0.15; ps.maxSize=0.4; ps.minLifeTime=1.0; ps.maxLifeTime=1.8; ps.emitRate=14; ps.direction1=new V3(-0.1,1,-0.1); ps.direction2=new V3(0.1,1,0.1); ps.minEmitPower=0.25; ps.maxEmitPower=0.45;
     ps.color1=new BABYLON.Color4(1,1,1,0.35); ps.color2=new BABYLON.Color4(1,1,1,0.25); ps.colorDead=new BABYLON.Color4(1,1,1,0); ps.blendMode=BABYLON.ParticleSystem.BLENDMODE_STANDARD;
-    RV_HOTDOG.steam=ps; RV_HOTDOG.pe=pe;
-    scene.onBeforeRenderObservable.add(()=>{ const P=RV_HOTDOG.pe, on=!!P && Math.hypot(player.position.x-c0.x,player.position.z-c0.z)<35; if(on!==!!RV_HOTDOG.stOn){ RV_HOTDOG.stOn=on; on?ps.start():ps.stop(); } }); }catch(e){ console.warn("[river] vapore",e); }
+    K.steam=ps; K.pe=pe;
+    scene.onBeforeRenderObservable.add(()=>{ const P=K.pe, on=!!P && Math.hypot(player.position.x-c0.x,player.position.z-c0.z)<35 && townOpen(); if(on!==!!K.stOn){ K.stOn=on; on?ps.start():ps.stop(); } }); }catch(e){ console.warn("[river] vapore",e); }
   /* Tony, dietro il carretto */
   const sp=W(A,B-0.8);                                                          // v664c: a ridosso del carretto (porge sopra il piano)
-  { const s=W(A,B+0.92), t=W(A,B+0.12); RV_HOTDOG.hand={ spot:{ x:s.x, z:s.z }, T:new BABYLON.Vector3(t.x,1.5,t.z) }; }
-  const npc=RV_HOTDOG.npc=spawnNPC({ id:"rv_hotdog", name:"Tony", sub:"Hot dog seller", area:"town", model:"npcMan", height:1.78,
-    tint:{ Purple:"#f4f1ea", LightBlue:"#2b3a55", Hair:"#3a2a1c" }, x:sp.x, z:sp.z, face:hE, snap:false, radius:3.0,
-    prompt:'\u{1F32D} Press <b>P</b>: <b>Hot dogs</b>', interact:()=>rvHotDogTalk(RV_HOTDOG.npc) });
-  if(npc){ npc.carrier.position.y=0.03; try{ regTownPop(npc); }catch(e){} } }
+  { const s=W(A,B+0.92), t=W(A,B+0.12); K.hand={ spot:{ x:s.x, z:s.z }, T:new BABYLON.Vector3(t.x,1.5,t.z) }; }
+  const npc=K.npc=spawnNPC({ id:K.id, name:K.name, sub:"Hot dog seller", area:"town", model:containers[K.model]?K.model:"npcMan", height:K.h,
+    tint:K.tint, x:sp.x, z:sp.z, face:hE, snap:false, radius:3.0,
+    prompt:'\u{1F32D} Press <b>P</b>: <b>'+K.title+'</b>', interact:()=>rvHotDogTalk(K.npc) });
+  if(npc){ npc.__rvK=K; npc.carrier.position.y=0.03; try{ regTownPop(npc); }catch(e){} } }
 function rvHotDogTalk(npc){ if(!npc) return;
-  const first=!npc.metPlayer, gr=npcGreet(npc); npcTouch(npc); npc.metPlayer=true;
-  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:"Hot dog seller — Riverside",
-    text:greetJoin(gr.en,first?"I'm Tony. Best hot dogs on the river! What can I get you?":"What can I get you?"),
-    italian:greetJoin(gr.it,first?"Sono Tony. I migliori hot dog del fiume! Cosa ti do?":"Cosa ti do?"),
+  const K=_rvHotdogK(npc), first=!npc.metPlayer, gr=npcGreet(npc); npcTouch(npc); npc.metPlayer=true;
+  const hi=K===RV_HOTDOG?["Best hot dogs on the river!","I migliori hot dog del fiume!"]:["Welcome to "+K.title+"! Have a look at my prices!","Benvenuto da "+K.title+"! Guarda i miei prezzi!"];
+  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:"Hot dog seller — "+(K===RV_HOTDOG?"Riverside":K.title),
+    text:greetJoin(gr.en,first?"I'm "+K.name+". "+hi[0]+" What can I get you?":"What can I get you?"),
+    italian:greetJoin(gr.it,first?"Sono "+K.name+". "+hi[1]+" Cosa ti do?":"Cosa ti do?"),
     choices:[ { label:"\u{1F32D} Can I have something, please?", cls:"primary", act:()=>rvHotDogMenu(npc) },
               { label:"\u{1F4AC} Let's talk!"+(isChatty(npc)?" ⭐×"+STAR_RULES.chattyMul:""), act:()=>openAmbient(npc,null,"\u{1F32D}","Hot dog seller") },
               { label:"Goodbye", cls:"ghost", act:()=>{} } ] }); }
-function rvHotDogMenu(npc){
-  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:"Hot dogs", text:"Sure! What would you like?", italian:"Certo! Cosa vuoi?",
-    choices:RV_HOTDOG.menu.map(m=>({ label:m.ic+" "+(m.k==="water"?"A bottle of water":(/^[aeiou]/.test(m.k)?"An ":"A ")+m.k)+", please.", act:()=>m.k==="hot dog"?rvHotDogSauce(npc,m):rvHotDogPay(npc,m,"") })) }); }
+function rvHotDogMenu(npc){ const K=_rvHotdogK(npc);
+  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:K.title, text:"Sure! What would you like?", italian:"Certo! Cosa vuoi? (i prezzi sono sul listino accanto al carretto)",
+    choices:K.menu.map(m=>({ label:m.ic+" "+(m.k==="water"?"A bottle of water":(/^[aeiou]/.test(m.k)?"An ":"A ")+m.k)+", please.", act:()=>m.k==="hot dog"?rvHotDogSauce(npc,m):rvHotDogPay(npc,m,"") })) }); }
 function rvHotDogSauce(npc,m){
-  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:"Hot dogs", text:"Ketchup, mustard or onions?", italian:"Ketchup, senape o cipolle?",
+  DialogueBox.open({ npc, icon:"\u{1F32D}", sub:_rvHotdogK(npc).title, text:"Ketchup, mustard or onions?", italian:"Ketchup, senape o cipolle?",
     choices:[ ["ketchup","with ketchup"],["mustard","with mustard"],["onions","with onions"],["everything","with everything"],["nothing","plain"] ].map(([k,w])=>({ label:k==="nothing"?"Nothing, thanks.":(k==="everything"?"Everything, please!":k[0].toUpperCase()+k.slice(1)+", please."), act:()=>rvHotDogPay(npc,m,w) })) }); }
 function rvHotDogPay(npc,m,extra){
-  const sub="Hot dogs";
+  const K=_rvHotdogK(npc), sub=K.title;
   if(!moneyCan(m.p)) return DialogueBox.open({ npc, icon:"\u{1F4B7}", sub, text:"Sorry, you haven't got enough money.",
     italian:"Non bastano i soldi: costa "+gbp(m.p)+", hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
   pricePick({ npc, icon:m.ic, sub, said:m.said, price:m.p,
-    next:()=>moneyAskHow({ npc, sub }, cash=>moneyPay({ npc, icon:m.ic, sub, tot:m.p, cash, what:"Hot dogs (Riverside)", done:()=>{
+    next:()=>moneyAskHow({ npc, sub }, cash=>moneyPay({ npc, icon:m.ic, sub, tot:m.p, cash, what:K.title+" (Riverside)", done:()=>{
       try{ Needs.eat(m.k,1); }catch(e){}
       const what=(m.k==="water"?"a bottle of water":(/^[aeiou]/.test(m.k)?"an ":"a ")+m.k)+(extra?" "+extra:"");
       const fin=()=>{ toast(m.ic+" You've got "+what+"!",3200);
         DialogueBox.open({ npc, icon:m.ic, sub, text:"Here you go: "+what+". Have a nice day!", italian:"Ecco qua: "+m.it+(extra?" ("+extra+")":"")+". Buona giornata!",
-          buttons:[{ label:"Thanks, Tony! \u{1F60B}", cls:"primary", act:()=>{} }] }); };
+          buttons:[{ label:"Thanks, "+K.name+"! \u{1F60B}", cls:"primary", act:()=>{} }] }); };
       /* v664c: Tony lo porge sopra il carretto, si prende e si mangia (o si beve) */
-      const h=RV_HOTDOG.hand, kind=({ "hot dog":"hotdog", pretzel:"pretzel", lemonade:"lemonade", cola:"cola", water:"water" })[m.k]||"pretzel";
+      const h=K.hand, kind=({ "hot dog":"hotdog", pretzel:"pretzel", lemonade:"lemonade", cola:"cola", water:"water" })[m.k]||"pretzel";
       try{ hfGive({ npc, spot:h&&h.spot, T:h&&h.T, spec:{ kind, extra }, done:fin }); }catch(e){ console.warn("[river] hot dog in mano",e); fin(); } }, fail:()=>{} })) }); }
 /* =====================================================================
    v664c (Giacomo: «dai veramente i gelati e hotdog in modo che si veda mangiare (anche in piedi), metti audio
@@ -87701,7 +87773,9 @@ function _rvTunnelW(xM,xE,zc,w,town){
     addSolid(xE,xM,zc-w/2-1,zc-w/2,"town"); addSolid(xE,xM,zc+w/2,zc+w/2+1,"town"); }
   return L; }
 /* ---- il viaggio ---- */
-function _rvTopK(){ return tlAutoK().top; }
+/* 14 dic (Giacomo: «facciamo che si puo' arrivare al massimo a 300 all'ora»): in autostrada il tetto e' 300 km/h per
+   tutte e due le auto (The Beast ci arriva prima: +20 a risposta); in citta' restano i limiti di AUTO_FLEET */
+function _rvTopK(){ return RIVER.TOPK||300; }
 function RIVER_fare(){ return RIVER.FARE[AUTO.fid]||RIVER.FARE.auto1; }
 function _rvAtRiver(){ const sp=tlAutoSpot(); return !!sp && RIVER.zone(sp.x,sp.z); }
 /* v662 (Giacomo: «andare al fiume col pullman o altri mezzi, per ora, e' bloccato tranne che per il docente»):
@@ -87729,7 +87803,11 @@ function RIVER_go(P){
    rampa, si entra in galleria e dentro si passa all'autostrada. Ritorno: dal fiume si esce in retromarcia dallo
    stallo, si imbocca la carreggiata, galleria, rampa, e in cima alla rotonda ci si rimette nel traffico verso la meta. */
 const RV_EXIT={ x:-72, z:-65.5 };
-function _rvDepart(P,back){ if(back) _htLotWait(()=>_rvDepartRiver(P)); else _rvDepartTown(P); }
+function _rvDepart(P,back){
+  if(!back){ _rvDepartTown(P); return; }
+  /* v665: se il parcheggio e' occupato si aspetta qualche secondo: nel frattempo l'auto e' gia' «in viaggio» (niente dialogo che riparte e richiede la destinazione) */
+  if(HT.on && (HT.own!=null || _htPlayerBusy())){ AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.merging=true; AUTO.tour=null; try{ tlAutoPanel(true); }catch(e){} }
+  _htLotWait(()=>_rvDepartRiver(P)); }
 /* i primi pezzi si costruiscono subito (lontano, non si vedono): all'imbocco non c'e' nessuno scatto */
 function _rvPrebuild(dir){
   _rvZone(); RIVER.ch.forEach((e,i)=>_rvDrop(i));
@@ -87821,7 +87899,7 @@ function _rvStart(P,back,opt){
   RIVER.dir=back?-1:1; RIVER.p=opt.p||0; RIVER.d=0; RIVER.stage=back?"road":"ramp"; RIVER.hold=false; RIVER.t=0; RIVER.v=opt.v||7; RIVER.vt=50;
   RIVER.lane=3; RIVER.laneT=3; RIVER.laneO=back?3:0; RIVER.y0=C.root.position.y;
   if(RIVER.preDir!==RIVER.dir || !RIVER.ch.size) _rvPrebuild(RIVER.dir);
-  RIVER.on=true; AUTO.qT=back?7:9; AUTO.q=null; try{ tlAutoPanelDraw(); }catch(e){}
+  RIVER.on=true; AUTO.qT=back?4:5; AUTO.q=null; try{ tlAutoPanelDraw(); }catch(e){}
   if(!RIVER.obs) RIVER.obs=scene.onBeforeRenderObservable.add(_rvTick,-1,true);
   try{ if(!tc.wh) tc.wh=carWheelsRig(tc); }catch(e){} }
 /* in cima alla rampa del ritorno: di nuovo nel traffico, verso la meta */
@@ -88044,13 +88122,14 @@ function _htRoadFree(d,s,lane,L,gap){ const e={ d, s, lo:lane, lt:lane, v:0, len
   for(const o of L){ if(o.d!==d||!_htOv(e,o)) continue; if(Math.abs(o.s-s)<gap) return false; } return true; }
 function _htSeed(){
   const T=RIVER.TOT, L=_htEnts();
-  HT_DYN.forEach(i=>{ if(Math.random()<0.35) HT.seedQ.push(()=>_htAddParked(i)); });
+  const night=!townOpen();                                                                        // 14 dic: di notte parcheggio vuoto, poche auto (solo verso la citta')
+  HT_DYN.forEach(i=>{ if(!night && Math.random()<0.35) HT.seedQ.push(()=>_htAddParked(i)); });
   const mk=(d,n)=>{ for(let k=0;k<n;k++) HT.seedQ.push(()=>{
     const L2=_htEnts(); for(let t=0;t<20;t++){ const lane=d>0?[3,3,2,2,1,3][Math.floor(Math.random()*6)]:[3,2,2,1,1,0][Math.floor(Math.random()*6)], s=_htR(150,T-400);
       if(!_htRoadFree(d,s,lane,L2,45)) continue; const pe=_htPlayerEnt(); if(pe && pe.d===d && Math.abs(pe.s-s)<150) continue;
       let st=-1; if(d>0){ st=_htPickStall(); if(st<0||Math.random()<0.45) st=-2; }
       const c=_htAddRoad(d,s,lane,_htR(HT_LV[lane][0],HT_LV[lane][1]),lane); if(c && st!==-1){ c.st=st; if(st>=0) HT.st[st].res=c; } return c; } return null; }); };
-  _htDens(); mk(1,Math.round(8+13*HT.f)); mk(-1,Math.round(6+9*HT.f)); }
+  _htDens(); if(night) mk(-1,4); else { mk(1,Math.round(8+13*HT.f)); mk(-1,Math.round(6+9*HT.f)); } }
 function _htStart(){ if(HT.on) return; HT.Z=_rvZone(); HT.on=true; HT.own=null; HT.wait=null; HT.spawnT=2; HT.seedQ=[]; HT.st={};
   HT_DYN.forEach(i=>{ HT.st[i]={ car:null, res:null }; }); _htSeed(); }
 function _htStop(){ if(!HT.on) return; HT.on=false; HT.cars.slice().forEach(c=>_htPut(c)); HT.seedQ=[]; HT.own=null; HT.wait=null; HT.st={}; }
@@ -88106,12 +88185,14 @@ function _htLotStep(c,dt){
     if(c.mode==="lotIn" && !c.loop){ c.mode="park"; c.v=0; c.path=null; c.dwell=_htR(45,160); const i=c.st; HT.st[i].res=null; HT.st[i].car=c; _htLights(c,false); _htPlacePark(c,i); HT.own=null; c.own=false; }
     else { const k=c.st; if(k>=0 && HT.st[k]) HT.st[k].car=null; c.st=-1; c.loop=false; c.mode="road"; c.d=-1; c.s=RIVER.TOT-10; c.lo=c.lt=3; c.pl=[3,2,2,1,1,0][Math.floor(Math.random()*6)]; c.vmax=_htR(HT_LV[3][0],HT_LV[3][1]); c.lcT=_htR(2,5); c.dlo=0; c.path=null; c.own=false; c.goal="town"; if(HT.own===c) HT.own=null; _htLights(c,true); _htPlaceRoad(c,dt); } } }
 function _htParkStep(c,dt,L){
+  if(!townOpen() && c.dwell>9) c.dwell=_htR(1,9);                     // 14 dic (Giacomo: «le macchine vanno via alle 22»)
   c.dwell-=dt; if(c.dwell>0) return;
   if(!_htLotClear()) return; const T=RIVER.TOT;
   for(const o of L){ if(o.d===-1 && o.s>T-90) return; }                                          // il tratto d'uscita dev'essere libero
   HT.own=c; c.own=true; c.mode="lotOut"; c.path=_htPathOut(c.st); c.u=0; c.v=0; _htLights(c,true); }
 /* ---- nuove auto dalla citta' ---- */
 function _htSpawnOut(L){
+  if(!townOpen()) return;                                             // di notte nessuno va al fiume
   const T=RIVER.TOT; let n=0; HT.cars.forEach(c=>{ if(c.d>0 && (c.mode==="road"||c.mode==="lotIn")) n++; }); _htDens(); if(n>=Math.round(8+13*HT.f)) return;
   const pe=_htPlayerEnt(); if(pe && ((pe.d>0&&pe.s<170)||(pe.d<0&&pe.s<170))) return;      // il giocatore e' in vista dell'imbocco
   let q=0; HT.cars.forEach(c=>{ if(c.d>0 && c.mode==='road' && c.s>T-300 && c.v<2) q++; }); if(q>=2) return;          // c'e' gia' coda: non se ne aggiungono
@@ -88162,9 +88243,10 @@ function _htBusCap(){ if(!HT.on) return 1e9; const e=_htBusEnt(); if(!e) return 
   return cap; }
 function _htBusRel(){ if(HT.own!=="B") return; const b=_htBusB();
   if(BUS.st==="bay" || (BUS.st==="road"&&BUS.dir<0) || (BUS.st==="lot"&&BUS.path&&((BUS.path.end==="bay"&&b>16)||(BUS.path.end==="road"&&b<-6)))) HT.own=null; }
-/* in citta' chiusa (22-6) chi e' al fiume torna a casa: l'auto dorme */
+/* in citta' chiusa (22-6) chi e' al fiume torna a casa: l'auto dorme.
+   14 dic: SPENTO (Giacomo: «ritorno sempre possibile»): di notte dal fiume si torna coi mezzi (rvNightBack) */
 setInterval(()=>{ try{ if(typeof player==="undefined"||!player||!started) return;
-  if(RIVER.zone(player.position.x,player.position.z) && !RIVER.on && !AUTO.on && !townOpen()){
+  if(false && RIVER.zone(player.position.x,player.position.z) && !RIVER.on && !AUTO.on && !townOpen()){
     const H=AUTO_FLEET.auto1.home; finFade(1,700,()=>{ AUTO_FLEET.auto1.spot=null; AUTO_FLEET.turbo.spot=null; player.position.set(H.x,0,H.z+3.6);
       try{ const car=AUTO_FLEET.auto1.car; if(car) car.root.position.set(H.x,car.root.position.y,H.z); }catch(e){}
       toast("\u{1F319} It's late: the town is closed. See you tomorrow! · La città è chiusa, ti riportiamo a casa."); finFade(0,800); }); } }catch(e){} },5000);
@@ -88431,7 +88513,7 @@ function busToLoop(s,blend){
   if(blend) BUS.blend={ x:BUS.root.position.x, z:BUS.root.position.z, ry:BUS.root.rotation.y, t:0 };
   else { const p=carLoopPos(tc,tc.s), q=carLoopPos(tc,tc.s+1); BUS.root.position.set(p[0],0.08,p[1]); BUS.root.rotation.y=Math.atan2(q[0]-p[0],q[1]-p[1])+TRAFFIC_YAW; }
   if(_trafficCars.indexOf(tc)<0) _trafficCars.push(tc);
-  BUS.root.setEnabled(townOpen()); BUS.st="loop"; BUS.pull=0; BUS.pass=null; busBlind("Riverside"); }
+  BUS.root.setEnabled(townOpen() || !!BUS.ride); BUS.st="loop"; BUS.pull=0; BUS.pass=null; busBlind("Riverside"); }
 function busOffLoop(){ const tc=BUS.tc, k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
   TRAFFIC_ZONES.forEach(Z=>{ if(Z.h===tc) Z.h=null; }); tc.manual=true; tc.stopS=null; tc.ovo=0; BUS.root.setEnabled(true); }
 /* ---- le porte ---- */
@@ -88721,12 +88803,12 @@ function busTick(){
   /* ---------- in citta' ---------- */
   if(BUS_STOPS.river && !BUS.disp.river) busStopDisp("river");
   if(BUS.st==="loop"){
-    if(!open && !BUS.ride) return;
+    if(!open && !BUS.ride){ if(BUS.root.isEnabled() && Math.hypot(BUS.root.position.x-player.position.x,BUS.root.position.z-player.position.z)>45) BUS.root.setEnabled(false); return; }   // 14 dic: finita la corsa di notte, sparisce lontano dagli occhi
     const dd=((BUS.stopS-tc.s)%tc.tot+tc.tot)%tc.tot;
     /* chi aspetta seduto alla fermata: il bus si impegna a fermarsi se ha lo spazio per frenare */
     if(atTownStop() && !riverOpen() && !BUS.ride){ if(!BUS.shut){ BUS.shut=true; toast("\u{1F68C} The R1 to Riverside isn't running yet. Not in service.",3600); } }
     else BUS.shut=false;
-    if(!BUS.call && open && BUS.stopS!=null && ((atTownStop() && riverOpen()) || (BUS.ride && BUS.dest==="town"))){
+    if(!BUS.call && (open || BUS.ride) && BUS.stopS!=null && ((atTownStop() && riverOpen() && open) || (BUS.ride && BUS.dest==="town"))){
       if(dd>18 && dd<70) BUS.call="town";
       else if(!BUS.ride && dd>260 && !BUS.blend){ const s=busLoopFree(((BUS.stopS-170)%tc.tot+tc.tot)%tc.tot), p=carLoopPos(tc,s);       // e' lontano: arriva dal fondo del giro (non lo si vede)
         if(Math.hypot(p[0]-player.position.x,p[1]-player.position.z)>60 && Math.hypot(BUS.root.position.x-player.position.x,BUS.root.position.z-player.position.z)>60) busToLoop(s,false); } }
@@ -89102,7 +89184,29 @@ function _trChunk(L,i,s0,s1){
   const pts=[]; for(let s=Math.ceil(a0/0.75)*0.75; s<a1; s+=0.75){ const a=_rvAt(s); pts.push([a[0]+Math.cos(a[2])*O, a[1]-Math.sin(a[2])*O, a[2]]); }
   const t=trTies("trTi"+i,pts); if(t) L.push(t);
   if(i===0){ trLine(); const p=trAtU(120); trTunnel(p.x,p.z,p.h+Math.PI,120,false).forEach(m=>L.push(m)); } }
-/* ---- la galleria del treno: imbocco in (x,z), dentro verso h, lunga len. Sopra, la collina (prato) con i muri d'ala ---- */
+/* 14 dic (Giacomo: «la texture sopra la galleria del treno e' verde, non c'entra niente: un colore da galleria, scuro,
+   grigio, una bella texture che non sembri erba»). Il rilevato sopra la galleria ora e' un rivestimento in conci di
+   pietra grigio scuro: file sfalsate, giunti di malta, ogni concio col suo tono, granuli e qualche colatura d'acqua.
+   UV in metri (vedi trTunnel): una piastrella = 4 m. */
+function trStoneMat(){
+  if(TRN.stoneM) return TRN.stoneM;
+  const S=512, dt=new BABYLON.DynamicTexture("trStoneT",{width:S,height:S},scene,true), c=dt.getContext(), rnd=_seedRand("tr-stone");
+  c.fillStyle="#34373a"; c.fillRect(0,0,S,S);                                         // la malta
+  const RH=64, rows=S/RH;
+  for(let r=0;r<rows;r++){ let x=(r%2)?-64:0;
+    while(x<S){ const w=96+Math.floor(rnd()*4)*32, v=Math.floor(78+rnd()*30), tint=Math.floor(rnd()*6)-3;
+      c.fillStyle="rgb("+(v+tint)+","+(v+2)+","+(v+5)+")"; c.fillRect(x+3,r*RH+3,w-6,RH-6);
+      for(let k=0;k<70;k++){ const g=v+Math.floor((rnd()-0.5)*34); c.fillStyle="rgb("+g+","+(g+2)+","+(g+4)+")"; c.fillRect(x+3+rnd()*(w-8),r*RH+3+rnd()*(RH-8),2,2); }
+      c.fillStyle="rgba(255,255,255,0.07)"; c.fillRect(x+3,r*RH+3,w-6,3);          // lo spigolo alto, piu' chiaro
+      c.fillStyle="rgba(0,0,0,0.18)"; c.fillRect(x+3,r*RH+RH-6,w-6,3);             // quello basso, in ombra
+      x+=w; } }
+  for(let k=0;k<9;k++){ const x=rnd()*S, w=6+rnd()*16, h=80+rnd()*260, y0=rnd()*S;    // colature d'acqua
+    const gr=c.createLinearGradient(0,y0,0,y0+h); gr.addColorStop(0,"rgba(20,22,24,0.35)"); gr.addColorStop(1,"rgba(20,22,24,0)"); c.fillStyle=gr; c.fillRect(x,y0,w,h); }
+  dt.update(); dt.wrapU=dt.wrapV=BABYLON.Texture.WRAP_ADDRESSMODE; dt.uScale=0.25; dt.vScale=0.25;
+  const m=new BABYLON.StandardMaterial("trStoneM",scene); m.diffuseTexture=dt; m.specularColor=new BABYLON.Color3(0.06,0.06,0.06);
+  m.backFaceCulling=false; m.twoSidedLighting=true;                                   // come il prato di prima: le facce del rilevato hanno il verso misto
+  return TRN.stoneM=m; }
+/* ---- la galleria del treno: imbocco in (x,z), dentro verso h, lunga len. Sopra, il rilevato in pietra con i muri d'ala ---- */
 function trTunnel(x,z,h,len,town){
   const M=_rvMats(), MB=BABYLON.MeshBuilder, node=new BABYLON.TransformNode("trTun",scene); node.parent=townRoot; node.position.set(x,0,z); node.rotation.y=h;
   const W=6.2, H=5.8, out=[node];
@@ -89122,12 +89226,13 @@ function trTunnel(x,z,h,len,town){
       uv.push(a[0]/1.0,0, b[0]/1.0,0, a[0]/1.0,len, b[0]/1.0,len); ind.push(q,q+2,q+1, q+1,q+2,q+3); }
     const nr=[]; BABYLON.VertexData.ComputeNormals(pos,ind,nr);
     const hill=new BABYLON.Mesh("trHill",scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.indices=ind; vd.normals=nr; vd.uvs=uv; vd.applyToMesh(hill);
-    hill.material=M.grass; hill.parent=node; hill.isPickable=false; out.push(hill);
+    hill.material=trStoneMat(); hill.parent=node; hill.isPickable=false; hill.receiveShadows=true; out.push(hill);
     const wp=[], wi=[];
-    [-1,1].forEach(sd=>{ const q=wp.length/3; wp.push(sd*xb,0,-0.05, sd*xt,0,-0.05, sd*xt,yt,-0.05); wi.push(q,q+1,q+2, q,q+2,q+1); });
+    const wu=[];
+    [-1,1].forEach(sd=>{ const q=wp.length/3; wp.push(sd*xb,0,-0.05, sd*xt,0,-0.05, sd*xt,yt,-0.05); wu.push(sd*xb,0, sd*xt,0, sd*xt,yt); wi.push(q,q+1,q+2); });
     const wn=[]; BABYLON.VertexData.ComputeNormals(wp,wi,wn);
-    const wing=new BABYLON.Mesh("trWing",scene), wd=new BABYLON.VertexData(); wd.positions=wp; wd.indices=wi; wd.normals=wn; wd.applyToMesh(wing);
-    wing.material=M.concrete; wing.parent=node; wing.isPickable=false; out.push(wing); }
+    const wing=new BABYLON.Mesh("trWing",scene), wd=new BABYLON.VertexData(); wd.positions=wp; wd.indices=wi; wd.normals=wn; wd.uvs=wu; wd.applyToMesh(wing);
+    wing.material=trStoneMat(); wing.parent=node; wing.isPickable=false; out.push(wing); }
   { const e=MB.CreatePlane("trTe",{width:W+1,height:H+0.2},scene); e.parent=node; e.position.set(0,H/2,len-0.3); e.material=M.tunEnd; e.isPickable=false; out.push(e); }
   return out; }
 /* =====================================================================
@@ -89367,7 +89472,8 @@ function trBoardDraw(key){
   const dest=key==="town"?"Riverside":"Town Centre"; let call=key==="town"?"Calling at: Riverside only. This train has 2 coaches.":"Calling at: Town Centre (Central Station). This train has 2 coaches.";
   const dep=trNextDep(key); call+=" Then: "+hh(new Date(dep+TRN.PER))+", "+hh(new Date(dep+2*TRN.PER))+".";
   let st="On time", t=hh(new Date(dep)), l2=call;
-  if(!townOpen()){ st="No service"; t="--:--"; l2="Trains run from 06:00 to 22:00. Sorry!"; }
+  if(!townOpen() && key==="town"){ st="No service"; t="--:--"; l2="Trains run from 06:00 to 22:00. Sorry!"; }
+  else if(!townOpen()){ l2="Night service: to the Town Centre only. "+call; }
   else if(key==="town" && !riverOpen()){ st="Cancelled"; l2="We are sorry: trains to Riverside are not running today."; }
   else if(TRN.st==="wait" && TRN.at===key){ st="Boarding"; }
   else if(TRN.st==="run" && TRN.at!==key){ st="Expected"; }
@@ -89510,7 +89616,7 @@ function trBuy(key){
   if(TRN.ride) return;
   const dest=key==="town"?"Riverside":"the Town Centre", c=TRN.FARE;
   const box=(t,it,btns)=>DialogueBox.open({ name:"\u{1F3AB} Ticket machine", sub:"QuestTown Rail · "+(key==="town"?"Central Station":"Riverside"), autoSpeak:true, ttsOpts:{ gender:"f" }, text:t, italian:it, buttons:btns });
-  if(!townOpen()){ box("Sorry, there are no trains now. Trains run from six in the morning to ten in the evening.","Ora non ci sono treni: viaggiano dalle 6 alle 22.",[{ label:"OK", cls:"primary", act:()=>{} }]); return; }
+  if(!townOpen() && key!=="river"){ box("Sorry, there are no trains now. Trains run from six in the morning to ten in the evening.","Ora non ci sono treni: viaggiano dalle 6 alle 22.",[{ label:"OK", cls:"primary", act:()=>{} }]); return; }
   if(key==="town" && !riverOpen()){ box("We are sorry: trains to Riverside are cancelled for now.","Per ora il treno per il fiume non viaggia.",[{ label:"OK", cls:"primary", act:()=>{} }]); return; }
   if(TRN.ticket && TRN.ticket.from===key){ box(TRN.ticket.back?"You have got the return half of your ticket: it's valid on the next train to "+dest+". Press the green button on the train door to get on.":"You have already got a ticket to "+dest+". Press the green button on the train door to get on.",
       TRN.ticket.back?"Hai il ritorno del tuo biglietto: vale per il prossimo treno. Premi il pulsante verde della porta (P).":"Hai gia' il biglietto: premi il pulsante verde della porta del treno (P).",[{ label:"OK", cls:"primary", act:()=>{} }]); return; }
@@ -89529,8 +89635,9 @@ function trDoorPress(){
   if(TRN.ride || TRN.st!=="idle") return;
   try{ if((typeof AUTO!=="undefined" && AUTO.on) || BUS.ride) return; }catch(e){}
   if(TRN.at==="town" && !riverOpen()){ toast("\u{1F686} The trains to Riverside aren't running yet. · Per ora il treno per il fiume non c'e'.",3600); return; }
-  if(!townOpen()){ toast("\u{1F319} No trains now: they run from 06:00 to 22:00.",3200); return; }
+  if(!townOpen() && TRN.at!=="river"){ toast("\u{1F319} No trains now: they run from 06:00 to 22:00.",3200); return; }
   if(!TRN.ticket || TRN.ticket.from!==TRN.at){ try{ SFX.wrong(); }catch(e){} toast("\u{1F3AB} You need a ticket! Use the ticket machine on the platform. · Ti serve il biglietto.",3800); return; }
+  if(scooterGate("on the train","sul treno","on the platform",()=>trDoorPress())) return;
   trBoardTrain(); }
 function trBoardTrain(){
   TRN.ride=true; TRN.pst="in"; TRN.dest=TRN.at==="town"?"river":"town"; TRN.saidNext=false; TRN.ctrl=0; TRN.q=null; TRN.qT=12; TRN.clack=0;
