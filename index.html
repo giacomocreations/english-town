@@ -10909,7 +10909,7 @@ function buildRoundabout(cx,cz,rApr,rIsl,withTree){
 const _PED_ROAD={ t:0, x:1e9, z:1e9, on:false };
 const _PED_ROAD_RE=/^(roadm|lnm|cwm)/;
 function pedOnCarriageway(){
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return false;   // v500: in un veicolo non si e' pedoni
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return false;   // v500: in un veicolo non si e' pedoni
   const px=player.position.x, pz=player.position.z, now=performance.now();
   if(now-_PED_ROAD.t<120 && Math.abs(px-_PED_ROAD.x)<0.25 && Math.abs(pz-_PED_ROAD.z)<0.25) return _PED_ROAD.on;
   _PED_ROAD.t=now; _PED_ROAD.x=px; _PED_ROAD.z=pz;
@@ -11365,6 +11365,7 @@ function buildTraffic(){
      _loopSpeedLimit. v553: dieci auto invece di sette, sparse sui sei giri. */
   [[0,0.05,11],[0,0.55,11],[1,0.30,10],[2,0.20,10],[3,0.15,11],[3,0.65,10],[4,0.10,10],[4,0.60,10],[5,0.35,11],[5,0.80,10]]
     .forEach((q,i)=>_addTrafficCar(TRAFFIC_LOOPS[q[0]],q[1],q[2],i));
+  setTimeout(()=>{ try{ busBuild(); }catch(e){ console.warn("[bus]",e); } },1200);   // v661: il bus R1 sul giro 5
   TRAFFIC_LOOPS.forEach((lp,i)=>setTimeout(()=>{ try{ _loopGround(lp); }catch(e){ console.warn("[quota giro]",e); } },3200+i*220));
   scene.onBeforeRenderObservable.add(()=>{
     const dt=Math.min(0.05, engine.getDeltaTime()/1000);
@@ -11437,7 +11438,7 @@ function buildTraffic(){
       let gap=1e9, held=false, gapO=null;               // held: ferma per il semaforo o per la precedenza (v554); gapO: chi c'e' davanti (v503)
       /* v502: AUTO-1/TURBO-1 a 90-130 km/h fanno 25-36 m al secondo: a 14 m
          di sguardo non farebbero in tempo a frenare dietro a una coda */
-      const look=c.auto?Math.max(14,c.cv*TRAFFIC_SPEED*1.1):14, slowAt=c.auto?Math.max(13,7.5+c.cv*TRAFFIC_SPEED*0.6):13;
+      const look=(c.auto?Math.max(14,c.cv*TRAFFIC_SPEED*1.1):14)+6.4, slowAt=c.auto?Math.max(13,7.5+c.cv*TRAFFIC_SPEED*0.6):13;
       { const n=c.loop.length, px=c.root.position.x, pz=c.root.position.z;
         for(let j=0;j<_trafficCars.length;j++){ if(j===k) continue;
           const o=_trafficCars[j].root.position;
@@ -11446,7 +11447,8 @@ function buildTraffic(){
             if(g>look) break; if(g<1.2) continue;
             const P=c.loop[ix], dx=o.x-P[0], dz=o.z-P[1];
             if(dx*dx+dz*dz<1.96){ if(c.ovt===1 && _trafficCars[j]===c.ovCar && c.ovo>2.0) break;      // v505: chi sto superando non mi frena (v511: solo quando sono gia' fuori dalla sua corsia)
-              if(g<gap){ gap=g; gapO=_trafficCars[j]; } break; } } }
+              const ge=g-((_trafficCars[j].HL||2.2)-2.2)-((c.HL||2.2)-2.2);                          // v661: il bus e' lungo 10,4 m (distanza fra i paraurti, non fra i centri)
+              if(ge<gap){ gap=ge; gapO=_trafficCars[j]; } break; } } }
         /* v614: le auto della flotta ferme fuori dal traffico (vedi _autoObstacles) */
         c.autoGap=1e9;
         for(let j=0;j<autoObs.length;j++){ const O=autoObs[j]; if(O===c) continue; const o=O.root.position;
@@ -11460,7 +11462,7 @@ function buildTraffic(){
          linea; col giallo solo se si fa in tempo a frenare */
       { const sg=c.loop.sg;
         const fast=c.auto&&c.fast, look2=fast?Math.max(18,c.cv*c.cv/28+8):18;
-        for(let q=0;q<sg.length;q++){ const d=(sg[q].s-c.s+c.tot)%c.tot; if(d>look2) continue;
+        for(let q=0;q<sg.length;q++){ let d=(sg[q].s-c.s+c.tot)%c.tot; if(c.HL){ d-=c.HL-2.2; if(d<-0.2) continue; } if(d>look2) continue;   /* v661: il bus si ferma col muso alla linea, non col centro */
           const st=sg[q].S.st|0;
           if(st>=2 || (st===1 && d>c.cv*c.cv/(fast?28:9)+1.5)){ held=true; vw=Math.min(vw, d<0.4?0:(fast?Math.min(c.v,Math.sqrt(2*14*(d-0.4))):c.v*Math.min(1,d/8))); } } }
       /* v553 — ROTONDE D'INCROCIO: una alla volta */
@@ -11504,14 +11506,14 @@ function buildTraffic(){
               for(let w=0;w<80;w++){ const ix=(p.iOut+w)%n; if((c.L[ix]-p.sOut+c.tot)%c.tot>14) break;
                 const P=c.loop[ix], dx=o.x-P[0], dz=o.z-P[1]; if(dx*dx+dz*dz<4){ free=false; break; } } } }
           if(free) Z.h=c;
-          else { const d=dIn-1.8; held=true; vw=Math.min(vw, d<0.3?0:c.v*Math.min(1,d/8)); } }
+          else { const d=dIn-1.8-((c.HL||2.2)-2.2); held=true; vw=Math.min(vw, d<0.3?0:c.v*Math.min(1,d/8)); } }
         for(let q=0;q<TRAFFIC_ZONES.length;q++){ const Z=TRAFFIC_ZONES[q]; if(Z.h!==c) continue;
           let keep=false;
           for(let w=0;w<zp.length;w++){ if(zp[w].Z!==Z) continue; const dIn=(zp[w].sIn-c.s+c.tot)%c.tot;
             if(dIn>c.tot-zp[w].len || dIn<=((c.auto&&c.fast)?30:16)){ keep=true; break; } }
           if(!keep) Z.h=null; } }
       /* v499 — AUTO-1 (c.auto): rallenta fino a fermarsi a c.stopS, poi onArrive */
-      if(c.auto && c.stopS!=null){ const dd=(c.stopS-c.s+c.tot)%c.tot;
+      if((c.auto||c.bus) && c.stopS!=null){ const dd=(c.stopS-c.s+c.tot)%c.tot;
         if(dd<0.6 || dd>c.tot-3){ vw=0; if(c.cv<0.3 && !c.arrived){ c.arrived=true; try{ c.onArrive&&c.onArrive(); }catch(e){} } }
         else vw=Math.min(vw, Math.max(1.0, Math.sqrt(2*(c.fast?8:2.2)*dd))); }
       if(gap<7.5) vw=0;
@@ -11557,7 +11559,7 @@ function buildTraffic(){
         let sw=null;
         for(let q=0;q<gt.length;q++){ const d=(gt[q].s-c.s+c.tot)%c.tot; if(d>0 && d<=ds){ sw=gt[q]; break; } }
         c.s=(c.s+ds)%c.tot;
-        if(sw && !c.auto){ const O=sw.G.opts, o=O[(Math.random()*O.length)|0];   // v499: AUTO-1 resta sul suo giro
+        if(sw && !c.auto && !c.bus){ const O=sw.G.opts, o=O[(Math.random()*O.length)|0];   // v499: AUTO-1 resta sul suo giro
           if(o.loop!==c.loop){ const off=(c.s-sw.s+c.tot)%c.tot; _tcBind(c,o.loop); c.s=(o.s+off)%c.tot; } } }
       /* v302 (Giacomo, 3 ott: «le ruote non girano piu'? forse devono girare
          piu' veloci?»). Giravano, ma NON SI VEDEVA: a 7 m/s una ruota da 35 cm
@@ -11613,7 +11615,7 @@ function buildTraffic(){
    scostare, e scostarlo suonerebbe comunque il clacson. */
 function _trafficNudge(c){
   if(!townOpen()) return false;
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return false;   // v500
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return false;   // v500
   if(area!=="town") return false;
   const px=player.position.x, pz=player.position.z;
   if(Math.abs(px-c.root.position.x)>6||Math.abs(pz-c.root.position.z)>6) return false;
@@ -11624,7 +11626,7 @@ function _trafficNudge(c){
   /* si esce dal LATO più vicino, mai davanti o dietro: spingere in avanti
      vorrebbe dire spostarlo lungo la traiettoria dell'auto, cioè tenerlo
      esattamente dove sta arrivando. */
-  const half=1.15+PLAYER_R+0.06, sgn=(lt>=0?1:-1);
+  const half=(c.HW||1.15)+PLAYER_R+0.06, sgn=(lt>=0?1:-1);
   const nx=c.root.position.x+fw*fx+half*sgn*fz;
   const nz=c.root.position.z+fw*fz-half*sgn*fx;
   /* se da quel lato c'è un muro non si spinge: meglio un fotogramma dentro
@@ -11644,7 +11646,7 @@ function _inCarBox(c,x,z){
   const h=c.root.rotation.y-TRAFFIC_YAW, fx=Math.sin(h), fz=Math.cos(h);
   const dx=x-c.root.position.x, dz=z-c.root.position.z;
   const fw=dx*fx+dz*fz, lt=dx*fz-dz*fx;
-  return Math.abs(fw)<2.5+PLAYER_R && Math.abs(lt)<1.15+PLAYER_R; }
+  return Math.abs(fw)<(c.HL?c.HL+0.3:2.5)+PLAYER_R && Math.abs(lt)<(c.HW||1.15)+PLAYER_R; }
 /* =====================================================================
    v503 — IL SORPASSO (Giacomo, 21 nov: «la Lamborghini, se ci sono le
    condizioni, puo' superare, specialmente quando le dici che sei di
@@ -11760,8 +11762,8 @@ function _tcBoxHit(a,b){
   const ha=a.root.rotation.y-TRAFFIC_YAW, hb=b.root.rotation.y-TRAFFIC_YAW;
   const A=[[Math.sin(ha),Math.cos(ha)],[Math.cos(ha),-Math.sin(ha)]], Bx=[[Math.sin(hb),Math.cos(hb)],[Math.cos(hb),-Math.sin(hb)]];
   const dx=b.root.position.x-a.root.position.x, dz=b.root.position.z-a.root.position.z;
-  const ext=(ax,u)=>CRASH_HL*Math.abs(ax[0][0]*u[0]+ax[0][1]*u[1])+CRASH_HW*Math.abs(ax[1][0]*u[0]+ax[1][1]*u[1]);
-  for(const u of A.concat(Bx)){ if(Math.abs(dx*u[0]+dz*u[1]) > ext(A,u)+ext(Bx,u)) return false; }
+  const ext=(ax,u,c)=>(c.HL||CRASH_HL)*Math.abs(ax[0][0]*u[0]+ax[0][1]*u[1])+(c.HW?c.HW-0.1:CRASH_HW)*Math.abs(ax[1][0]*u[0]+ax[1][1]*u[1]);   // v661: il bus ha le sue misure
+  for(const u of A.concat(Bx)){ if(Math.abs(dx*u[0]+dz*u[1]) > ext(A,u,a)+ext(Bx,u,b)) return false; }
   return true; }
 /* rimette l'auto dove dice il suo percorso (c.s, quota, corsia di sorpasso) */
 function _tcPlace(c){
@@ -12225,7 +12227,7 @@ function rangerExempt(){
      ha incasinato tutto»). Chi ha chiamato l'auto e la sta aspettando (in
      arrivo, ferma ad aspettarti, ci stai salendo) o e' in macchina non sta
      bighellonando: il Ranger non viene, aspetti la macchina e la prendi. */
-  try{ if(AUTO_CALL.phase || AUTO.on || AUTO.busy==="call") return true; }catch(e){}
+  try{ if(AUTO_CALL.phase || AUTO.on || AUTO.busy==="call" || (typeof BUS!=="undefined"&&BUS.ride)) return true; }catch(e){}
   /* 💼 7 dic 2026 (Giacomo: «quando ero all'aeroporto come lavoratore, a un
      certo punto è arrivato il Town Ranger. Non c'entrava niente»). Chi ha il
      cartellino o e' in turno sta lavorando, anche se resta fermo alla cassa. */
@@ -31907,7 +31909,7 @@ const QuestNudge=(function(){
   }
   function occupato(){
     if(document.hidden) return true;
-    try{ if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return true; }catch(e){}   // v500: in volo / in auto c'e' il pannello del veicolo
+    try{ if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return true; }catch(e){}   // v500: in volo / in auto c'e' il pannello del veicolo
     if(typeof started!=="undefined" && !started) return true;
     const qm=document.getElementById("quest-modal");
     if(qm && qm.classList.contains("show")) return true;    // dialogo o esercizio aperto: sta lavorando
@@ -32297,7 +32299,7 @@ qcompass.box.addEventListener("click", function(e){
 const QC={ t:-1e9, get:null };
 function updateQuestCompass(){
   /* v500: in volo e in auto la bussola indicherebbe una meta a terra che non c'entra */
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)){ qcompass.box.classList.remove("show"); return; }
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))){ qcompass.box.classList.remove("show"); return; }
   const ora=performance.now();
   if(ora-QC.t>300){ QC.t=ora; QC.get=null; try{ QC.get=qcFindTarget(); }catch(e){ QC.get=null; } }
   /* DUE sorgenti: lo step della quest (prioritaria) e la meta generica NAV
@@ -60000,7 +60002,7 @@ function teacherRearm(u){
    sullo step e si decolla. AUTO-1 parte dallo stallo, gia' a bordo. */
 function teacherTechMenu(){
   if(!Student.teacher) return;
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)){ toast("\u{1F469}\u200D\u{1F3EB} Sei gia' in un veicolo."); return; }
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))){ toast("\u{1F469}\u200D\u{1F3EB} Sei gia' in un veicolo."); return; }
   try{ QModal.close(); }catch(e){}
   DialogueBox.open({ icon:"\u{1F469}\u200D\u{1F3EB}", name:"Docente", sub:"TechLab \u00b7 scorciatoie", autoSpeak:false,
     text:"Try the TechLab vehicles now.",
@@ -60049,7 +60051,7 @@ function teacherSkipStep(){
   return true;
 }
 function tryInteract(){ if(loginPending) return;
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return;   // v499: in volo / in auto niente E
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return;   // v499: in volo / in auto niente E
   if(typeof SHOW!=="undefined" && SHOW.seated) return;   // al buio, seduti: solo "Alzati"
   if(nearInter&&nearInter.enabled) nearInter.interact(); }
 
@@ -62647,7 +62649,7 @@ function povSet(on,silent){
   on=!!on; if(POV.on===on) return POV.on;
   if(on){
     if((typeof SHOW!=="undefined" && SHOW.seated) || metroCinematic || (typeof FIN!=="undefined" && FIN.on)
-       || (typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return false;
+       || (typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return false;
     POV.save={ lr:camera.lowerRadiusLimit, ur:camera.upperRadiusLimit, lb:camera.lowerBetaLimit, ub:camera.upperBetaLimit,
                radius:camWish, beta:camera.beta, fov:camera.fov, minZ:camera.minZ };
     POV.on=true;
@@ -62685,6 +62687,7 @@ function povSet(on,silent){
 function povToggle(){
   /* v499: dentro AUTO-1 la O mette e toglie la vista dal sedile (abitacolo e tablet) */
   if(typeof AUTO!=="undefined" && AUTO.on){ tlAutoPov(!AUTO.pov); return AUTO.pov; }
+  if(typeof BUS!=="undefined" && BUS.ride){ return busPov(!BUS.pov); }   // v661: sul bus, O guarda dal tuo posto
   /* v508: dentro SKY-1 la O fa lo stesso: posto di guida / vista da fuori */
   if(typeof SKY!=="undefined" && SKY.on){ if(SKY.ship) tlSkyPov(!SKY.pov); return !!SKY.pov; }
   return povSet(!POV.on); }
@@ -63409,7 +63412,7 @@ function rideBusy(){
   try{ if(typeof SHOP!=="undefined" && SHOP.cart) return true; }catch(e){}
   try{ if(typeof FIN!=="undefined" && FIN.on) return true; }catch(e){}
   try{ if(typeof SKY!=="undefined" && SKY.on) return true; }catch(e){}
-  try{ if(typeof AUTO!=="undefined" && AUTO.on) return true; }catch(e){}
+  try{ if(typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride))) return true; }catch(e){}
   try{ if(metroCinematic) return true; }catch(e){}
   return false;
 }
@@ -63900,7 +63903,7 @@ function skhTick(){
   if(SKH.st==="ground"){ m.setEnabled(area===SKH.area); _skhArmOff(); return; }
   /* in mano */
   let hide=!!RIDE.parked || !!RIDE.on;
-  try{ if((typeof AUTO!=="undefined" && AUTO.on) || (typeof SKY!=="undefined" && SKY.on) || (typeof FIN!=="undefined" && FIN.on) || metroCinematic) hide=true; }catch(e){}
+  try{ if((typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride))) || (typeof SKY!=="undefined" && SKY.on) || (typeof FIN!=="undefined" && FIN.on) || metroCinematic) hide=true; }catch(e){}
   try{ if(typeof SHOP!=="undefined" && SHOP.cart) hide=true; }catch(e){}
   try{ if(SIT.on) hide=true; }catch(e){}
   if(hide){ m.setEnabled(false); SKH.tmp=null; _skhArmOff(); return; }
@@ -66227,7 +66230,7 @@ let moveTarget=null, pendingInteract=null, started=false;
 scene.onPointerObservable.add(pi=>{
   if(pi.type!==BABYLON.PointerEventTypes.POINTERTAP||!started) return;
   if(typeof SHOW!=="undefined" && SHOW.seated) return;
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)){ try{ _dlgOkAdvance(); }catch(e){} return; }   // v500: in volo / in auto il clic non fa camminare
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))){ try{ _dlgOkAdvance(); }catch(e){} return; }   // v500: in volo / in auto il clic non fa camminare
   if(typeof _dlgOpen==="function" && _dlgOpen()){              // v301: col popup aperto il tocco sullo schermo non fa camminare (si gira solo la visuale)
     try{ _dlgOkAdvance(); }catch(e){}                          // ...ma un messaggio con il solo OK va avanti (vedi okSolo)
     return; }
@@ -66592,7 +66595,7 @@ const Needs={
   paused(){
     if(this.questOn()) return true;
     if(typeof area!=="undefined" && area!=="town") return true;
-    if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return true;
+    if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return true;
     return false;
   },
   /* la fame «si fa sentire» (niente corsa, niente stelle libere, bussola al
@@ -66627,7 +66630,7 @@ const Needs={
        stanchezza al massimo»): «dentro un edificio» ferma il CALO dei
        livelli, non i livelli. Si corre comunque con una quest in corso, in
        auto o in volo; per il resto valgono energia, fame e sete anche al chiuso. */
-    if(this.questOn() || (typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) return true;
+    if(this.questOn() || (typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) return true;
     if(this.e>0 && !(this.loaded && this.lacking())) return true;
     if(want){ const now=performance.now();
       if(now>this.noRunT){ this.noRunT=now+15000;
@@ -66776,7 +66779,7 @@ const Needs={
       P.d-=wdt*NEEDS_D_S*(tired?1.5:1);
       let d=last ? Math.hypot(p.x-last.x, p.z-last.z) : 0;
       if(d>4) d=0;
-      if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)) d=0;   // in auto/volo non si cammina
+      if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))) d=0;   // in auto/volo non si cammina
       if(d>0.0005){
         const ride=(typeof RIDE!=="undefined" && RIDE.on), run=this.run && !ride;
         P.e-=d*(run?NEEDS_E_RUN:NEEDS_E_WALK)*(ride?0.5:1);
@@ -67264,7 +67267,7 @@ scene.registerBeforeRender(()=>{
     try{ SFX.tick(); }catch(e){}
     return; }
   /* v499: in volo su SKY-1 il giocatore e' fermo (la camera la guida tlSkyTick) */
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && AUTO.on)){ updateDayNight(engine.getDeltaTime()/1000); try{ SFX.tick(); }catch(e){} return; }   // v499: anche in AUTO-1
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&BUS.ride)))){ updateDayNight(engine.getDeltaTime()/1000); try{ SFX.tick(); }catch(e){} return; }   // v499: anche in AUTO-1
   updateDayNight(engine.getDeltaTime()/1000);
   try{ Needs.tick(); }catch(e){}   // v589 ⚡🍔 bisogni dell'avatar
   sfxTick();   // PASS AUDIO tranche 3: campana sull'ora reale + acqua del lago
@@ -72802,7 +72805,7 @@ function buildCityPlaza(){
      suo solido vero a x 37.48..43.3 -- a x=36 restano 1.68 m di margine,
      contro i 3.68 m che c'erano a x=34. Andare oltre 36-37 avrebbe iniziato
      a compenetrare quel palazzo. */
-  cy8BuildBusStop(36,-8.5);
+  (window.BUS_STOPS=window.BUS_STOPS||{}).town=cy8BuildBusStop(36,-8.5);   // v661: il bus R1 si ferma qui se sei seduto
 
   /* MAPPA TURISTICA: un pannello inclinato, come quelli veri nelle piazze.
      E' il tabellone del lessico — parte bianca e si riempie coi nomi che lo
@@ -72861,9 +72864,10 @@ function buildCityPlaza(){
    esiste, quel posto deve esserci. Costruita qui, procedurale, zero KB.
    Sta sul marciapiede nord della High Street fra il Town Hall e il palazzo
    di riempimento — un posto dove un autobus si fermerebbe davvero. ---- */
-function cy8BuildBusStop(x,z){
+function cy8BuildBusStop(x,z,ry,y0){
+  ry=ry||0; y0=y0||0;                                   // v661: la stessa pensilina al fiume, girata (ry) e sul marciapiede rialzato (y0)
   const g=new BABYLON.TransformNode("cy8Bus",scene); g.parent=townRoot;
-  g.position.set(x,0,z);
+  g.position.set(x,y0,z); g.rotation.y=ry;
   const pole=BABYLON.MeshBuilder.CreateCylinder("cy8BusPole",{diameter:0.13,height:2.9},scene);
   pole.material=mat("cy8BusPolem","#5a636c"); pole.position.set(0,1.45,0); pole.parent=g;
   /* insegna a bandiera, testo su DynamicTexture. DOUBLESIDE + backUVs(1,0,0,1):
@@ -72892,8 +72896,10 @@ function cy8BuildBusStop(x,z){
   const bench=BABYLON.MeshBuilder.CreateBox("cy8BusBench",{width:2.6,height:0.11,depth:0.42},scene);
   bench.material=mat("cy8BusBenchm","#9a6b3f"); bench.position.set(-1.4,0.48,-0.5); bench.parent=g;
   /* solido solo sullo schienale: davanti si deve poter stare, e' una fermata */
-  addSolid(x-3.2,x-0.2,z-0.85,z-0.55,"town");
-  regBench("bus",x-1.4,z-0.5,[_benchLine(x,z,0,-1.4,-0.5,1.05,0.535,{ hip:0.03 })],{ radius:1.9 });   // v291: ci si siede
+  { const c=Math.cos(ry), sn=Math.sin(ry), W=(lx,lz)=>[x+lx*c+lz*sn, z-lx*sn+lz*c], q=[W(-3.2,-0.85),W(-0.2,-0.85),W(-3.2,-0.55),W(-0.2,-0.55)];
+    addSolid(Math.min(...q.map(v=>v[0])),Math.max(...q.map(v=>v[0])),Math.min(...q.map(v=>v[1])),Math.max(...q.map(v=>v[1])),"town");
+    const bc=W(-1.4,-0.5);
+    g.__bench=regBench("bus",bc[0],bc[1],[_benchLine(x,z,ry,-1.4,-0.5,1.05,0.535+y0,{ hip:0.03 })],{ radius:1.9 }); }   // v291: ci si siede
   /* ---- PUBBLICITA' (Giacomo, 11 set): concerto DIETRO, cinema DAVANTI.
      \u26a0\ufe0f Sono in INGLESE e dicono cose VERE del gioco: il Beat Club suona
      davvero dalle 20 alle 22 e l'ODEON proietta davvero. Un manifesto che
@@ -86163,21 +86169,77 @@ function _rvZone(){
     bx.position.set(p.x,y0+h/2,p.z); bx.rotation.y=hE; bx.material=m; bx.parent=townRoot; bx.isPickable=false; Z.meshes.push(bx); return bx; };
   const solid=(a0,a1,b0,b1)=>{ const p=[W(a0,b0),W(a1,b0),W(a0,b1),W(a1,b1)]; addSolid(Math.min(...p.map(q=>q.x)),Math.max(...p.map(q=>q.x)),Math.min(...p.map(q=>q.z)),Math.max(...p.map(q=>q.z)),"town"); };
   const QY=0.10;                       // quota della banchina, del parcheggio e dei pier
-  const LOT_B0=0, LOT_B1=58, PROM_B0=62, PROM_B1=70, WAT_B0=70, WAT_B1=135;
-  /* prato attorno, parcheggio, passeggiata */
-  rect("rzGrass",-300,300,-60,LOT_B1+3,0.0,M.grass,1,1,true);
+  const LOT_B0=0, LOT_B1=37, PROM_B0=62, PROM_B1=70, WAT_B0=70, WAT_B1=135;
+  /* prato attorno, passeggiata */
+  rect("rzGrass",-300,300,-60,PROM_B0+1,0.0,M.grass,1,1,true);
   rect("rzGrassFar",-300,300,WAT_B1,330,0.0,M.grass,1,1,true);
-  rect("rzLot",-62,62,LOT_B0,LOT_B1,0.08,M.road,ASPH_REP,ASPH_REP,true);
-  rect("rzLotEdge",-65,65,LOT_B1,PROM_B0,QY-0.02,M.paving,6,6,true);
   rect("rzProm",-200,200,PROM_B0,PROM_B1,QY,M.paving,6,6,true);                         // 400 m x 8 m
-  rect("rzPromG",-260,-200,LOT_B1,PROM_B1,0.03,M.grass,1,1,true); rect("rzPromG2",200,260,LOT_B1,PROM_B1,0.03,M.grass,1,1,true);
-  /* stalli: 24 a pettine, righe bianche e auto parcheggiate in meta' */
-  const stallA=i=>-31.2+2.6*i+1.3, STALL_B=44;
-  for(let i=0;i<=24;i++){ const a=-31.2+2.6*i, p0=W(a,STALL_B-3.2), p1=W(a,STALL_B+3.2);
-    const ln=BABYLON.MeshBuilder.CreateBox("rzLn",{width:0.12,height:0.02,depth:6.4},scene); ln.position.set((p0.x+p1.x)/2,0.095,(p0.z+p1.z)/2); ln.rotation.y=hE; ln.material=M.white; ln.parent=townRoot; ln.isPickable=false; Z.meshes.push(ln); }
-  RIVER.stalls={ auto1:Object.assign(W(stallA(12),STALL_B),{ h:hE }), turbo:Object.assign(W(stallA(9),STALL_B),{ h:hE }) };   // ognuna il suo: Nelson 1 e The Beast non si sovrappongono
-  const taken={ 8:1,9:1,10:1,11:1,12:1,13:1 }; let ci=0;
-  for(let i=0;i<24;i++){ if(taken[i]) continue; if(_rvRand(i,900)<0.5) continue; const p=W(stallA(i),STALL_B); try{ car(p.x,p.z,hE+Math.PI/2+(_rvRand(i,901)<0.5?0:Math.PI),ci++); }catch(e){} }
+  rect("rzPromG",-260,-200,58,PROM_B1,0.03,M.grass,1,1,true); rect("rzPromG2",200,260,58,PROM_B1,0.03,M.grass,1,1,true);
+  /* v661 — IL PARCHEGGIO RIFATTO (Giacomo: «il parcheggio al fiume da sistemare»), come un parcheggio vero
+     (b = metri verso il fiume, a = di lato; la strada arriva a b = 0):
+       0-14   corsia d'ingresso, larga: da qui si entra negli stalli della fila A
+       14-19,5 fila A (30 stalli da 2,6 m, muso verso il fiume; Nelson 1 e The Beast hanno il loro)
+       19,5-22,5 aiuola rialzata con cordolo, alberi e lampioni
+       22,5-28 fila B (muso verso l'aiuola)
+       28-37  corsia del bus e di uscita: il box giallo della fermata, le strisce pedonali con i globi arancioni
+       37-41  marciapiede rialzato con la pensilina (la stessa della citta') e la cassa automatica
+       41-62  prato coi vialetti fino alla passeggiata
+     Ai lati (a ±39..48) le corsie trasversali, siepi in fondo. Il bus gira dalla corsia ovest e riparte da quella est. */
+  rect("rzLot",-48,48,LOT_B0,LOT_B1,0.08,M.road,ASPH_REP,ASPH_REP,true);
+  box("rzPvK",0,39,96,4,0.0,0.155,M.concrete);                                            // il marciapiede: fianco in cemento...
+  rect("rzPave",-48,48,37,41,0.16,M.paving,6,6,true);                                    // ...e lastre sopra
+  box("rzIsK",0,21,78,3,0.0,0.2,M.concrete);                                             // l'aiuola: cordolo...
+  rect("rzIsl",-38.8,38.8,19.7,22.3,0.205,M.grass,1,1,true);                             // ...ed erba
+  rect("rzPath",-1.6,1.6,41,PROM_B0,0.12,M.paving,6,6,true); rect("rzPath",-31.6,-28.4,41,PROM_B0,0.12,M.paving,6,6,true); rect("rzPath",28.4,31.6,41,PROM_B0,0.12,M.paving,6,6,true);
+  /* le righe: stalli (fila A e B), il box giallo del bus, le zebre */
+  const stallA=i=>-39+2.6*i+1.3, ROW_A=16.75, ROW_B=25.25;
+  { const bars=[], ybars=[], ln=(a,b,w,d,arr)=>{ const p=W(a,b), m=BABYLON.MeshBuilder.CreateBox("rzLn",{width:w,height:0.02,depth:d},scene); m.position.set(p.x,0.095,p.z); m.rotation.y=hE; arr.push(m); };
+    for(let i=0;i<=30;i++){ const a=-39+2.6*i; ln(a,ROW_A,0.12,5.5,bars); ln(a,ROW_B,0.12,5.5,bars); }
+    ln(0,14.06,78,0.12,bars); ln(0,27.94,78,0.12,bars);                                   // il fondo degli stalli
+    for(let k=0;k<8;k++) ln(0,28.85+k*1.0,3.0,0.5,bars);                                  // le zebre (strisce lungo il traffico)
+    ln(17.5,33.25,13,0.15,ybars); ln(17.5,36.85,13,0.15,ybars); ln(11.0,35.05,0.15,3.75,ybars); ln(24.0,35.05,0.15,3.75,ybars);   // il box del bus
+    const mw=BABYLON.Mesh.MergeMeshes(bars,true,true,undefined,false,false); mw.material=M.white; mw.parent=townRoot; mw.isPickable=false; Z.meshes.push(mw);
+    const my=BABYLON.Mesh.MergeMeshes(ybars,true,true,undefined,false,false); my.material=M.yellow; my.parent=townRoot; my.isPickable=false; Z.meshes.push(my);
+    /* BUS STOP scritto per terra, da leggere arrivando */
+    const dt=new BABYLON.DynamicTexture("rzBusTx",{width:512,height:128},scene,true), c=dt.getContext();
+    c.clearRect(0,0,512,128); c.fillStyle="#e2b928"; c.font="bold 100px Arial"; c.textAlign="center"; c.fillText("BUS STOP",256,102);   /* si legge dal bus che arriva */ dt.hasAlpha=true; dt.update();
+    const tm=new BABYLON.StandardMaterial("rzBusTxM",scene); tm.diffuseTexture=tm.opacityTexture=null; tm.diffuseTexture=dt; tm.useAlphaFromDiffuseTexture=true; tm.specularColor=BABYLON.Color3.Black(); tm.zOffset=-10;
+    const g=BABYLON.MeshBuilder.CreateGround("rzBusTxG",{width:6,height:1.5},scene), q=W(7.5,35.05); g.position.set(q.x,0.097,q.z); g.rotation.y=hE+Math.PI/2; g.material=tm; g.parent=townRoot; g.isPickable=false; Z.meshes.push(g); }
+  RIVER.stalls={ auto1:Object.assign(W(stallA(15),ROW_A),{ h:hE }), turbo:Object.assign(W(stallA(13),ROW_A),{ h:hE }) };   // ognuna il suo: Nelson 1 e The Beast non si sovrappongono
+  { const free={ 12:1,13:1,14:1,15:1,16:1 }; let ci=0;
+    for(let i=0;i<30;i++){ if(!free[i] && _rvRand(i,900)<0.55){ const p=W(stallA(i),ROW_A); try{ car(p.x,p.z,hE+Math.PI/2+(_rvRand(i,901)<0.75?0:Math.PI),ci++); }catch(e){} }
+      if(i!==14 && i!==15 && _rvRand(i,902)<0.5){ const p=W(stallA(i),ROW_B); try{ car(p.x,p.z,hE-Math.PI/2+(_rvRand(i,903)<0.75?0:Math.PI),ci++); }catch(e){} } } }
+  /* l'aiuola: alberi e lampioni alternati; le siepi ai lati; i globi delle zebre; la cassa; il cartello P */
+  try{ for(let a=-32.5;a<=33;a+=13){ const p=W(a,21), t=spawnProp(_rvRand(a+99,410)<0.5?"tree_broad":"tree_pine",p.x,p.z,6.5+_rvRand(a+99,411)*1.5,{ byHeight:true, occluder:false }); if(t) Z.nodes.push(t); }
+    for(let a=-26;a<=26;a+=13){ const p=W(a,21), pole=BABYLON.MeshBuilder.CreateCylinder("rzIlp",{height:6,diameterTop:0.1,diameterBottom:0.16,tessellation:8},scene);
+      pole.position.set(p.x,0.2+3,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
+      [-1,1].forEach(sd=>{ const q=W(a,21+sd*0.9), h=BABYLON.MeshBuilder.CreateBox("rzIlh",{width:0.3,height:0.12,depth:1.9},scene); h.position.set((p.x+q.x)/2,6.15,(p.z+q.z)/2); h.rotation.y=hE; h.material=sd>0?M.lampHead:M.steel; h.parent=townRoot; h.isPickable=false; Z.meshes.push(h); }); }
+    const hedge=mat("rzHedge","#46703a"); [-49,49].forEach(a=>{ box("rzHg",a,18.5,1.0,37,0.0,1.1,hedge); solid(a-0.5,a+0.5,0,37); });
+    const blk=mat("rzBlk","#1b1d20"), wht=mat("rzWht","#f2f2ee"), glo=mat("rzGlobe","#ff9a1f","#ff8a10");
+    [[-1.9,37.6],[1.9,37.6],[-1.9,27.5],[1.9,27.5]].forEach(([a,b])=>{ for(let k=0;k<5;k++) box("rzBp",a,b,0.11,0.11,(b>30?0.16:0.08)+k*0.4,0.4,k%2?wht:blk);
+      const p=W(a,b), s=BABYLON.MeshBuilder.CreateSphere("rzBg",{diameter:0.36,segments:8},scene); s.position.set(p.x,(b>30?0.16:0.08)+2.15,p.z); s.material=glo; s.parent=townRoot; s.isPickable=false; Z.meshes.push(s); });
+    /* la cassa automatica (Pay & Display) sul marciapiede */
+    box("rzPay",-6,38.0,0.6,0.35,0.16,1.55,mat("rzPayM","#2c3e50"));
+    { const dt=new BABYLON.DynamicTexture("rzPayT",{width:256,height:320},scene,true), c=dt.getContext();
+      c.fillStyle="#2c3e50"; c.fillRect(0,0,256,320); c.fillStyle="#1e6fd9"; c.fillRect(0,0,256,70); c.fillStyle="#fff"; c.font="bold 54px Arial"; c.textAlign="center"; c.fillText("P",40,54); c.font="bold 30px Arial"; c.fillText("PAY HERE",150,48);
+      c.fillStyle="#9fd3ff"; c.fillRect(30,90,196,90); c.fillStyle="#0b2b4a"; c.font="bold 26px monospace"; c.fillText("£1.20 / hour",128,128); c.fillText("cards only",128,162);
+      c.fillStyle="#e2b928"; c.fillRect(70,210,116,60); c.fillStyle="#222"; c.font="bold 22px Arial"; c.fillText("TAP",128,248); dt.update();
+      const sm=new BABYLON.StandardMaterial("rzPayS",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); sm.specularColor=BABYLON.Color3.Black();
+      const pl=BABYLON.MeshBuilder.CreatePlane("rzPayP",{width:0.56,height:0.7},scene), p=W(-6,37.8); pl.position.set(p.x,1.25,p.z); pl.rotation.y=hE; pl.material=sm; pl.parent=townRoot; pl.isPickable=false; Z.meshes.push(pl); }
+    /* il cartello del parcheggio all'ingresso */
+    { const p=W(-23,-1.5), pole=BABYLON.MeshBuilder.CreateCylinder("rzPsp",{height:3.2,diameter:0.1,tessellation:8},scene); pole.position.set(p.x,1.6,p.z); pole.material=M.sign; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
+      const dt=new BABYLON.DynamicTexture("rzPsT",{width:512,height:256},scene,true), c=dt.getContext();
+      c.fillStyle="#1e5bb8"; c.fillRect(0,0,512,256); c.strokeStyle="#fff"; c.lineWidth=10; c.strokeRect(8,8,496,240); c.fillStyle="#fff"; c.font="bold 170px Arial"; c.textAlign="center"; c.fillText("P",100,190);
+      c.font="bold 44px Arial"; c.textAlign="left"; c.fillText("RIVERSIDE",190,95); c.fillText("CAR PARK",190,150); c.font="30px Arial"; c.fillText("Bus R1 → Town",190,205); dt.update();
+      const sm=new BABYLON.StandardMaterial("rzPsM",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); sm.specularColor=BABYLON.Color3.Black();
+      const pl=BABYLON.MeshBuilder.CreatePlane("rzPsP",{width:2.0,height:1.0,sideOrientation:BABYLON.Mesh.DOUBLESIDE,frontUVs:new BABYLON.Vector4(0,0,1,1),backUVs:new BABYLON.Vector4(1,0,0,1)},scene); pl.position.set(p.x,2.7,p.z); pl.rotation.y=hE+Math.PI; pl.material=sm; pl.parent=townRoot; pl.isPickable=false; Z.meshes.push(pl); }
+    /* sul prato: alberi e due panchine lungo il vialetto */
+    [[-14,48],[-21,55],[14,47],[22,54],[-42,50],[42,49]].forEach(([a,b],k)=>{ const p=W(a,b), t=spawnProp(k%2?"tree_broad":"tree_pine",p.x,p.z,7+_rvRand(k,420)*2,{ byHeight:true, occluder:false }); if(t) Z.nodes.push(t); });
+    { const p=W(-2.9,49), q=W(2.9,54); bench(p.x,p.z,Math.atan2(rx,rz)); bench(q.x,q.z,Math.atan2(-rx,-rz)); }
+  }catch(e){ console.warn("[river] parcheggio",e); }
+  /* la fermata del bus R1: la pensilina della citta', girata verso la corsia del bus, sul marciapiede rialzato */
+  try{ const p=W(20,39.4); (window.BUS_STOPS=window.BUS_STOPS||{}).river=cy8BuildBusStop(p.x,p.z,hE+Math.PI,0.16); }catch(e){ console.warn("[river] fermata",e); }
+  Z.bay={ a:17.5, b:34.8 };
   /* muretto della banchina (tutto il fronte) e acqua piu' in basso */
   { const wall=(a0,a1)=>{ const p0=W(a0,PROM_B1), p1=W(a1,PROM_B1), L=Math.hypot(p1.x-p0.x,p1.z-p0.z);
       const w=BABYLON.MeshBuilder.CreatePlane("rzQw",{width:Math.abs(a1-a0),height:1.0},scene); w.position.set((p0.x+p1.x)/2,QY-0.5,(p0.z+p1.z)/2); w.rotation.y=hE+Math.PI; w.material=M.concrete; w.parent=townRoot; w.isPickable=false; Z.meshes.push(w); };
@@ -86203,7 +86265,7 @@ function _rvZone(){
   /* i tre pier: assi di legno lunghi 40 m dentro l'acqua, con pali e panchine */
   { /* v660d (Giacomo: «i pier non hanno texture tipo legno … riusa le cose che abbiamo in citta'»): il parquet a
        listoni dei negozi (floorTex "wood"), assi di traverso come i pontili veri; panchine = bench() della citta'
-       (ci si siede con E, hanno il solido), lungo la ringhiera e girate verso il centro del pier */
+       (ci si siede con P, hanno il solido), lungo la ringhiera e girate verso il centro del pier */
     const wm=floorMat("rvWoodM",{ style:"wood", hex:"#a07a52", tile:2.4, dc:0.8, spec:0.03 },2.4,2.4); wm.backFaceCulling=false; Z.wood=wm;
     const wd=floorMat("rvWoodD",{ style:"wood", hex:"#6e5236", tile:2.4, dc:0.8, spec:0.02 },2.4,2.4);
     const post=mat("rvPost","#4a3724");
@@ -86517,6 +86579,546 @@ setInterval(()=>{ try{ if(typeof player==="undefined"||!player||!started) return
     const H=AUTO_FLEET.auto1.home; finFade(1,700,()=>{ AUTO_FLEET.auto1.spot=null; AUTO_FLEET.turbo.spot=null; player.position.set(H.x,0,H.z+3.6);
       try{ const car=AUTO_FLEET.auto1.car; if(car) car.root.position.set(H.x,car.root.position.y,H.z); }catch(e){}
       toast("\u{1F319} It's late: the town is closed. See you tomorrow! · La città è chiusa, ti riportiamo a casa."); finFade(0,800); }); } }catch(e){} },5000);
+
+/* =====================================================================
+   v661 — IL BUS R1 «RIVERSIDE» (Giacomo, 14 dic: «fai il bus, lo si prende
+   alla fermata (se siamo seduti si ferma e si sale) e si fa il biglietto
+   sopra col pos. Cura i dettagli … tutto quello che serve per avere
+   un'esperienza realistica»). Niente dissolvenze, come per l'auto.
+   · IL MEZZO: un due piani rosso, elettrico e senza autista (come Nelson 1),
+     fatto qui (niente file): 10,4 x 2,55 x 4,4 m, porta davanti e porta in
+     mezzo a sinistra (si guida a sinistra: il marciapiede e' a sinistra),
+     vetri scuri ma trasparenti, dentro sedili con la moquette, pali gialli,
+     scala a destra dietro la cabina, il lettore giallo delle carte
+     all'ingresso, l'indicatore di linea davanti, dietro e sul fianco.
+   · IN CITTA' e' un'auto del traffico (_trafficCars) sul giro 5, l'unico che
+     passa sia davanti alla fermata della High Street sia dal lato sud-ovest
+     della rotonda J3 (lo svincolo del fiume); non cambia giro ai varchi
+     (c.bus) e le altre auto gli tengono la distanza dal paraurti (c.HL).
+   · LA FERMATA: se sei SEDUTO sulla panchina della pensilina il bus accosta
+     (si sposta di 2,5 m verso il marciapiede: chi viene dietro lo supera, come
+     in una piazzola vera), apre la porta davanti, e sali da solo. Il lettore:
+     «Tap your card» (moneyPay: il gesto vero della carta sul lettore).
+     Poi la scala e il posto davanti al piano di sopra, quello che tutti
+     vogliono. Senza soldi si scende. Il tabellone della pensilina dice fra
+     quanto arriva.
+   · IL VIAGGIO: dalla fermata al lato sud-ovest di J3, rampa, galleria
+     (lo stesso scambio di gallerie identiche dell'auto), autostrada a 80
+     km/h, e le domande dagli errori dei test (come in auto; qui la velocita'
+     non cambia: il bus ha il suo orario, le risposte giuste danno stelle).
+     Al fiume il bus entra nel parcheggio dalla corsia ovest e si ferma nel
+     box giallo davanti alla pensilina; si scende dalla porta in mezzo.
+   · IL RITORNO: seduto alla pensilina del fiume (il bus aspetta li' un
+     minuto, oppure arriva dall'autostrada), stesso biglietto, stessa strada
+     al contrario; in cima alla rampa il bus rientra nella rotonda quando e'
+     libera e ti riporta alla fermata della High Street.
+   · O: dal tuo posto (vista dal finestrino davanti del piano di sopra).
+   ===================================================================== */
+var BUS_STOPS=window.BUS_STOPS=window.BUS_STOPS||{};
+const BUS={ built:false, tc:null, root:null, inner:null, Mw:null, H:0,
+  FARE:250, HL:5.2, HW:1.28, FLOOR:0.38, UP:2.43, LOOP:5, VT:9, KMH:80,
+  st:"loop", dir:1, d:0, p:0, v:0, laneO:3, laneT:3, path:null, blend:null, wait:0,
+  call:null, stopS:null, sExit:0, sJoin:0, pull:0, pullT:0, pass:null, dwell:0,
+  ride:false, dest:null, pst:null, pl:{ x:0, y:0, z:0, ry:0, out:false }, seat:{ x:-0.9, z:4.15 }, hip:null,
+  doors:{ f:0, m:0, tf:0, tm:0 }, pov:false, look:{ y:0, p:0 }, orb:{ a:0, b:1.18, r:17 }, cam:null, ptr:{ on:false, x:0, y:0 },
+  q:null, qT:8, qi:0, panel:null, kmh:0, say:"", eye:1.0, lastH:0, snap:false, disp:{} };
+function busH(){ return BUS.root.rotation.y-TRAFFIC_YAW; }
+function busL2W(x,y,z){ return BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(x,y,z),BUS.inner.computeWorldMatrix(true)); }
+function busW2L(p){ const M=BUS.inner.computeWorldMatrix(true).clone(); M.invert(); return BABYLON.Vector3.TransformCoordinates(p,M); }
+/* ---- il modello ---- */
+function busModel(){
+  const V=BABYLON.Vector3, MB=BABYLON.MeshBuilder, parts={};
+  const M={};
+  const pm=(k,hex,o)=>{ o=o||{}; const m=new BABYLON.StandardMaterial("bus_"+k,scene); m.diffuseColor=BABYLON.Color3.FromHexString(hex);
+    m.specularColor=o.spec!=null?new BABYLON.Color3(o.spec,o.spec,o.spec):new BABYLON.Color3(0.05,0.05,0.05); if(o.pow) m.specularPower=o.pow;
+    if(o.em) m.emissiveColor=BABYLON.Color3.FromHexString(o.em); if(o.alpha!=null){ m.alpha=o.alpha; m.backFaceCulling=false; } return M[k]=m; };
+  pm("red","#c8102e",{ spec:0.45, pow:64 }); pm("dark","#1c1e21"); pm("tyre","#151515"); pm("hub","#b9bec4",{ spec:0.6, pow:48 });
+  pm("glass","#1f2f38",{ spec:0.9, pow:96, alpha:0.36 }); pm("floor","#55595e"); pm("ceil","#ecebe4",{ em:"#7d7c76" });
+  pm("pole","#f2c230",{ em:"#3a2c05", spec:0.4 }); pm("grey","#8a9096"); pm("lamp","#fffbe8",{ em:"#fff4cc" }); pm("tail","#ff2a2a",{ em:"#c01010" });
+  pm("strip","#ffffff",{ em:"#f4f4ee" }); pm("step","#3d4146"); pm("nose","#f2c230",{ em:"#2a2005" }); pm("bell","#d62020",{ em:"#400" }); pm("roof","#d9d9d4",{ spec:0.2 });
+  { const dt=new BABYLON.DynamicTexture("busMoq",{width:128,height:128},scene,true), c=dt.getContext();   // la moquette dei sedili (blu con i quadretti)
+    c.fillStyle="#24305e"; c.fillRect(0,0,128,128);
+    for(let y=0;y<128;y+=16) for(let x=(y/16%2)*8;x<128;x+=16){ c.fillStyle=((x+y)%48===0)?"#d64545":"#e7b93c"; c.fillRect(x+5,y+5,5,5); c.fillStyle="#3c5aa8"; c.fillRect(x+1,y+11,3,3); }
+    dt.update(); const m=new BABYLON.StandardMaterial("bus_seat",scene); m.diffuseTexture=dt; dt.uScale=dt.vScale=2; m.specularColor=new BABYLON.Color3(0.02,0.02,0.02); M.seat=m; }
+  const add=(k,mesh)=>{ (parts[k]=parts[k]||[]).push(mesh); return mesh; };
+  const bx=(k,x0,x1,y0,y1,z0,z1)=>{ const b=MB.CreateBox("busP",{width:Math.abs(x1-x0),height:Math.abs(y1-y0),depth:Math.abs(z1-z0)},scene); b.position.set((x0+x1)/2,(y0+y1)/2,(z0+z1)/2); return add(k,b); };
+  const HW=1.275, HL=5.2, Y0=0.30, YW=1.12, YD=2.05, YU=3.05, YT=3.95, YR=4.3;
+  /* fasce dei fianchi con i buchi (porte a sinistra, passaruota) */
+  const band=(k,x,t,y0,y1,holes)=>{ let z=-HL; holes.slice().sort((a,b)=>a[0]-b[0]).forEach(h=>{ if(h[0]>z+0.01) bx(k,x-t/2,x+t/2,y0,y1,z,h[0]); z=Math.max(z,h[1]); }); if(z<HL-0.01) bx(k,x-t/2,x+t/2,y0,y1,z,HL); };
+  const DF=[3.38,4.58], DM=[-0.6,0.6], AF=[2.08,3.32], AR=[-3.12,-1.88];
+  band("red",-HW,0.06,YW-0.30,YW,[DF,DM]); band("red",HW,0.06,YW-0.30,YW,[]);            // sopra i passaruota
+  band("red",-HW,0.06,Y0,YW-0.30,[DF,DM,AF,AR]); band("red",HW,0.06,Y0,YW-0.30,[AF,AR]);
+  band("glass",-HW,0.03,YW,YD,[DF,DM]); band("glass",HW,0.03,YW,YD,[[3.9,5.2]]); bx("glass",HW-0.015,HW+0.015,YW+0.3,YD,3.9,5.2);
+  band("red",-HW,0.06,YD,YU,[]); band("red",HW,0.06,YD,YU,[]);                               // la fascia fra i piani (la pubblicita')
+  bx("glass",-HW,-HW+0.03,YU,YT,-HL+0.2,HL-0.05); bx("glass",HW-0.03,HW,YU,YT,-HL+0.2,HL-0.05);
+  band("red",-HW,0.06,YT,YR,[]); band("red",HW,0.06,YT,YR,[]); bx("red",-HW,HW,YT,YR,HL-0.06,HL); bx("red",-HW,HW,YD+0.44,YU,HL-0.06,HL); bx("roof",-HW+0.05,HW-0.05,YR,YR+0.07,-HL+0.05,HL-0.05);
+  for(let z=-4.6;z<4.9;z+=1.3){ [-1,1].forEach(sd=>{ if(sd<0 && ((z>DF[0]-0.1&&z<DF[1]+0.1)||(z>DM[0]-0.1&&z<DM[1]+0.1))) return; bx("red",sd*HW-0.04,sd*HW+0.04,YW,YD,z-0.06,z+0.06); bx("red",sd*HW-0.04,sd*HW+0.04,YU,YT,z-0.06,z+0.06); }); }
+  /* davanti: paraurti coi fari, parabrezza, indicatore, vetrata di sopra */
+  bx("red",-HW,HW,Y0,1.0,HL-0.06,HL); bx("dark",-HW,HW,0.25,0.42,HL-0.1,HL+0.04);
+  bx("glass",-HW,HW,1.0,YD,HL-0.03,HL); bx("dark",-HW,HW,YD+0.02,YD+0.42,HL,HL+0.02);
+  bx("glass",-HW+0.03,HW-0.03,YU,YT,HL-0.03,HL); [-0.88,0.88].forEach(x=>{ bx("lamp",x-0.2,x+0.2,0.62,0.78,HL,HL+0.03); bx("lamp",x-0.16,x+0.16,YT+0.1,YT+0.16,HL,HL+0.03); });
+  /* dietro: pannello pieno, lunotto in alto, fanali */
+  bx("red",-HW,HW,Y0,YR,-HL,-HL+0.06); bx("glass",-HW+0.12,HW-0.12,YU+0.05,YT-0.1,-HL-0.01,-HL+0.02); bx("dark",-HW,HW,0.25,0.42,-HL-0.04,-HL+0.1);
+  [-1.05,1.05].forEach(x=>{ bx("tail",x-0.12,x+0.12,0.6,1.5,-HL-0.03,-HL); });
+  /* specchietti */
+  [-1,1].forEach(sd=>{ bx("dark",sd*HW,sd*(HW+0.32),1.95,2.0,HL-0.3,HL-0.25); bx("dark",sd*(HW+0.28),sd*(HW+0.36),1.55,1.98,HL-0.32,HL-0.2); });
+  /* sotto: il fondo scuro e i passaruota */
+  bx("dark",-HW+0.05,HW-0.05,0.24,Y0,-HL+0.05,HL-0.05);
+  [AF,AR].forEach(a=>[-1,1].forEach(sd=>bx("dark",sd*(HW-0.32),sd*(HW-0.02),1.0,1.04,a[0],a[1])));
+  /* DENTRO: pavimenti, soffitti (luminosi), scala, cabina, sedili, pali */
+  bx("floor",-HW+0.04,HW-0.04,BUS.FLOOR-0.08,BUS.FLOOR,-HL+0.06,HL-0.06);
+  bx("floor",-HW+0.04,0.3,BUS.UP-0.03,BUS.UP,-HL+0.06,HL-0.06); bx("floor",0.3,HW-0.04,BUS.UP-0.03,BUS.UP,-HL+0.06,0.2); bx("floor",0.3,HW-0.04,BUS.UP-0.03,BUS.UP,3.2,HL-0.06);
+  bx("ceil",-HW+0.04,0.3,YD,BUS.UP-0.03,-HL+0.06,HL-0.06); bx("ceil",0.3,HW-0.04,YD,BUS.UP-0.03,-HL+0.06,0.2); bx("ceil",0.3,HW-0.04,YD,BUS.UP-0.03,3.2,HL-0.06);
+  bx("ceil",-HW+0.04,HW-0.04,YT+0.25,YT+0.3,-HL+0.06,HL-0.06);
+  [-0.5,0.5].forEach(x=>{ bx("strip",x-0.06,x+0.06,YD-0.02,YD,-4.8,4.8); bx("strip",x-0.06,x+0.06,YT+0.23,YT+0.25,-4.8,4.8); });
+  for(let k=0;k<12;k++){ const z1=3.2-0.25*k, z0=z1-0.25, y1=BUS.FLOOR+0.17*(k+1);       // la scala: sale verso il fondo
+    bx("step",0.32,HW-0.06,BUS.FLOOR,y1,z0,z1); bx("nose",0.32,HW-0.06,y1-0.012,y1+0.004,z1-0.05,z1); }
+  bx("glass",0.28,0.32,BUS.UP,BUS.UP+1.05,0.2,3.2); bx("pole",0.27,0.33,BUS.UP+1.0,BUS.UP+1.06,0.2,3.2);                         // parapetto della scala, di sopra
+  bx("glass",0.3,HW-0.04,BUS.UP,BUS.UP+1.05,3.17,3.23);
+  bx("glass",0.28,0.32,BUS.FLOOR,YD,3.6,HL-0.1); bx("glass",0.3,HW-0.04,BUS.FLOOR,YD,3.58,3.62);                                   // la cabina (vuota: guida da solo)
+  bx("dark",0.35,HW-0.1,BUS.FLOOR,1.15,4.7,HL-0.1); bx("glass",0.5,1.0,1.15,1.45,4.75,4.8);
+  /* sedili: cuscino + schienale, in coppie */
+  const seat=(x0,x1,z,deck)=>{ const y=deck+0.44; bx("seat",x0,x1,y-0.1,y,z-0.2,z+0.22); bx("seat",x0,x1,y,y+0.62,z-0.3,z-0.2); bx("grey",x0+0.05,x1-0.05,deck,y-0.1,z-0.05,z+0.05); };
+  for(let z=-4.45;z<=-1.0;z+=0.78){ seat(-HW+0.1,-0.32,z,BUS.FLOOR); seat(0.32,HW-0.1,z,BUS.FLOOR); }
+  for(let z=-4.45;z<=4.5;z+=0.78){ seat(-HW+0.1,-0.32,z,BUS.UP); if(z<0.0 || z>3.5) seat(0.32,HW-0.1,z,BUS.UP); }
+  bx("dark",-HW+0.06,HW-0.06,BUS.UP,BUS.UP+0.85,HL-0.22,HL-0.12);                                                           // il cruscotto del piano di sopra (dove ci si appoggia)
+  /* lo spazio passeggini/carrozzina di fronte alla porta in mezzo, con il cartello blu */
+  bx("grey",-HW+0.08,-HW+0.14,BUS.FLOOR+0.6,BUS.FLOOR+1.1,0.85,2.9);
+  /* pali gialli e i bottoni rossi della fermata */
+  [[-0.34,-3.3],[0.34,-3.3],[-0.34,-1.7],[0.34,-1.7],[-0.34,1.05],[-0.34,2.95]].forEach(([x,z])=>{ const c=MB.CreateCylinder("busPole",{height:YD-BUS.FLOOR,diameter:0.04,tessellation:8},scene); c.position.set(x,(YD+BUS.FLOOR)/2,z); add("pole",c);
+    bx("bell",x-0.03,x+0.03,1.35,1.42,z-0.03,z+0.03); });
+  [[-0.34,-2.9],[0.34,-2.9],[-0.34,-0.6],[-0.34,1.7],[0.34,-0.6],[-0.34,3.8]].forEach(([x,z])=>{ const c=MB.CreateCylinder("busPole",{height:YT+0.25-BUS.UP,diameter:0.04,tessellation:8},scene); c.position.set(x,(YT+0.25+BUS.UP)/2,z); add("pole",c); });
+  [-0.34,0.34].forEach(x=>{ const r=MB.CreateCylinder("busRail",{height:9.2,diameter:0.035,tessellation:6},scene); r.rotation.x=Math.PI/2; r.position.set(x,YD-0.12,-0.2); add("pole",r); });
+  /* il lettore delle carte, sul fianco della cabina, verso chi entra */
+  bx("pole",0.24,0.3,BUS.FLOOR,BUS.FLOOR+1.05,4.25,4.35); bx("nose",0.12,0.3,BUS.FLOOR+0.92,BUS.FLOOR+1.12,4.17,4.43);
+  /* fondi in una mesh per materiale */
+  const root=new BABYLON.TransformNode("busR1",scene); root.parent=townRoot;
+  const inner=new BABYLON.TransformNode("busR1in",scene); inner.parent=root; inner.rotation.y=-TRAFFIC_YAW;
+  const meshes=[];
+  Object.keys(parts).forEach(k=>{ const m=BABYLON.Mesh.MergeMeshes(parts[k],true,true,undefined,false,false); if(!m) return; m.name="bus_"+k; m.material=M[k]; m.parent=inner; meshes.push(m); });
+  const g=meshes.find(m=>m.name==="bus_glass"); if(g) g.alphaIndex=3;
+  /* il lettore (posReaderNear: il cliente sta sulla +x locale del padre) */
+  { const hold=new BABYLON.TransformNode("busPosHold",scene); hold.parent=inner; hold.position.set(0.2,BUS.FLOOR+1.12,4.3); hold.rotation.y=Math.PI;
+    const r=new BABYLON.TransformNode("posReader",scene); r.parent=hold; r.position.set(0,0,0);
+    const sc=MB.CreatePlane("busPosScr",{width:0.2,height:0.16},scene); sc.parent=inner; sc.position.set(0.21,BUS.FLOOR+1.125,4.3); sc.rotation.x=Math.PI/2; sc.rotation.y=Math.PI/2;
+    const dt=new BABYLON.DynamicTexture("busPosT",{width:128,height:96},scene,true), c=dt.getContext(); c.fillStyle="#0e1a12"; c.fillRect(0,0,128,96); c.fillStyle="#7dff9a"; c.font="bold 22px monospace"; c.textAlign="center"; c.fillText("TAP",64,40); c.fillText("\u{1F4B3} £2.50",64,74); dt.update();
+    const sm=new BABYLON.StandardMaterial("busPosM",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.6,0.6,0.6); sm.specularColor=BABYLON.Color3.Black(); sc.material=sm; meshes.push(sc); BUS.posT=dt; }
+  /* le scritte: indicatore davanti, dietro, sul fianco; la pubblicita' fra i piani */
+  const blind=(name,w,h,x,y,z,ry,draw)=>{ const TW=Math.min(2048,Math.round(256*w/h)), TH=Math.round(TW*h/w), dt=new BABYLON.DynamicTexture(name,{width:TW,height:TH},scene,true), c=dt.getContext(); dt.redraw=f=>{ c.save(); c.scale(TW/(256*w/h),TH/256); f(c,256*w/h,256); c.restore(); dt.update(); }; dt.redraw(draw);
+    const sm=new BABYLON.StandardMaterial(name+"M",scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.55,0.55,0.55); sm.specularColor=BABYLON.Color3.Black();
+    const pl=MB.CreatePlane(name+"P",{width:w,height:h},scene); pl.parent=inner; pl.position.set(x,y,z); pl.rotation.y=ry; pl.material=sm; meshes.push(pl); return dt; };
+  const led=(c,W,H,num,txt)=>{ c.fillStyle="#0a0a0a"; c.fillRect(0,0,W,H); c.fillStyle="#ffb42e"; c.textBaseline="middle"; c.font="bold 170px Arial"; c.textAlign="left"; c.fillText(num,24,H/2+8);
+    c.font="bold 120px Arial"; c.fillText(txt,24+c.measureText(num).width*1.42+40,H/2+6); };
+  BUS.led=led;
+  BUS.blindF=blind("busBlF",2.2,0.36,0,YD+0.22,HL+0.03,Math.PI,(c,W,H)=>led(c,W,H,"R1","Riverside"));
+  BUS.blindR=blind("busBlR",0.7,0.36,0,2.75,-HL-0.012,0,(c,W,H)=>led(c,W,H,"R1",""));
+  BUS.blindS=blind("busBlS",1.4,0.3,-HW-0.032,YD+0.25,2.8,Math.PI/2,(c,W,H)=>led(c,W,H,"R1","Riverside"));
+  [[-HW-0.035,Math.PI/2],[HW+0.035,-Math.PI/2]].forEach(([x,ry],k)=>blind("busAd"+k,5.6,0.56,x,2.68,-1.6,ry,(c,W,H)=>{
+    const gr=c.createLinearGradient(0,0,W,0); gr.addColorStop(0,"#0b5d3a"); gr.addColorStop(1,"#1c7fb0"); c.fillStyle=gr; c.fillRect(0,0,W,H);
+    c.fillStyle="#fff"; c.textBaseline="middle"; c.font="bold 150px Arial"; c.textAlign="left"; c.fillText("\u{1F30A} RIVERSIDE",50,H/2+8);
+    c.font="bold 62px Arial"; c.textAlign="right"; c.fillText("piers · promenade · R1 every 10 min",W-50,H/2+6); }));
+  blind("busLogo",1.6,0.26,HW+0.034,0.75,-3.9,-Math.PI/2,(c,W,H)=>{ c.fillStyle="#c8102e"; c.fillRect(0,0,W,H); c.fillStyle="#fff"; c.font="bold 150px Arial"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("QuestTown Buses",W/2,H/2+6); });
+  blind("busLogo2",1.6,0.26,-HW-0.034,0.75,-3.9,Math.PI/2,(c,W,H)=>{ c.fillStyle="#c8102e"; c.fillRect(0,0,W,H); c.fillStyle="#fff"; c.font="bold 150px Arial"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("QuestTown Buses",W/2,H/2+6); });
+  blind("busWc",0.32,0.32,-HW+0.15,BUS.FLOOR+1.4,1.9,-Math.PI/2,(c,W,H)=>{ c.fillStyle="#1e5bb8"; c.fillRect(0,0,W,H); c.fillStyle="#fff"; c.font="bold 190px Arial"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("♿",W/2,H/2+10); });
+  /* le porte: due ante di vetro per porta, che si scostano e scorrono */
+  const door=(z0,z1)=>{ const L=[]; [0,1].forEach(k=>{ const n=new BABYLON.TransformNode("busDoor",scene); n.parent=inner; const w=(z1-z0)/2, zc=k?z1-w/2:z0+w/2;
+      n.position.set(-HW-0.02,0,zc); n.__z0=zc; n.__sg=k?1:-1;
+      const gl=MB.CreateBox("busDg",{width:0.03,height:YD-0.36,depth:w-0.04},scene); gl.parent=n; gl.position.y=0.36+(YD-0.36)/2; gl.material=M.glass;
+      const fr=MB.CreateBox("busDf",{width:0.05,height:0.08,depth:w},scene); fr.parent=n; fr.position.y=1.15; fr.material=M.dark;
+      const fe=MB.CreateBox("busDe",{width:0.05,height:YD-0.36,depth:0.06},scene); fe.parent=n; fe.position.set(0,0.36+(YD-0.36)/2,k?w/2-0.03:-w/2+0.03); fe.material=M.red;
+      meshes.push(gl,fr,fe); L.push(n); }); return L; };
+  BUS.doorF=door(DF[0],DF[1]); BUS.doorM=door(DM[0],DM[1]);
+  /* le ruote: perno al centro, gomma + cerchio + razze (per vederle girare) */
+  const wheels=[];
+  [[2.7,1],[-2.5,1]].forEach(([z])=>[-1,1].forEach(sd=>{ const piv=new BABYLON.TransformNode("busWp",scene); piv.parent=inner; piv.position.set(sd*(HW-0.17),0.5,z);
+    const t=MB.CreateCylinder("busTy",{height:0.3,diameter:1.0,tessellation:20},scene); t.rotation.z=Math.PI/2; t.parent=piv; t.material=M.tyre;
+    const h=MB.CreateCylinder("busHb",{height:0.32,diameter:0.58,tessellation:16},scene); h.rotation.z=Math.PI/2; h.parent=piv; h.material=M.hub;
+    [0,Math.PI/3,2*Math.PI/3].forEach(a=>{ const s=MB.CreateBox("busSp",{width:0.34,height:0.5,depth:0.07},scene); s.rotation.x=a; s.parent=piv; s.material=M.dark; meshes.push(s); });
+    meshes.push(t,h); wheels.push({ piv, r:0.5 }); }));
+  const ax=new V(1,0,0), top=V.TransformCoordinates(new V(0,1,0),BABYLON.Matrix.RotationAxis(ax,0.1));
+  const wh={ wheels, axis:ax, ang:0, sgn:top.z>0?1:-1 };
+  meshes.forEach(m=>{ m.isPickable=false; m.alwaysSelectAsActiveMesh=true; m.__dyn=true; try{ if(typeof shadowGen!=="undefined" && shadowGen && m.material!==M.glass) shadowGen.addShadowCaster(m); }catch(e){} });
+  BUS.meshes=meshes; BUS.M=M;
+  return { root, inner, wh }; }
+/* ---- il tabellone della pensilina: «R1 Riverside  2 min» ---- */
+function busStopDisp(key){
+  const g=BUS_STOPS[key]; if(!g || BUS.disp[key]) return BUS.disp[key];
+  const dt=new BABYLON.DynamicTexture("busDisp"+key,{width:512,height:112},scene,true);
+  const sm=new BABYLON.StandardMaterial("busDispM"+key,scene); sm.diffuseTexture=dt; sm.emissiveColor=new BABYLON.Color3(0.8,0.8,0.8); sm.specularColor=BABYLON.Color3.Black();
+  const pl=BABYLON.MeshBuilder.CreatePlane("busDispP"+key,{width:1.1,height:0.24,sideOrientation:BABYLON.Mesh.DOUBLESIDE,frontUVs:new BABYLON.Vector4(0,0,1,1),backUVs:new BABYLON.Vector4(1,0,0,1)},scene);
+  pl.parent=g; pl.position.set(-1.4,2.22,0.5); pl.rotation.y=Math.PI; pl.material=sm; pl.isPickable=false;
+  const D=BUS.disp[key]={ dt, txt:null, set(t){ if(t===this.txt) return; this.txt=t; const c=dt.getContext(); c.fillStyle="#050505"; c.fillRect(0,0,512,112);
+      c.fillStyle="#ffb42e"; c.font="bold 54px monospace"; c.textBaseline="middle"; c.textAlign="left"; c.fillText("R1",14,58); c.font="bold 40px monospace"; c.fillText(key==="town"?"Riverside":"Town Centre",100,58);
+      c.textAlign="right"; c.font="bold 44px monospace"; c.fillText(t,500,58); dt.update(); } };
+  D.set("--"); return D; }
+/* ---- il giro 5: dove si ferma, dove esce, dove rientra ---- */
+function busLoop(){ return TRAFFIC_LOOPS[BUS.LOOP]; }
+function busLoopFind(){
+  const L=busLoop(); if(!L || !L.tot) return;
+  for(let i=0;i<L.length;i++){ const a=L[i], b=L[(i+1)%L.length]; if(Math.abs(a[1]+2.75)<0.6 && a[0]>=33 && b[0]<33){ BUS.stopS=L.L[i]+(a[0]-33)/(a[0]-b[0])*L.seg[i];   // il centro del bus a x 33: porta davanti a 29, in mezzo davanti alla pensilina
+      const h=Math.atan2(b[0]-a[0],b[1]-a[1]); BUS.stopR=[-Math.cos(h),Math.sin(h)]; break; } }                                                // a sinistra: verso il marciapiede
+  let bi=-1,bd=1e9; for(let i=0;i<L.length;i++){ const d=Math.hypot(L[i][0]-RV_EXIT.x,L[i][1]-RV_EXIT.z); if(d<bd){ bd=d; bi=i; } } BUS.sExit=L.L[bi];
+  bi=-1; bd=1e9; for(let i=0;i<L.length;i++){ const A=L[i], B=L[(i+1)%L.length]; if(B[0]-A[0]<0.1) continue; const d=Math.hypot(A[0]+68,A[1]+59.6); if(d<bd){ bd=d; bi=i; } } BUS.sJoin=L.L[bi]; }
+function busBuild(){
+  if(BUS.built) return; const L=busLoop(); if(!L) return; BUS.built=true;
+  const m=busModel(); BUS.root=m.root; BUS.inner=m.inner;
+  busLoopFind();
+  const tc={ root:m.root, s:0, v:BUS.VT, cv:0, near:false, halt:0, bus:true, HL:BUS.HL, HW:BUS.HW, lift:0, wh:m.wh };
+  BUS.tc=tc; _tcBind(tc,L); try{ _loopGround(L); tc.gy=L.gy; tc.gyN=L.gyN; }catch(e){}
+  busToLoop(((BUS.stopS||0)+L.tot*0.5)%L.tot,false);
+  busDoorsSet(0,0);
+  scene.onBeforeRenderObservable.add(busTick);
+  busStopDisp("town");
+  /* chi e' in piedi accanto al bus fermo (porta aperta) sale con P */
+  BUS.inter=addInteract({ id:"bus_door", label:"Bus", area:"town", radius:2.6, prio:3, enabled:false,
+    pos:()=>busL2W(-BUS.HW-0.4,0.8,3.98),
+    prompt:()=>busCanBoard()?'\u{1F68C} Press <b>P</b> to <b>get on the bus</b> (R1 \u00b7 '+gbp(BUS.FARE)+')':"",
+    interact:()=>{ const w=busCanBoard(); if(w) busBoard(w); } });
+  /* il trascinamento della camera durante il viaggio (come in auto) */
+  const cv=document.getElementById("rc")||document.querySelector("canvas");
+  if(cv){ cv.addEventListener("pointerdown",e=>{ if(!BUS.ride) return; BUS.ptr={ on:true, x:e.clientX, y:e.clientY }; });
+    window.addEventListener("pointermove",e=>{ if(!BUS.ride || !BUS.ptr.on) return; const dx=e.clientX-BUS.ptr.x, dy=e.clientY-BUS.ptr.y; BUS.ptr.x=e.clientX; BUS.ptr.y=e.clientY;
+      if(BUS.pov){ BUS.look.y=Math.max(-2.8,Math.min(2.8,BUS.look.y+dx*0.006)); BUS.look.p=Math.max(-0.7,Math.min(0.6,BUS.look.p-dy*0.004)); }
+      else { BUS.orb.a-=dx*0.007; BUS.orb.b=Math.max(0.35,Math.min(1.5,BUS.orb.b-dy*0.005)); } });
+    const up=()=>{ BUS.ptr.on=false; }; window.addEventListener("pointerup",up); window.addEventListener("pointercancel",up);
+    cv.addEventListener("wheel",e=>{ if(!BUS.ride || BUS.pov) return; BUS.orb.r=Math.max(6,Math.min(34,BUS.orb.r*(e.deltaY>0?1.08:0.93))); },{ passive:true }); } }
+/* un posto libero sul giro (nessuno entro 14 m, fuori dalle rotonde d'incrocio) */
+function busLoopFree(s){ const tc=BUS.tc;
+  for(let t=0;t<60;t++){ const p=carLoopPos(tc,s);
+    const busy=_trafficCars.some(o=>o!==tc && Math.hypot(o.root.position.x-p[0],o.root.position.z-p[1])<14) || TRAFFIC_ZONES.some(Z=>Math.hypot(Z.x-p[0],Z.z-p[1])<Z.r+7);
+    if(!busy) return s; s=(s+7)%tc.tot; }
+  return s; }
+/* sul giro, al punto s (blend: dal punto dov'e' ora, in 1,2 s, senza scatti) */
+function busToLoop(s,blend){
+  const tc=BUS.tc, L=busLoop(); _tcBind(tc,L); tc.gy=L.gy; tc.gyN=L.gyN;
+  tc.s=((s%tc.tot)+tc.tot)%tc.tot; tc.si=0; tc.manual=false; tc.stopS=null; tc.arrived=false; tc.ovo=0; tc.ovR=null; tc.cv=blend?BUS.v/TRAFFIC_SPEED:0;
+  if(blend) BUS.blend={ x:BUS.root.position.x, z:BUS.root.position.z, ry:BUS.root.rotation.y, t:0 };
+  else { const p=carLoopPos(tc,tc.s), q=carLoopPos(tc,tc.s+1); BUS.root.position.set(p[0],0.08,p[1]); BUS.root.rotation.y=Math.atan2(q[0]-p[0],q[1]-p[1])+TRAFFIC_YAW; }
+  if(_trafficCars.indexOf(tc)<0) _trafficCars.push(tc);
+  BUS.root.setEnabled(townOpen()); BUS.st="loop"; BUS.pull=0; BUS.pass=null; busBlind("Riverside"); }
+function busOffLoop(){ const tc=BUS.tc, k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
+  TRAFFIC_ZONES.forEach(Z=>{ if(Z.h===tc) Z.h=null; }); tc.manual=true; tc.stopS=null; tc.ovo=0; BUS.root.setEnabled(true); }
+/* ---- le porte ---- */
+function busDoorsSet(f,m){ const put=(L,u)=>L.forEach(n=>{ n.position.x=-BUS.HW-0.02-0.09*Math.min(1,u*3); n.position.z=n.__z0+n.__sg*0.56*Math.max(0,(u-0.25)/0.75); });
+  put(BUS.doorF,f); put(BUS.doorM,m); BUS.doors.f=f; BUS.doors.m=m; }
+function busBlind(t){ if(BUS.blindTxt===t) return; BUS.blindTxt=t; try{ BUS.blindF.redraw((c,W,H)=>BUS.led(c,W,H,"R1",t)); BUS.blindS.redraw((c,W,H)=>BUS.led(c,W,H,"R1",t)); }catch(e){} }
+function busDoors(which,open){ BUS.doors["t"+which]=open?1:0; if(open) try{ SFX.ding(); }catch(e){} }
+function busDoorsTick(dt){ const D=BUS.doors; let f=D.f, m=D.m; f+=Math.max(-dt*1.4,Math.min(dt*1.4,D.tf-f)); m+=Math.max(-dt*1.4,Math.min(dt*1.4,D.tm-m)); if(f!==D.f||m!==D.m) busDoorsSet(f,m); }
+/* ---- la ruote quando il bus lo muovo io (rampa, autostrada, parcheggio) ---- */
+function busWheels(ds){ const W=BUS.tc.wh; if(!W) return; W.ang+=Math.min(WHEEL_STEP,Math.abs(ds)/W.wheels[0].r)*W.sgn*(ds<0?-1:1);
+  for(let q=0;q<W.wheels.length;q++) W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang); }
+function busPlace(x,z,h,dt){ const r=BUS.root; r.position.set(x,0.08,z);
+  const want=h+TRAFFIC_YAW; let d=want-r.rotation.y; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; r.rotation.y+=d*(dt>0?Math.min(1,dt*9):1); }
+/* ---- i percorsi nel parcheggio del fiume: rettilinei raccordati (raggio R), punti nel riferimento del fiume ---- */
+function busLotPath(pts,R){
+  const Z=_rvZone(), P=[];
+  const seg=(a,b,n)=>{ for(let k=0;k<n;k++){ const u=k/n; P.push([a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]); } };
+  let cur=pts[0];
+  for(let i=1;i<pts.length-1;i++){ const A=pts[i-1], B=pts[i], C=pts[i+1];
+    const u1=[B[0]-A[0],B[1]-A[1]], l1=Math.hypot(...u1), u2=[C[0]-B[0],C[1]-B[1]], l2=Math.hypot(...u2);
+    const e1=[u1[0]/l1,u1[1]/l1], e2=[u2[0]/l2,u2[1]/l2], r=Math.min(R,l1*0.45,l2*0.45);
+    const T1=[B[0]-e1[0]*r,B[1]-e1[1]*r], T2=[B[0]+e2[0]*r,B[1]+e2[1]*r];
+    seg(cur,T1,Math.max(1,Math.ceil(Math.hypot(T1[0]-cur[0],T1[1]-cur[1])/0.5)));
+    for(let k=0;k<16;k++){ const u=k/16, v=1-u; P.push([v*v*T1[0]+2*u*v*B[0]+u*u*T2[0], v*v*T1[1]+2*u*v*B[1]+u*u*T2[1]]); }   // raccordo (quadratica: tangente a tutti e due)
+    cur=T2; }
+  const E=pts[pts.length-1]; seg(cur,E,Math.max(1,Math.ceil(Math.hypot(E[0]-cur[0],E[1]-cur[1])/0.5))); P.push(E);
+  const W=P.map(p=>Z.W(p[0],p[1])), Ls=[0]; for(let i=1;i<W.length;i++) Ls.push(Ls[i-1]+Math.hypot(W[i].x-W[i-1].x,W[i].z-W[i-1].z));
+  const K=W.map((p,i)=>{ const a=W[Math.max(0,i-4)], b=W[Math.min(W.length-1,i+4)], h1=Math.atan2(p.x-a.x,p.z-a.z), h2=Math.atan2(b.x-p.x,b.z-p.z); let d=h2-h1; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; return Math.abs(d)/Math.max(0.5,Ls[Math.min(W.length-1,i+4)]-Ls[Math.max(0,i-4)]); });
+  return { W, L:Ls, K, tot:Ls[Ls.length-1], s:0 }; }
+function busPathAt(P,s){ s=Math.max(0,Math.min(P.tot,s)); let i=P.i||0; if(P.L[i]>s) i=0; while(i<P.W.length-2 && P.L[i+1]<s) i++; P.i=i;
+  const a=P.W[i], b=P.W[i+1], u=(s-P.L[i])/Math.max(1e-4,P.L[i+1]-P.L[i]); return { x:a.x+(b.x-a.x)*u, z:a.z+(b.z-a.z)*u, k:P.K[i] }; }
+/* arrivo: dalla carreggiata di andata, corsia d'ingresso, corsia ovest, corsia del bus, box della fermata */
+function busArrPath(){ return busLotPath([[-13.75,-40],[-13.75,8],[-43.5,8],[-43.5,34.8],[17.5,34.8]],6.5); }
+function busDepPath(){ return busLotPath([[17.5,34.8],[43.5,34.8],[43.5,8],[13.75,8],[13.75,-40]],6.5); }
+/* =====================================================================
+   IL GIRO DEL BUS: un fotogramma
+   ===================================================================== */
+function busTick(){
+  if(!BUS.built) return;
+  const dt=Math.min(0.05,engine.getDeltaTime()/1000), tc=BUS.tc, open=townOpen();
+  busDoorsTick(dt);
+  const atTownStop=()=>BSIT.b && BSIT.b.kind==="bus" && !RIVER.zone(player.position.x,player.position.z);
+  const atRiverStop=()=>BSIT.b && BSIT.b.kind==="bus" && RIVER.zone(player.position.x,player.position.z);
+  /* ---------- in citta' ---------- */
+  if(BUS_STOPS.river && !BUS.disp.river) busStopDisp("river");
+  if(BUS.st==="loop"){
+    if(!open && !BUS.ride) return;
+    const dd=((BUS.stopS-tc.s)%tc.tot+tc.tot)%tc.tot;
+    /* chi aspetta seduto alla fermata: il bus si impegna a fermarsi se ha lo spazio per frenare */
+    if(!BUS.call && open && BUS.stopS!=null && (atTownStop() || (BUS.ride && BUS.dest==="town"))){
+      if(dd>18 && dd<70) BUS.call="town";
+      else if(!BUS.ride && dd>260 && !BUS.blend){ const s=busLoopFree(((BUS.stopS-170)%tc.tot+tc.tot)%tc.tot), p=carLoopPos(tc,s);       // e' lontano: arriva dal fondo del giro (non lo si vede)
+        if(Math.hypot(p[0]-player.position.x,p[1]-player.position.z)>60 && Math.hypot(BUS.root.position.x-player.position.x,BUS.root.position.z-player.position.z)>60) busToLoop(s,false); } }
+    if(BUS.call==="town"){ tc.stopS=BUS.stopS; tc.v=BUS.VT;
+      tc.ovR=BUS.stopR;
+      const want=dd<0.6||dd>tc.tot-3?2.5:2.5*Math.max(0,Math.min(1,(12-dd)/10));
+      busPull(want,dt);
+      if((dd<0.6||dd>tc.tot-3) && tc.cv<0.3 && (!BUS.pst||BUS.pst==="seated")){ BUS.call=null; BUS.st="town-stop"; BUS.dwell=0; BUS.go=false; tc.arrived=true;
+        if(BUS.ride){ busDoors("m",true); busAnnounce("Town Centre. High Street.","Fermata: centro, High Street. Si scende dalla porta in mezzo."); setTimeout(()=>busAlight("town"),900); }
+        else { busDoors("f",true); busAnnounce("This is the R1 to Riverside.","Il bus R1 per il fiume."); } } }
+    else if(BUS.pass){ BUS.pass.d+=Math.max(0,tc.cv*TRAFFIC_SPEED*dt); busPull(2.5*Math.max(0,1-BUS.pass.d/14),dt); if(BUS.pass.d>16){ BUS.pass=null; tc.ovo=0; tc.ovR=null; } }
+    /* verso il fiume: al lato sud-ovest di J3 si stacca sulla rampa */
+    if(BUS.ride && BUS.dest==="river"){ const ds=((BUS.sExit-tc.s)%tc.tot+tc.tot)%tc.tot;
+      if(ds<1.2 || ds>tc.tot-0.6){ busOffLoop(); BUS.st="ramp"; BUS.dir=1; BUS.d=0; BUS.v=Math.max(4,tc.cv*TRAFFIC_SPEED); busNext(); } }
+    if(BUS.blend){ const B=BUS.blend; B.t+=dt; const u=Math.min(1,B.t/1.2), e=u*u*(3-2*u), r=BUS.root;
+      r.position.x=B.x+(r.position.x-B.x)*e; r.position.z=B.z+(r.position.z-B.z)*e; let d=r.rotation.y-B.ry; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; r.rotation.y=B.ry+d*e; if(u>=1) BUS.blend=null; }
+    BUS.v=tc.cv*TRAFFIC_SPEED;
+    const D=busStopDisp("town"); if(D){ const eta=BUS.call||BUS.st!=="loop"?0:dd/7; D.set(eta<25?"due":Math.ceil(eta/60)+" min"); }
+  }
+  /* ---------- ferma alla fermata della High Street ---------- */
+  else if(BUS.st==="town-stop"){
+    tc.ovLat=0; const D=busStopDisp("town"); if(D) D.set("due"); BUS.dwell+=dt;
+    if(!BUS.go && !BUS.pst){ if(atTownStop() && !BUS.ride && open && BUS.dwell>1.0) busBoard("town"); else if(!BUS.ride && BUS.dwell>9) BUS.go=true; }
+    if(BUS.go) busLeaveStop(); }
+  else if(BUS.st==="town-leaving"){ tc.ovLat=0; BUS.dwell+=dt; if(BUS.dwell>1.4){ tc.stopS=null; tc.arrived=false; BUS.st="loop"; BUS.pass={ d:0 }; } }
+  /* ---------- sulla rampa (andata: dalla rotonda alla galleria; ritorno: dalla galleria alla rotonda) ---------- */
+  else if(BUS.st==="ramp"){
+    let tv=50/3.6; if(BUS.dir<0){ const rem=RAMP.L-11-BUS.d; tv=Math.min(tv,Math.sqrt(2*1.4*Math.max(0,rem-0.3))+0.3); }      // si aspetta prima della rotonda: il bus e' lungo
+    BUS.v+=Math.max(-3*dt,Math.min(1.3*dt,tv-BUS.v)); const ds=BUS.v*dt; BUS.d+=ds; busWheels(ds);
+    const q=_rvRampPos(Math.min(BUS.d,RAMP.L),BUS.dir); busPlace(q.x,q.z,q.h,dt);
+    if(BUS.dir>0 && BUS.d>=RAMP.L){ BUS.st="road"; BUS.p=RIVER.SW+(BUS.d-RAMP.L); BUS.laneO=BUS.laneT=8/3.5; busRoadPlace(0); BUS.snap=true; }
+    else if(BUS.dir<0 && BUS.d>=RAMP.L-11.2){ BUS.v=0; BUS.st="join"; BUS.wait=0; } }
+  /* ---------- in cima alla rampa del ritorno: si entra nella rotonda quando e' libera ---------- */
+  else if(BUS.st==="join"){
+    BUS.wait+=dt; const Z=TRAFFIC_ZONES.find(z=>z.id==="J3");
+    const p=carLoopPos(tc,BUS.sJoin), busy=_trafficCars.some(o=>o!==tc && o.root.isEnabled() && (Math.hypot(o.root.position.x-p[0],o.root.position.z-p[1])<13 || (Z && Math.hypot(o.root.position.x-Z.x,o.root.position.z-Z.z)<Z.r+1)));
+    if((!busy && (!Z || Z.h==null || Z.h===tc)) || BUS.wait>25){ if(Z) Z.h=tc; BUS.st="joining"; BUS.v=1; } }
+  else if(BUS.st==="joining"){ BUS.v=Math.min(4,BUS.v+1.5*dt); const ds=BUS.v*dt; BUS.d+=ds; busWheels(ds); const q=_rvRampPos(Math.min(BUS.d,RAMP.L),-1); busPlace(q.x,q.z,q.h,dt);
+    if(BUS.d>=RAMP.L-2) busToLoop(BUS.sJoin+3,true); }
+  /* ---------- in autostrada ---------- */
+  else if(BUS.st==="road"){
+    const s=BUS.dir>0?BUS.p:RIVER.TOT-BUS.p, kv=Math.abs(_rvK(s+30)), rem=RIVER.TOT-BUS.p;
+    let tv=BUS.KMH/3.6; if(kv>1e-5) tv=Math.min(tv,Math.sqrt(1.6/kv));
+    if(BUS.dir>0){ tv=Math.min(tv,Math.sqrt(36+2*0.9*Math.max(0,RIVER.TOT-40-BUS.p))); if(BUS.p<RIVER.SW+60) BUS.laneT=8/3.5; else BUS.laneT=3; }
+    else { if(rem<700){ BUS.laneT=8/3.5; tv=Math.min(tv,Math.max(12,(50+(rem-200)*0.25)/3.6)); } else BUS.laneT=3; }
+    if(BUS.p<RIVER.SW+70 && BUS.dir<0) tv=Math.min(tv,(30+BUS.p*0.4)/3.6);
+    BUS.v+=Math.max(-2.5*dt,Math.min(1.1*dt,tv-BUS.v)); const ds=BUS.v*dt; BUS.p+=ds; busWheels(ds);
+    BUS.laneO+=(BUS.laneT-BUS.laneO)*Math.min(1,dt*0.8);
+    busRoadPlace(dt);
+    if(BUS.ride){ RIVER.dir=BUS.dir; RIVER.p=BUS.p; _rvStream(); }
+    if(BUS.dir>0 && BUS.p>=RIVER.TOT-40){ BUS.st="lot"; BUS.path=busArrPath(); BUS.path.s=BUS.p-(RIVER.TOT-40); BUS.path.end="bay"; }
+    else if(BUS.dir<0 && !BUS.ride && BUS.p>230){ busToTown(); }
+    else if(BUS.dir<0 && BUS.p>=RIVER.TOT-RIVER.SW){ BUS.st="ramp"; BUS.d=BUS.p-(RIVER.TOT-RIVER.SW); const q=_rvRampPos(BUS.d,-1); busPlace(q.x,q.z,q.h,0); BUS.snap=true; } }
+  /* ---------- nel parcheggio del fiume ---------- */
+  else if(BUS.st==="lot"){
+    const P=BUS.path, left=P.tot-P.s, here=busPathAt(P,P.s+6);
+    let tv=Math.min(7,Math.sqrt(1.3/Math.max(1e-3,here.k))); if(P.end==="bay") tv=Math.min(tv,Math.sqrt(2*0.9*Math.max(0,left-0.3))+0.15);
+    if(P.end==="road") tv=Math.min(tv,P.s<14?2.5+P.s*0.3:12);
+    BUS.v+=Math.max(-2.2*dt,Math.min(1.0*dt,tv-BUS.v)); const ds=Math.min(left,BUS.v*dt); P.s+=ds; busWheels(ds);
+    const a=busPathAt(P,P.s), b=busPathAt(P,Math.min(P.tot,P.s+1.5)), a0=busPathAt(P,Math.max(0,P.s-1.5));
+    busPlace(a.x,a.z,Math.atan2(b.x-a0.x,b.z-a0.z),dt);
+    if(P.end==="bay" && left<0.02){ BUS.v=0; BUS.st="bay"; BUS.dwell=0; busBlind("Town Centre");
+      if(BUS.ride){ busDoors("m",true); busAnnounce("Riverside. This bus terminates here. Please take all your belongings with you.","Capolinea: il fiume. Si scende dalla porta in mezzo."); setTimeout(()=>busAlight("river"),1100); }
+      else { busDoors("f",true); busAnnounce("This is the R1 to the Town Centre.","Il bus R1 per il centro."); } }
+    if(P.end==="road" && left<0.02){ BUS.st="road"; BUS.dir=-1; BUS.p=40; BUS.laneO=BUS.laneT=3; } }
+  /* ---------- fermo al capolinea del fiume ---------- */
+  else if(BUS.st==="bay"){
+    const D=busStopDisp("river"); if(D) D.set("due");
+    BUS.dwell+=dt;
+    if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0) busBoard("river"); else if(!BUS.ride && BUS.dwell>55) BUS.go=true; }
+    if(BUS.go){ BUS.goT=(BUS.goT||0)+dt; if(BUS.doors.tf||BUS.doors.tm){ busDoors("f",false); busDoors("m",false); }
+      if(BUS.goT>1.6){ BUS.go=false; BUS.goT=0; BUS.st="lot"; BUS.path=busDepPath(); BUS.path.end="road"; BUS.v=0; } } }
+  /* ---------- in citta' quando il bus e' altrove ---------- */
+  /* il bus non e' al fiume e qualcuno aspetta la': arriva dall'autostrada */
+  if(atRiverStop() && !BUS.ride && (BUS.st==="loop"||BUS.st==="away"||BUS.st==="town-stop") && !BUS.pst){ busFromTown(); }
+  { const D=BUS.disp.river; if(D && BUS.st!=="bay"){ const eta=BUS.st==="lot"&&BUS.path&&BUS.path.end==="bay"?0:BUS.st==="road"&&BUS.dir>0?(RIVER.TOT-BUS.p)/18+20:null; D.set(eta==null?"--":eta<25?"due":Math.ceil(eta/60)+" min"); } }
+  if(BUS.inter) BUS.inter.enabled=!!busCanBoard();
+  /* ---------- il passeggero ---------- */
+  if(BUS.ride) busRideTick(dt);
+}
+function busCanBoard(){ if(BUS.ride||BUS.pst||BUS.go||!BUS.doors.tf) return null; if(BUS.st==="town-stop") return "town"; if(BUS.st==="bay") return "river"; return null; }
+function busRoadPlace(dt){ const d=BUS.dir, s=d>0?BUS.p:RIVER.TOT-BUS.p, a=_rvAt(s), off=-d*(3.25+3.5*BUS.laneO);
+  busPlace(a[0]+Math.cos(a[2])*off, a[1]-Math.sin(a[2])*off, a[2]+(d<0?Math.PI:0), dt); }
+/* accosta (o si stacca) dal marciapiede: ovo del motore del traffico, con la sterzata giusta */
+function busPull(want,dt){ const tc=BUS.tc, o0=tc.ovo||0, o1=o0+Math.max(-1.2*dt,Math.min(1.2*dt,want-o0)); tc.ovo=o1;
+  if(tc.ovR){ const h=busH(); tc.ovLat=0.45*(o1-o0)/Math.max(dt,1e-3)*(tc.ovR[0]*Math.cos(h)-tc.ovR[1]*Math.sin(h)); } }
+function busLeaveStop(){ const tc=BUS.tc; if(BUS.st!=="town-stop") return;
+  /* ci si rimette in corsia solo se dietro non arriva nessuno */
+  const p=carLoopPos(tc,tc.s-9); if(_trafficCars.some(o=>o!==tc && Math.hypot(o.root.position.x-p[0],o.root.position.z-p[1])<6)) return;
+  BUS.go=false; busDoors("f",false); busDoors("m",false); BUS.st="town-leaving"; BUS.dwell=0; }
+/* il bus lascia la citta' (nessuno lo vede: il giocatore e' al fiume) e arriva dall'autostrada */
+function busFromTown(){
+  if(!RIVER.zone_) return;
+  busOffLoop(); BUS.call=null;
+  if(!RIVER.ch.has(Math.floor((RIVER.TOT-150)/RIVER.CH)) && !RIVER.on) try{ _rvPrebuild(-1); }catch(e){}
+  BUS.st="road"; BUS.dir=1; BUS.p=RIVER.TOT-185; BUS.v=17; BUS.laneO=BUS.laneT=3; busRoadPlace(0); }
+/* senza passeggeri, lontano dal fiume: torna nel giro della citta' */
+function busToTown(){ const tc=BUS.tc; busToLoop(busLoopFree(((BUS.stopS-200)%tc.tot+tc.tot)%tc.tot),false); }
+/* =====================================================================
+   SALIRE, PAGARE, SEDERSI, SCENDERE
+   ===================================================================== */
+/* il passeggero sta in coordinate del bus (x di lato, z avanti); y: quota sul pavimento, o null = per terra fuori */
+function busPlFollow(){
+  const P=BUS.pl, h=busH();
+  if(P.out){ const w=busL2W(P.x,0,P.z); player.position.set(w.x,_pedGroundY(w.x,w.z),w.z); }
+  else { const w=busL2W(P.x,P.y,P.z); player.position.set(w.x,w.y,w.z); }
+  player.rotation.y=h+P.ry; }
+/* una camminata a tappe: [{x,z,y|null(fuori),ry?,ms?}] */
+function busWalk(list,done){
+  const P=BUS.pl; let i=0;
+  try{ playAvatarAnim("Walk"); }catch(e){}
+  const next=()=>{ if(i>=list.length){ try{ playAvatarAnim(IDLE_ANIM); }catch(e){} BUS.walk=null; if(done) done(); return; }
+    const T=list[i++], x0=P.x, z0=P.z, y0=P.y, d=Math.hypot(T.x-x0,T.z-z0), ms=T.ms||Math.max(250,d/1.25*1000);
+    const ry0=P.ry, ry1=T.ry!=null?T.ry:(d>0.05?Math.atan2(T.x-x0,T.z-z0):P.ry), r1=tlAngTo(ry0,ry1), yA=P.out?null:P.y, yB=T.y;
+    BUS.walk={ t:0, ms, f:u=>{ P.x=x0+(T.x-x0)*u; P.z=z0+(T.z-z0)*u; P.ry=ry0+(r1-ry0)*Math.min(1,u*2.5);
+      if(yA!=null && yB!=null){ P.out=false; P.y=yA+(yB-yA)*u; }                    // dentro
+      else if(yA!=null){ P.out=u>0.5; P.y=yA*Math.max(0,1-u*2); }                  // giu' dal gradino
+      else if(yB!=null){ P.out=u<0.5; P.y=yB*Math.max(0,u*2-1); }                  // su dal marciapiede
+      else P.out=true; }, next }; };
+  next(); }
+function busWalkTick(dt){ const W=BUS.walk; if(!W) return; W.t+=dt*1000; const u=Math.min(1,W.t/W.ms); W.f(u); if(u>=1){ BUS.walk=null; W.next(); } }
+/* le tappe dentro (FLOOR=0,38 sotto, UP=2,43 sopra; la scala a destra, sale da z 3,2 a 0,2) */
+function busStairsUp(){ const F=BUS.FLOOR, U=BUS.UP; return [{ x:-0.05,z:3.55,y:F },{ x:0.76,z:3.45,y:F },{ x:0.76,z:0.15,y:U,ms:3300 },{ x:0.72,z:-0.2,y:U },{ x:-0.02,z:-0.15,y:U },{ x:-0.02,z:4.0,y:U },{ x:-0.08,z:4.62,y:U },{ x:BUS.seat.x,z:4.62,y:U },{ x:BUS.seat.x,z:4.62,y:U,ry:0,ms:300 }]; }
+function busStairsDown(){ const F=BUS.FLOOR, U=BUS.UP; return [{ x:BUS.seat.x,z:4.62,y:U },{ x:-0.08,z:4.62,y:U },{ x:-0.02,z:4.0,y:U },{ x:-0.02,z:-0.2,y:U },{ x:0.72,z:-0.2,y:U },{ x:0.76,z:0.15,y:U },{ x:0.76,z:3.45,y:F,ms:3300 },{ x:-0.1,z:2.9,y:F },{ x:-0.12,z:0.5,y:F },{ x:-0.85,z:0.0,y:F,ry:-Math.PI/2 }]; }
+function busBoard(where){
+  if(BUS.pst || BUS.ride) return;
+  try{ if(typeof AUTO!=="undefined" && AUTO.on) return; }catch(e){}
+  BUS.ride=true; BUS.pst="in"; BUS.dest=where==="town"?"river":"town";
+  try{ benchStand(true); }catch(e){}
+  try{ povSet(false,true); }catch(e){}
+  try{ DialogueBox.close(); }catch(e){}
+  moveTarget=null; pendingInteract=null;
+  try{ setLabelsVisible("__auto__"); }catch(e){} try{ promptEl.style.display="none"; }catch(e){}
+  BUS.cam={ a:camera.alpha, b:camera.beta, r:camera.radius, lr:camera.lowerRadiusLimit, ur:camera.upperRadiusLimit, lb:camera.lowerBetaLimit, ub:camera.upperBetaLimit, minZ:camera.minZ };
+  try{ camera.detachControl(); }catch(e){}
+  camera.lowerRadiusLimit=0.01; camera.upperRadiusLimit=60; camera.lowerBetaLimit=0.05; camera.upperBetaLimit=3.0;
+  BUS.orb={ a:0.9, b:1.12, r:13 }; BUS.lastH=busH(); BUS.pov=false;
+  const w=busW2L(player.position); Object.assign(BUS.pl,{ x:w.x, z:w.z, y:null, ry:player.rotation.y-busH(), out:true });
+  if(where==="river") try{ _rvPrebuild(-1); }catch(e){}
+  else try{ _rvPrebuild(1); }catch(e){}
+  busPanel(true); busPanelDraw("\u{1F68C} The R1 to "+(where==="town"?"Riverside":"the Town Centre")+". Get on and tap your card on the reader.");
+  /* al marciapiede, davanti alla porta; si sale; davanti al lettore */
+  busWalk([{ x:-2.05,z:3.98,y:null },{ x:-1.75,z:3.98,y:null,ry:Math.PI/2 },{ x:-0.85,z:3.98,y:BUS.FLOOR,ms:700 },{ x:-0.25,z:4.3,y:BUS.FLOOR },{ x:-0.25,z:4.3,y:BUS.FLOOR,ry:Math.PI/2,ms:300 }],()=>{ BUS.pst="pay"; busAskPay(); }); }
+function busAskPay(){
+  if(BUS.pst!=="pay") return;
+  const c=BUS.FARE, to=BUS.dest==="river"?"Riverside":"the Town Centre";
+  DialogueBox.open({ name:"\u{1F68C} R1 · "+(BUS.dest==="river"?"Riverside":"Town Centre"), sub:"The card reader", autoSpeak:true, ttsOpts:{ gender:"m" },
+    text:"Hello! A single to "+to+" is "+priceWords(c)+". Please tap your card on the reader.",
+    italian:"Corsa singola: "+gbp(c)+". Avvicina la carta al lettore giallo (contactless). Hai "+gbp(moneyBal())+".",
+    buttons:[{ label:"\u{1F6B6} Get off", cls:"ghost", act:()=>busGetOffNow() },
+             { label:"\u{1F4B3} Tap my card", cls:"primary", act:()=>busPay() }] });
+  BUS.askT=performance.now(); }
+function busPay(){
+  if(BUS.pst!=="pay") return; BUS.pst="paying"; try{ DialogueBox.close(); }catch(e){}
+  const c=BUS.FARE; window.__posNoApproach=true;
+  moneyPay({ npc:null, icon:"\u{1F68C}", sub:"R1 bus", tot:c, cash:false, what:"Bus R1 · single",
+    fail:()=>{ window.__posNoApproach=false; BUS.pst="pay"; toast("\u{1F4B7} Not enough money for the bus · Non hai abbastanza soldi: scendi.",4200); busGetOffNow(); },
+    done:res=>{ window.__posNoApproach=false;
+      toast("\u{1F3AB} R1 single · "+gbp(c)+(res&&res.after!=null?" · saldo "+gbp(res.after):""),3600);
+      try{ const x=BUS.posT.getContext(); x.fillStyle="#0e1a12"; x.fillRect(0,0,128,96); x.fillStyle="#7dff9a"; x.font="bold 30px monospace"; x.textAlign="center"; x.fillText("✔ OK",64,58); BUS.posT.update(); setTimeout(()=>{ try{ x.fillStyle="#0e1a12"; x.fillRect(0,0,128,96); x.fillStyle="#7dff9a"; x.font="bold 22px monospace"; x.fillText("TAP",64,40); x.fillText("\u{1F4B3} £2.50",64,74); BUS.posT.update(); }catch(e){} },4000); }catch(e){}
+      BUS.pst="seat"; busPanelDraw("\u{1F3AB} Thank you! Please move upstairs: the front seats are free.");
+      busDoors("f",false);
+      setTimeout(()=>{ if(!BUS.ride) return; busAnnounce("Please hold on, the bus is about to move.","Tieniti: il bus sta per partire."); BUS.go=true; },1400);
+      busWalk(busStairsUp(),()=>busSitDown()); } }); }
+function busGetOffNow(){
+  /* si scende dalla porta davanti (il bus e' ancora fermo) */
+  BUS.pst="out"; try{ DialogueBox.close(); }catch(e){}
+  busWalk([{ x:-0.85,z:3.98,y:BUS.FLOOR,ry:-Math.PI/2 },{ x:-1.75,z:3.98,y:null },{ x:-2.5,z:3.6,y:null }],()=>busRideEnd()); }
+function busSitDown(){
+  const P=BUS.pl, h=busH(), f=new BABYLON.Vector3(Math.sin(h),0,Math.cos(h)), S=busL2W(BUS.seat.x,BUS.UP,BUS.seat.z);
+  P.x=BUS.seat.x; P.z=BUS.seat.z-0.05; P.y=BUS.UP; P.ry=0; P.out=false; busPlFollow(); player.computeWorldMatrix(true);
+  try{ playAvatarAnim(IDLE_ANIM); }catch(e){}
+  const off=playerSit(f,S.y+0.44,S.y);
+  if(off){ const w=new BABYLON.Vector3(S.x-f.x*0.04-off.x,S.y,S.z-f.z*0.04-off.z), l=busW2L(w); P.x=l.x; P.z=l.z; }
+  BUS.pst="seated"; BUS.qT=6; busPanelDraw("\u{1F68C} Next stop: "+(BUS.dest==="river"?"Riverside · the piers":"Town Centre · High Street")+". Press O to look out of the front window!");
+  toast("\u{1FA91} The best seat: upstairs, at the front! · O = guarda dal finestrino",4200); }
+function busAlight(where){
+  if(!BUS.ride || BUS.pst==="out") return;
+  BUS.pst="out"; BUS.q=null;
+  try{ playerStand(); }catch(e){}
+  if(BUS.pov) busPov(false);
+  busPanelDraw(where==="river"?"\u{1F30A} Riverside! Mind the step.":"\u{1F3D9}️ Town Centre! Mind the step.");
+  const P=BUS.pl; P.y=BUS.UP;
+  busWalk(busStairsDown().concat([{ x:-1.75,z:0.0,y:null },{ x:-2.6,z:0.0,y:null }]),()=>{
+    busRideEnd();
+    if(where==="river") toast("\u{1F30A} The river! Walk to the promenade · Per tornare: siediti alla pensilina (P)",5200);
+    else toast("\u{1F3D9}️ Back in town! · Sei sceso alla fermata della High Street",4200);
+    setTimeout(()=>{ busDoors("m",false); },1500); }); }
+function busRideEnd(){
+  BUS.ride=false; BUS.pst=null; BUS.q=null; BUS.walk=null; BUS.dest=null;
+  try{ playAvatarAnim(IDLE_ANIM); }catch(e){}
+  try{ avatarMeshes.forEach(m=>{ m.visibility=1; }); }catch(e){}
+  try{ _povHead(0); }catch(e){}
+  busPanel(false); try{ SFX.ev(-1); }catch(e){}
+  const c=BUS.cam; if(c){ camera.lowerRadiusLimit=c.lr; camera.upperRadiusLimit=c.ur; camera.lowerBetaLimit=c.lb; camera.upperBetaLimit=c.ub; camera.minZ=c.minZ; camera.radius=Math.max(c.lr||2,Math.min(c.ur||40,9)); camera.beta=c.b; }
+  try{ camera.setTarget(player.position.add(new BABYLON.Vector3(0,1.4,0)),false,false,true); }catch(e){}
+  try{ camera.attachControl(document.getElementById("rc"),true); }catch(e){ try{ camera.attachControl(true); }catch(e2){} }
+  try{ promptEl.style.display=""; }catch(e){} try{ setLabelsVisible(area); }catch(e){}
+  if(BUS.st==="bay") BUS.dwell=0;
+  if(BUS.st==="town-stop") BUS.dwell=6; }
+function busAnnounce(en,it){ BUS.say=en; try{ TTS.say(en,{ gender:"f" }); }catch(e){} if(BUS.ride) busPanelDraw(); }
+function busNext(){ if(BUS.ride && BUS.pst==="seated") busPanelDraw(); }
+/* ---- la camera, la vista dal posto (O), le domande ---- */
+function busPov(on){
+  BUS.pov=!!on; BUS.look={ y:0, p:-0.05 };
+  if(BUS.pov){ try{ let top=-1e9; avatarRoot.getChildMeshes(false).forEach(m=>{ try{ m.refreshBoundingInfo(!!m.skeleton); }catch(e){} top=Math.max(top,m.getBoundingInfo().boundingBox.maximumWorld.y); });
+      BUS.eye=Math.max(0.55,Math.min(1.3,top-0.11-(BUS.root.position.y+BUS.UP))); }catch(e){ BUS.eye=1.0; }
+    try{ avatarRoot.getChildMeshes(false).forEach(m=>{ m.visibility=0; }); }catch(e){}
+    setTimeout(()=>{ if(!BUS.pov) return; try{ const eyW=BUS.root.position.y+BUS.UP+BUS.eye; avatarRoot.getChildMeshes(false).forEach(m=>{ try{ m.refreshBoundingInfo(!!m.skeleton); }catch(e){} const b=m.getBoundingInfo().boundingBox; m.visibility=(b.maximumWorld.y>eyW-0.08 && b.minimumWorld.y>eyW-0.65)?0:1; }); }catch(e){} },300);
+    camera.minZ=0.03; }
+  else { try{ avatarMeshes.forEach(m=>{ m.visibility=1; }); }catch(e){} if(BUS.cam) camera.minZ=BUS.cam.minZ; }
+  try{ _povHead(BUS.pov?1:0); }catch(e){}
+  toast(BUS.pov?"\u{1F441}️ From your seat — drag (or ← →) to look around, O to go out":"\u{1F68C} Outside view — drag to turn around the bus, wheel to zoom, O to look out of the window");
+  return BUS.pov; }
+function busRideTick(dt){
+  busWalkTick(dt); busPlFollow();
+  const h=busH(), r=BUS.root;
+  if(BUS.pov && BUS.pst==="seated"){
+    if(keys["arrowleft"]) BUS.look.y=Math.max(-2.8,BUS.look.y-1.6*dt); if(keys["arrowright"]) BUS.look.y=Math.min(2.8,BUS.look.y+1.6*dt);
+    const e=busL2W(BUS.pl.x,BUS.UP+BUS.eye,BUS.pl.z+0.08);
+    camera.setTarget(e,false,false,true); camera.radius=0.05; camera.alpha=tlSkyCamAlpha(h+BUS.look.y); camera.beta=Math.PI/2-0.05+BUS.look.p; }
+  else {
+    if(keys["arrowleft"]) BUS.orb.a+=1.4*dt; if(keys["arrowright"]) BUS.orb.a-=1.4*dt;
+    const inside=BUS.pst==="in"||BUS.pst==="pay"||BUS.pst==="paying"||BUS.pst==="out", tgt=inside?player.position.add(new BABYLON.Vector3(0,1.3,0)):r.position.add(new BABYLON.Vector3(0,2.6,0));
+    const wa=tlSkyCamAlpha(h)+BUS.orb.a, f=1-Math.exp(-dt*2.6), wr=inside?Math.min(BUS.orb.r,9):BUS.orb.r;
+    if(BUS.snap){ camera.setTarget(tgt,false,false,true); camera.alpha=wa; camera.radius=wr; BUS.snap=false; }
+    else { camera.alpha+=(tlAngTo(camera.alpha,wa)-camera.alpha)*f; camera.beta+=(BUS.orb.b-camera.beta)*f; camera.radius+=(wr-camera.radius)*f;
+      camera.setTarget(BABYLON.Vector3.Lerp(camera.target,tgt,Math.min(1,f*3)),false,false,true); } }
+  BUS.kmh=Math.round(BUS.v*3.6);
+  try{ SFX.ev(Math.min(1,BUS.v/22)*0.7,false); }catch(e){}
+  if(BUS.pst==="pay" && !_dlgOpen() && performance.now()-(BUS.askT||0)>1500) busAskPay();      // chiusa con Esc: si riapre
+  /* le domande: dagli errori dei test, una ogni ~15 s mentre si viaggia */
+  if(BUS.pst==="seated" && !BUS.q && BUS.v>2){ BUS.qT-=dt; if(BUS.qT<=0) busQuiz(); }
+  BUS.drawT=(BUS.drawT||0)-dt; if(BUS.drawT<=0){ BUS.drawT=0.5; busPanelKmh(); }
+  /* «Next stop»: a 400 m dal capolinea il campanello e l'annuncio */
+  if(BUS.st==="road" && BUS.dir>0 && !BUS.saidNext && RIVER.TOT-BUS.p<450){ BUS.saidNext=true; busAnnounce("Next stop: Riverside.","Prossima fermata: il fiume."); }
+  if(BUS.st==="loop" && BUS.dest==="town" && !BUS.saidNext){ const dd=((BUS.stopS-BUS.tc.s)%BUS.tc.tot+BUS.tc.tot)%BUS.tc.tot; if(dd<140){ BUS.saidNext=true; busAnnounce("Next stop: Town Centre, High Street.","Prossima fermata: High Street."); } }
+  if(BUS.st==="lot" || BUS.st==="town-stop" || BUS.st==="bay") BUS.saidNext=BUS.saidNext&&BUS.pst!=="in";
+  if(BUS.pst==="in") BUS.saidNext=false; }
+function busPanel(on){
+  if(on){ if(!BUS.panel){ const d=document.createElement("div"); d.id="bus-panel";
+      d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
+        +"color:#000;border-radius:14px;padding:8px 12px;font:14px/1.35 system-ui,sans-serif;box-shadow:0 6px 22px rgba(0,0,0,.25);width:min(560px,92vw);text-shadow:0 0 3px rgba(255,255,255,.9);";
+      document.body.appendChild(d); BUS.panel=d; } BUS.panel.style.display=""; busPanelDraw(); }
+  else if(BUS.panel) BUS.panel.style.display="none"; }
+function busPanelKmh(){ const k=document.getElementById("bus-kmh"); if(k) k.textContent=BUS.kmh+" km/h";
+  const b=document.getElementById("bus-bar"); if(b){ let u=0; if(BUS.dest==="river"){ u=BUS.st==="road"?BUS.p/RIVER.TOT:(BUS.st==="lot"||BUS.st==="bay")?1:0; } else if(BUS.dest==="town"){ u=BUS.st==="road"?BUS.p/RIVER.TOT:(BUS.st==="loop"||BUS.st==="join"||BUS.st==="ramp"||BUS.st==="town-stop")?1:0; } b.style.width=Math.round(4+u*96)+"%"; } }
+function busPanelDraw(msg){
+  const d=BUS.panel; if(!d) return; if(msg!=null) BUS.say=msg; const Q=BUS.q, to=BUS.dest==="river"?"Riverside":"Town Centre";
+  let h='<div style="display:flex;gap:8px;align-items:center;"><span style="background:#c8102e;color:#fff;text-shadow:none;border-radius:6px;padding:1px 7px;font-weight:800">R1</span>'
+    +'<b style="white-space:nowrap">→ '+to+'</b><span id="bus-kmh" style="font-weight:800;white-space:nowrap">'+BUS.kmh+' km/h</span>'
+    +'<div style="flex:1;height:8px;border-radius:6px;background:#dfe7ea;overflow:hidden"><div id="bus-bar" style="height:100%;width:4%;background:linear-gradient(90deg,#c8102e,#e8b04b)"></div></div></div>'
+    +'<div style="margin-top:5px;min-height:18px;font-weight:600;color:#0b3a45">'+_escHtml(BUS.say||"")+'</div>';
+  if(Q){ h+='<div style="margin-top:6px;padding-top:6px;border-top:1px solid #e2dccd"><b>'+(Q.err?'\u{1F4DD} From your test — ':'')+'\u{1F5A5}️ The bus screen asks:</b> '+(Q.cons?'<i>'+_escHtml(Q.cons)+'</i> ':'')+_escHtml(Q.q)
+      +'<div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">'+Q.o.map((w,i)=>'<button type="button" class="qm-btn bus-opt" data-i="'+i+'" style="padding:5px 14px;font-weight:700">'+_escHtml(w)+'</button>').join("")
+      +'</div><div id="bus-qfb" style="margin-top:4px;min-height:16px;font-weight:600"></div></div>'; }
+  d.innerHTML=h; d.querySelectorAll(".bus-opt").forEach(b=>{ b.onclick=()=>busAnswer(+b.getAttribute("data-i")); }); busPanelKmh(); }
+function busQuiz(){
+  let Q=null;
+  try{ Q=tlAutoErrQ(); }catch(e){ Q=null; }
+  if(!Q && Math.random()<0.75){ try{ Q=tlAutoLexQ(); }catch(e){ Q=null; } }
+  if(!Q){ const P=AUTO_QS[BUS.qi%AUTO_QS.length]; BUS.qi++; Q=Object.assign({},P,{ o:_qqShuffle(P.o.slice()) }); }
+  BUS.q=Q; Q.tries=0; busPanelDraw();
+  try{ const parts=String(Q.q).split("___"); TTS.say(parts.join(" … "),{ gender:"m" }); }catch(e){} }
+function busAnswer(i){
+  const Q=BUS.q; if(!Q) return; const w=Q.o[i], fb=document.getElementById("bus-qfb");
+  if(w===Q.ok){ const st=(Q.tries===0)?vehStars(3,"R1 bus"):(Q.tries===1?vehStars(1,"R1 bus"):0);
+    if(fb){ fb.textContent="✓ Right! “"+Q.q.replace("___",Q.ok)+"”"+(st?"  +"+st+" ⭐":""); fb.style.color="#166534"; }
+    try{ SFX.correct(); }catch(e){}
+    setTimeout(()=>{ if(BUS.q===Q){ BUS.q=null; BUS.qT=14; busPanelDraw(); } },2600); }
+  else { Q.tries++; try{ SFX.wrong(); }catch(e){}
+    if(fb){ fb.textContent=Q.tries>=2?"❌ It's “"+Q.ok+"” — "+(Q.it||"")+".":"❌ Not “"+w+"” — try again!"; fb.style.color="#991b1b"; }
+    if(Q.tries>=2) setTimeout(()=>{ if(BUS.q===Q){ BUS.q=null; BUS.qT=14; busPanelDraw(); } },3200); } }
 
 /* ---- il navigatore: prossima manovra entro 150 m ---- */
 function tlAutoNext(){
