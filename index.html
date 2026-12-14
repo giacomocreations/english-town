@@ -14764,6 +14764,8 @@ function svcOnP(from,seq,tip36){ const O=SVC.orders[from]; if(!O || O.seq!==seq 
   delete SVC.orders[from]; svcPost("",0); svcTicket(); try{ svcTurnoSync(); }catch(e){} }
 function svcRicevi(from,txt){
   let m;
+  if((m=/^i0000000:([0-9a-z]{11})#(\d+)$/.exec(txt))){ comicPeerItem(from,m[1]); return; }          // il fumetto di un compagno su una panchina (per tutti)
+  if((m=/^([jl])([0-9a-z]{7})#(\d+)$/.exec(txt)) && m[2]===svcMe()){ comicPeerMsg(m[1],from,m[3]); return; }
   if((m=/^([tobpgrscexynzkhwqaf])([0-9a-z]{7})(?::([0-9a-zA-Z-]{1,24}))?#(\d+)$/.exec(txt)) && m[2]===svcMe()){
     const t=m[1], d=m[3]||"", n=m[4];
     if(svkRicevi(t,from,n,d)) return;
@@ -16903,6 +16905,66 @@ function homeShelfInit(){
 function newsHomeSt(){ try{ const v=Sync.get("et_news",null); return !!(v && v.home); }catch(e){ return false; } }
 function newsLeaveHome(){ if(!NEWS.has) return; try{ if(BSIT.b) benchFold(); }catch(e){} NEWS.has=false; try{ Sync.set("et_news",{ home:true, t:Date.now() }); }catch(e){} toast("\u{1F5DE}️ You put the newspaper on the coffee table. · Giornale sul tavolino"); }
 function newsTakeHome(){ if(!newsHomeSt()) return; newsGive(); try{ Sync.set("et_news",{ home:false, t:Date.now() }); }catch(e){} toast(hasBagNow()?"\u{1F45C} Newspaper in your bag. · Giornale nella borsa":"\u{1F5DE}️ Newspaper in your hand. · Giornale in mano"); }
+/* =====================================================================
+   🤝 IL FUMETTO LASCIATO SULLA PANCHINA LO PUO' PRENDERE UN COMPAGNO
+   (Giacomo: «lo puoi trovare dove l'hai lasciato ma puo prenderlo qualcun
+   altro, un altro alunno»). Solo con la Presenza accesa, con i soliti
+   messaggi a codici nel campo m (vedi il servizio fra compagni):
+     «~i0000000:<x><z><y>#n»  il proprietario lo ripete ogni 4 s finche' il
+                              fumetto sta sulla panchina (x,z in dm +2000,
+                              y in cm +10, base 36): per tutti
+     «~j<chiave>#n»           un compagno vicino dice «lo prendo» a lui
+     «~l<chiave>#n»           il proprietario conferma: da quel momento il
+                              fumetto e' del compagno (e non piu' suo).
+   Se il proprietario non c'e' (gioco chiuso) il fumetto lo vede solo lui.
+   ===================================================================== */
+const COMIC_PEER={ items:{}, meshes:{}, inter:null, claim:null, ack:null, seq:0 };
+function _cpEnc(x,z,y){ const e=(v,k,n)=>Math.max(0,Math.round(v*k)).toString(36).padStart(n,"0"); return e(x+2000,10,4)+e(z+2000,10,4)+e(y+10,100,3); }
+function _cpDec(d){ if(!/^[0-9a-z]{11}$/.test(d)) return null; const g=(a,b,k,o)=>parseInt(d.slice(a,b),36)/k-o; return { x:g(0,4,10,2000), z:g(4,8,10,2000), y:g(8,11,100,10) }; }
+function _cpSend(txt){ try{ if(typeof SVC!=="undefined" && SVC.out) return; Presenza.servizio.invia(txt,9000); }catch(e){} }
+/* il messaggio di adesso (ogni 4 s e subito a ogni cambio): conferma > richiesta > il mio fumetto sulla panchina */
+function comicPeerSend(){
+  const now=Date.now(); COMIC_PEER.seq=(COMIC_PEER.seq+1)%100;
+  if(COMIC_PEER.ack && now<COMIC_PEER.ack.until) _cpSend("l"+COMIC_PEER.ack.to+"#"+COMIC_PEER.seq);
+  else if(COMIC_PEER.claim && now<COMIC_PEER.claim.until) _cpSend("j"+COMIC_PEER.claim.key+"#"+COMIC_PEER.seq);
+  else if(comicSt()==="ground" && COMIC_CARRY.area==="town") _cpSend("i0000000:"+_cpEnc(COMIC_CARRY.x,COMIC_CARRY.z,COMIC_CARRY.y)+"#"+COMIC_PEER.seq); }
+function comicPeerItem(from,d){ const q=_cpDec(d); if(!q) return; COMIC_PEER.items[from]={ x:q.x, y:q.y, z:q.z, t:Date.now() }; }
+/* ricevuto un «j» (qualcuno lo vuole) o un «l» (il proprietario conferma) rivolto a me */
+function comicPeerMsg(t,from,n){
+  if(t==="j"){ if(comicSt()!=="ground" || COMIC_CARRY.area!=="town") return;
+    comicSet(""); COMIC_PEER.ack={ to:from, until:Date.now()+9000 }; comicPeerSend();
+    toast("\u{1F4D6} "+svcName(from)+" took your comic from the bench. · "+svcName(from)+" ha preso il tuo fumetto",4200); }
+  else if(t==="l"){ const C=COMIC_PEER.claim; if(!C || C.key!==from) return;
+    COMIC_PEER.claim=null; delete COMIC_PEER.items[from]; comicSet("carry");
+    toast(hasBagNow()?"\u{1F45C} You take "+svcName(from)+"'s comic: it's in your bag! · Fumetto nella borsa":"\u{1F4D6} You take "+svcName(from)+"'s comic! · Fumetto in mano",4200); } }
+function comicPeerTake(from){
+  if(COMIC_PEER.claim || comicSt()==="carry") return;
+  COMIC_PEER.claim={ key:from, until:Date.now()+9000 }; comicPeerSend();
+  toast("\u{1F4D6} You reach for the comic… · Lo prendi…",2400); }
+function comicPeerNear(){ let best=null, bd=2.4; Object.keys(COMIC_PEER.items).forEach(k=>{ const it=COMIC_PEER.items[k]; if(Date.now()-it.t>13000) return;
+  const d=Math.hypot(player.position.x-it.x,player.position.z-it.z); if(d<bd){ bd=d; best=k; } }); return best; }
+function comicPeerTick(){
+  try{
+    const now=Date.now(), on=(function(){ try{ return !!Presenza.acceso; }catch(e){ return false; } })();
+    /* io: lo ripeto finche' e' sulla panchina */
+    COMIC_PEER.n=((COMIC_PEER.n||0)+1)%4;
+    if(on && COMIC_PEER.n===0) comicPeerSend();
+    if(COMIC_PEER.claim && now>=COMIC_PEER.claim.until){ COMIC_PEER.claim=null; toast("\u{1F4D6} Too late: someone was faster! · Non e' piu' li'",3000); }
+    /* i fumetti dei compagni sulle panchine */
+    const keys=Object.keys(COMIC_PEER.items);
+    keys.forEach(k=>{ const it=COMIC_PEER.items[k], fresh=(now-it.t<13000);
+      if(!fresh){ if(COMIC_PEER.meshes[k]) COMIC_PEER.meshes[k].setEnabled(false); if(now-it.t>60000) delete COMIC_PEER.items[k]; return; }
+      if(!NEWS.fold) _newsBuild(); comicEnsure();
+      let m=COMIC_PEER.meshes[k]; if(!m){ m=COMIC_ST.fold.clone("comicPeer_"+k); m.getChildMeshes().forEach(x=>{ x.isPickable=false; }); m.rotationQuaternion=null; m.scaling.setAll(0.8); COMIC_PEER.meshes[k]=m; }
+      m.position.set(it.x,it.y,it.z); m.rotation.set(0,0.6,Math.PI/2); m.setEnabled(area==="town"); });
+    if(keys.length && !COMIC_PEER.inter){
+      COMIC_PEER.inter=addInteract({ id:"comic_peer", label:"Comic", area:"town", radius:2.4, prio:3,
+        pos:()=>{ const k=comicPeerNear(); const it=k&&COMIC_PEER.items[k]; return it?new BABYLON.Vector3(it.x,it.y+0.3,it.z):new BABYLON.Vector3(0,-50,0); },
+        prompt:()=>{ const k=comicPeerNear(); return (k && !COMIC_PEER.claim && !BSIT.b && comicSt()!=="carry")?'\u{1F4D6} Press <b>P</b> to <b>take '+_escHtml(svcName(k))+"'s comic</b>":""; },
+        interact:()=>{ const k=comicPeerNear(); if(k) comicPeerTake(k); } }); }
+  }catch(e){}
+}
+setInterval(comicPeerTick,1000);   // ogni secondo: aggiorna le copie in scena; il messaggio parte ogni 4 s (n)
 /* voci per le finestre di casa (tavolo, divano) */
 function homeCarryChoices(){
   const ch=[], c=comicSt();
