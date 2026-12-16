@@ -87884,6 +87884,59 @@ function _rvWalkers(W){
    della strada aeroporto -> rampa di 50 m col portale del casello -> (dissolvenza)
    -> l'autostrada. Si guida a sinistra: andata verso ovest a z < -62. ---- */
 const RAMP={ x0:-72, x1:-133, z:-62, built:false, L:61 };   // v660d: dalla rotonda (x -72) a 3 m dentro la galleria (x -133)
+/* 16 dic (Giacomo: «l'entrata nel tunnel ha uno stacco che non va bene, vorrei fosse un tutt'uno, fluido»).
+   Le due gallerie (citta' e autostrada) sono gemelle e 3 m dopo l'imbocco si passa dall'una all'altra: prima pero'
+   in fondo a quella di citta' c'era il fondo dipinto e scuro, e un attimo dopo la galleria lunga dell'autostrada con
+   l'uscita in fondo e le sue righe: lo stacco. Ora la galleria di citta' fa da FINESTRA: mentre ci si arriva in
+   auto, il suo fondo mostra (render target, dalla stessa camera spostata di T) la galleria dell'autostrada dal punto
+   corrispondente in poi, e sul pavimento ci sono le stesse righe dell'autostrada. Al passaggio la scena e' identica. */
+const RV_PORTAL={ end:null, veils:[], rtt:null, cam:null, mat:null, endMat:null, on:false, T:null, list:null, k:0, obs:null };
+function _rvPortalT(){ if(RV_PORTAL.T) return RV_PORTAL.T;
+  const q=_rvRampPos(RAMP.L,1), a=_rvAt(RIVER.SW), off=-(3.25+8);
+  return RV_PORTAL.T=new BABYLON.Vector3(a[0]+Math.cos(a[2])*off-q.x,0,a[1]-Math.sin(a[2])*off-q.z); }
+/* le righe dell'autostrada (gialla, tratteggi) riportate sul pavimento della galleria di citta' */
+function _rvPortalLines(){
+  const T=_rvPortalT(), M=_rvMats(), bars=[], ylw=[];
+  const seg=(o,s0,s1,w,arr)=>{ const a=_rvAt(s0), b=_rvAt(s1), n=[Math.cos(a[2]),-Math.sin(a[2])];
+    const A=[a[0]+n[0]*o-T.x,a[1]+n[1]*o-T.z], B=[b[0]+n[0]*o-T.x,b[1]+n[1]*o-T.z];
+    if(Math.abs(A[1]-RAMP.z)>6.9 || Math.abs(B[1]-RAMP.z)>6.9) return;                         // fuori dalla galleria di citta'
+    const L=Math.hypot(B[0]-A[0],B[1]-A[1]), m=BABYLON.MeshBuilder.CreateBox("rpPLn",{width:L,height:0.02,depth:w*2},scene);
+    m.position.set((A[0]+B[0])/2,0.095,(A[1]+B[1])/2); m.rotation.y=-Math.atan2(B[1]-A[1],B[0]-A[0]); arr.push(m); };
+  const S1=RIVER.SW+(RAMP.x1+3-(-166));                                                       // s corrispondente al fondo (x -166)
+  [-12.25,-8.75,-5.25,5.25,8.75,12.25].forEach(o=>{ for(let ss=0; ss<S1; ss+=12) seg(o,Math.max(0,ss),Math.min(S1,ss+3),0.08,bars); });
+  [-1.62,1.62].forEach(o=>seg(o,0,S1,0.07,ylw));
+  const fuse=(arr,m)=>{ if(!arr.length) return; const x=BABYLON.Mesh.MergeMeshes(arr,true,true,undefined,false,false); x.material=m; x.parent=townRoot; x.isPickable=false; };
+  fuse(bars,M.white); fuse(ylw,M.yellow); }
+function _rvPortalBuild(){ const P=RV_PORTAL; if(P.rtt || !P.end) return;
+  const w=Math.max(256,Math.round(engine.getRenderWidth()*0.6)), h=Math.max(144,Math.round(engine.getRenderHeight()*0.6));
+  P.cam=new BABYLON.FreeCamera("rvPortalCam",new BABYLON.Vector3(0,2,0),scene); scene.activeCameras && 0;
+  P.rtt=new BABYLON.RenderTargetTexture("rvPortalRT",{width:w,height:h},scene,false,true);
+  P.rtt.activeCamera=P.cam; P.rtt.refreshRate=1; P.rtt.renderList=[];
+  P.rtt.onBeforeRenderObservable.add(()=>{ P.clip0=scene.clipPlane; scene.clipPlane=P.plane; });
+  P.rtt.onAfterRenderObservable.add(()=>{ scene.clipPlane=P.clip0||null; });
+  BABYLON.Effect.ShadersStore.rvPortalVertexShader="precision highp float; attribute vec3 position; uniform mat4 worldViewProjection; void main(){ gl_Position=worldViewProjection*vec4(position,1.0); }";
+  BABYLON.Effect.ShadersStore.rvPortalFragmentShader="precision highp float; uniform sampler2D tex; uniform vec2 scr; void main(){ gl_FragColor=vec4(texture2D(tex,gl_FragCoord.xy/scr).rgb,1.0); }";
+  const sm=P.mat=new BABYLON.ShaderMaterial("rvPortalM",scene,{ vertex:"rvPortal", fragment:"rvPortal" },{ attributes:["position"], uniforms:["worldViewProjection","scr"], samplers:["tex"] });
+  sm.setTexture("tex",P.rtt); sm.backFaceCulling=false;
+  sm.onBindObservable.add(()=>{ try{ sm.getEffect().setFloat2("scr",engine.getRenderWidth(),engine.getRenderHeight()); }catch(e){} });
+  P.endMat=P.end.material; }
+function _rvPortalList(){ const P=RV_PORTAL, out=[];
+  RIVER.ch.forEach(e=>{ if(e.i>3) return; (e.L||[]).forEach(m=>out.push(m)); (e.meshes||[]).forEach(m=>out.push(m)); });
+  try{ if(typeof HT!=="undefined" && HT.cars) HT.cars.forEach(c=>{ const r=c.root||(c.tc&&c.tc.root); if(r) r.getChildMeshes(false).forEach(m=>out.push(m)); }); }catch(e){}
+  if(skyDome) out.push(skyDome);
+  P.rtt.renderList=[...new Set(out)].filter(m=>m && (m instanceof BABYLON.AbstractMesh) && !m.isDisposed() && m.name!=="tnEnd" && m.name!=="tnVeil"); }
+function rvPortalTick(){
+  const P=RV_PORTAL; if(!P.end) return;
+  const want=typeof RIVER!=="undefined" && RIVER.on && RIVER.stage==="ramp" && RIVER.dir>0 && RIVER.d>RAMP.L-80 && RIVER.ch.size>0;
+  if(want && !P.rtt){ try{ _rvPortalBuild(); }catch(e){ console.warn("[river] finestra galleria",e); P.end=null; return; } }
+  if(want!==P.on){ P.on=want;
+    if(want){ scene.customRenderTargets.indexOf(P.rtt)<0 && scene.customRenderTargets.push(P.rtt); P.end.material=P.mat; P.veils.forEach(v=>v.setEnabled(false)); P.k=0; }
+    else { const i=scene.customRenderTargets.indexOf(P.rtt); if(i>=0) scene.customRenderTargets.splice(i,1); P.end.material=P.endMat; P.veils.forEach(v=>v.setEnabled(true)); } }
+  if(!P.on) return;
+  if((P.k++)%20===0) _rvPortalList();
+  const T=_rvPortalT(), c=P.cam, gp=camera.globalPosition||camera.position, tg=(camera.getTarget?camera.getTarget():camera.target);
+  c.position.copyFrom(gp.add(T)); c.setTarget(tg.add(T)); c.fov=camera.fov; c.minZ=camera.minZ; c.maxZ=camera.maxZ; c.upVector=camera.upVector.clone();
+  const xc=-166+T.x; P.plane=new BABYLON.Plane(1,0,0,-xc); }
 function _rvTownRamp(){
   if(RAMP.built) return; RAMP.built=true;
   const M=_rvMats(), P=(name,x0,x1,z0,z1,y,m,uk)=>{
@@ -87894,7 +87947,9 @@ function _rvTownRamp(){
   P("rpRoad",-166,XA,Z-5.5,Z+5.5,0.08,M.road,ASPH_REP);
   P("rpSwN",XB,XA,Z-11,Z-5.5,0.043,M.paving,6); P("rpSwS",XB,XA,Z+5.5,Z+11,0.043,M.paving,6);
   P("rpTunFl",-166,XB,Z-7,Z+7,0.078,M.road,ASPH_REP);
-  _rvTunnelW(-130,-166,Z,14,true);
+  { const TL=_rvTunnelW(-130,-166,Z,14,true); RV_PORTAL.end=TL.find(m=>m.name==="tnEnd")||null; RV_PORTAL.veils=TL.filter(m=>m.name==="tnVeil"); }
+  try{ _rvPortalLines(); }catch(e){ console.warn("[river] righe galleria",e); }
+  if(!RV_PORTAL.obs) RV_PORTAL.obs=scene.onBeforeRenderObservable.add(()=>{ try{ rvPortalTick(); }catch(e){ console.warn("[river] finestra",e); RV_PORTAL.end=null; } });
   const mkL=(x0,x1,z0,z1,m)=>{ const g=BABYLON.MeshBuilder.CreateGround("rpLn",{width:x1-x0,height:z1-z0},scene); g.position.set((x0+x1)/2,0.105,(z0+z1)/2); g.material=m; g.parent=townRoot; g.isPickable=false; return g; };
   const lines=[mkL(XB,XA,Z-5.3,Z-5.15,M.white), mkL(XB,XA,Z+5.15,Z+5.3,M.white)];
   for(let x=XA-4;x>XB+3;x-=9) lines.push(mkL(x-3,x,Z-0.08,Z+0.08,M.white));
