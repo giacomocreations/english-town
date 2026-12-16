@@ -86815,7 +86815,7 @@ function _rvChunk(i){
   [-1.62,1.62].forEach(o=>R("rvYl",s0,s1,o-0.07,o+0.07,0.1,M.yellow,1,1));
   _rvRail(L,i,s0,s1);
   try{ _trChunk(L,i,s0,s1); }catch(e){ console.warn("[train] linea",e); }      // v663: la ferrovia a 70 m, a sinistra andando al fiume
-  if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x-RIVER.TUN,O.x,O.z-8.5,14,false,1).forEach(x=>L.push(x)); _rvTunnelW(O.x-RIVER.TUN,O.x,O.z+8.5,14,false,-1).forEach(x=>L.push(x)); }   // v660d: due gallerie di 120 m (andata e ritorno), l'uscita verso il fiume
+  if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x-RIVER.TUN,O.x,O.z-8.5,14,false,1).forEach(x=>L.push(x)); { const TR=_rvTunnelW(O.x-RIVER.TUN,O.x,O.z+8.5,14,false,-1); TR.forEach(x=>L.push(x)); RV_PORTAL.hw={ end:TR.find(m=>m.name==="tnEnd")||null }; } }   // v660d: due gallerie di 120 m (andata e ritorno), l'uscita verso il fiume
   /* lampioni sullo spartitraffico, ogni 40 m (istanze sottili) */
   { const LM=_rvLampMaster(), mats=[], mats2=[];
     for(let s=Math.ceil(s0/40)*40; s<s1; s+=40){ if(s<RIVER.TUN+6) continue; const a=_rvAt(s), m=BABYLON.Matrix.RotationY(a[2]).multiply(BABYLON.Matrix.Translation(a[0],0.08,a[1])); mats.push(m); }
@@ -88199,18 +88199,46 @@ function _rvPortalList(){ const P=RV_PORTAL, out=[];
   try{ if(typeof HT!=="undefined" && HT.cars) HT.cars.forEach(c=>{ const r=c.root||(c.tc&&c.tc.root); if(r) r.getChildMeshes(false).forEach(m=>out.push(m)); }); }catch(e){}
   if(skyDome) out.push(skyDome);
   P.rtt.renderList=[...new Set(out)].filter(m=>m && (m instanceof BABYLON.AbstractMesh) && !m.isDisposed() && m.name!=="tnEnd" && m.name!=="tnVeil"); }
+/* 16 dic (Giacomo: «anche al ritorno ci vuole l'effetto continuita' nel tunnel»): al ritorno e' il contrario. Il fondo
+   della galleria di ritorno dell'autostrada (RV_PORTAL.hw.end, x -0,2) mostra la CITTA' vista dal punto corrispondente
+   della galleria di citta' (T2: city = autostrada + T2, lo stesso scambio di _rvTick a s = SW, corsia a 11,25 m), con
+   il piano che taglia cio' che sta prima della bocca. Nella lista solo cio' che si vede dalla bocca (le RTT non fanno
+   frustum culling: mai tutta la scena). Attiva negli ultimi 80 m prima dello scambio. */
+function _rvPortalT2(){ if(RV_PORTAL.T2) return RV_PORTAL.T2;
+  const a=_rvAt(RIVER.SW), off=3.25+8, q=_rvRampPos(0,-1);
+  return RV_PORTAL.T2=new BABYLON.Vector3(q.x-(a[0]+Math.cos(a[2])*off),0,q.z-(a[1]-Math.sin(a[2])*off)); }
+function _rvPortalListBack(V){ const P=RV_PORTAL, out=[], XM=-130.2, ZC=RAMP.z, dV=Math.max(1,XM-V.x);
+  scene.meshes.forEach(m=>{ if(!m.isEnabled() || !m.isVisible || !m.subMeshes || !m.subMeshes.length || m.getTotalVertices()<=0) return;
+    if(m.name==="tnEnd" || m.name==="tnVeil") return;
+    try{ if(AUTO.car && AUTO.car.root && m.isDescendantOf(AUTO.car.root)) return; }catch(e){}
+    const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld, r=b.radiusWorld;
+    if(c.x+r<XM) return;                                                                  /* dietro la bocca */
+    if(r>60){ out.push(m); return; }
+    const dx=Math.max(0.5,c.x-V.x), k=dV/dx, qz=V.z+(c.z-V.z)*k, qy=V.y+(c.y-V.y)*k, mg=r*k+0.5;
+    if(Math.abs(qz-ZC)<7+mg && qy>-mg && qy<6.4+mg) out.push(m); });
+  if(skyDome) out.push(skyDome);
+  P.rtt.renderList=[...new Set(out)].filter(m=>m && (m instanceof BABYLON.AbstractMesh) && !m.isDisposed()); }
 function rvPortalTick(){
   const P=RV_PORTAL; if(!P.end) return;
-  const want=typeof RIVER!=="undefined" && RIVER.on && RIVER.stage==="ramp" && RIVER.dir>0 && RIVER.d>RAMP.L-80 && RIVER.ch.size>0;
-  if(want && !P.rtt){ try{ _rvPortalBuild(); }catch(e){ console.warn("[river] finestra galleria",e); P.end=null; return; } }
-  if(want!==P.on){ P.on=want;
-    if(want){ scene.customRenderTargets.indexOf(P.rtt)<0 && scene.customRenderTargets.push(P.rtt); P.end.material=P.mat; P.veils.forEach(v=>v.setEnabled(false)); P.k=0; }
-    else { const i=scene.customRenderTargets.indexOf(P.rtt); if(i>=0) scene.customRenderTargets.splice(i,1); P.end.material=P.endMat; P.veils.forEach(v=>v.setEnabled(true)); } }
+  let mode=null;
+  if(typeof RIVER!=="undefined" && RIVER.on){
+    if(RIVER.stage==="ramp" && RIVER.dir>0 && RIVER.d>RAMP.L-80 && RIVER.ch.size>0) mode="out";
+    else if(RIVER.stage!=="ramp" && RIVER.dir<0 && RIVER.TOT-RIVER.p<RIVER.SW+80 && P.hw && P.hw.end && !P.hw.end.isDisposed()) mode="back"; }
+  if(mode && !P.rtt){ try{ _rvPortalBuild(); }catch(e){ console.warn("[river] finestra galleria",e); P.end=null; return; } }
+  if(mode!==P.on){
+    if(P.on){ const i=scene.customRenderTargets.indexOf(P.rtt); if(i>=0) scene.customRenderTargets.splice(i,1);
+      if(P.on==="out"){ P.end.material=P.endMat; P.veils.forEach(v=>v.setEnabled(true)); }
+      else if(P.hw && P.hw.end && !P.hw.end.isDisposed() && P.hw.mat0) P.hw.end.material=P.hw.mat0; }
+    P.on=mode; P.k=0;
+    if(mode){ scene.customRenderTargets.indexOf(P.rtt)<0 && scene.customRenderTargets.push(P.rtt);
+      if(mode==="out"){ P.end.material=P.mat; P.veils.forEach(v=>v.setEnabled(false)); }
+      else { P.hw.mat0=P.hw.end.material; P.hw.end.material=P.mat; } } }
   if(!P.on) return;
-  if((P.k++)%20===0) _rvPortalList();
-  const T=_rvPortalT(), c=P.cam, K=scene.activeCamera||camera, gp=K.globalPosition||K.position, tg=(K.getTarget?K.getTarget():K.target);
+  const back=P.on==="back", T=back?_rvPortalT2():_rvPortalT(), c=P.cam, K=scene.activeCamera||camera, gp=K.globalPosition||K.position, tg=(K.getTarget?K.getTarget():K.target);
   c.position.copyFrom(gp.add(T)); c.setTarget(tg.add(T)); c.fov=K.fov; c.minZ=K.minZ; c.maxZ=K.maxZ; c.upVector=K.upVector.clone();
-  const xc=-166+T.x; P.plane=new BABYLON.Plane(1,0,0,-xc); }
+  if((P.k++)%20===0){ if(back) _rvPortalListBack(c.position); else _rvPortalList(); }
+  if(back){ const xc=-0.2+T.x; P.plane=new BABYLON.Plane(-1,0,0,xc); }
+  else { const xc=-166+T.x; P.plane=new BABYLON.Plane(1,0,0,-xc); } }
 function _rvTownRamp(){
   if(RAMP.built) return; RAMP.built=true;
   const M=_rvMats(), P=(name,x0,x1,z0,z1,y,m,uk)=>{
