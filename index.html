@@ -13853,11 +13853,11 @@ function npcSit(n,s){
 /* v301: la stessa cosa di npcSit, per qualunque sedia (x,z = centro della
    seduta nel mondo, face = verso dove guarda, seatY = piano della seduta,
    gy = pavimento, hipBack = di quanto l'anca sta dietro il centro) */
-function npcSitAt(n,x,z,face,seatY,gy,hipBack){
+function npcSitAt(n,x,z,face,seatY,gy,hipBack,arms){
   const f=new BABYLON.Vector3(Math.sin(face),0,Math.cos(face));
   n.carrier.rotation.y=face; n.baseYaw=face;
   n.carrier.computeWorldMatrix(true); _sitRefresh(n.carrier);
-  const r=sitPoseFor(n.holder,n.pins,f,seatY,gy); if(!r) return false;
+  const r=sitPoseFor(n.holder,n.pins,f,seatY,gy,arms||undefined); if(!r) return false;
   n.pins=r.pins; n.holder.position.y-=r.drop; n.__seated=true;
   if(r.hip){ const c=n.carrier.position; c.x+=(x-f.x*hipBack)-r.hip.x; c.z+=(z-f.z*hipBack)-r.hip.z; }
   return true;
@@ -87033,6 +87033,10 @@ function _rvZone(){
     const g=BABYLON.MeshBuilder.CreateGround("rzBusTxG",{width:6,height:1.5},scene), q=W(7.5,32.4);   /* al centro della corsia del bus (28-37): a 35 la B finiva sotto il marciapiede */ g.position.set(q.x,0.097,q.z); g.rotation.y=hE+Math.PI/2; g.material=tm; g.parent=townRoot; g.isPickable=false; Z.meshes.push(g); }
   RIVER.stalls={ auto1:Object.assign(W(stallA(15),ROW_A),{ h:hE }), turbo:Object.assign(W(stallA(13),ROW_A),{ h:hE }) };   // ognuna il suo: Nelson 1 e The Beast non si sovrappongono
   { const free={ 12:1,13:1,14:1,15:1,16:1 }; let ci=0;
+    /* 16 dic (Giacomo: «le macchine gia' parcheggiate al molo sono tutte bianche e gialle»): anche queste si tingono
+       con la tavolozza delle auto in strada (carPaint: copia del materiale White/Orange, la polizia resta com'e') */
+    const car=(x,z,ry,k)=>{ const n0=PARKED_CARS.length; window.car(x,z,ry,k);
+      if(PARKED_CARS.length>n0){ const e=PARKED_CARS[PARKED_CARS.length-1]; try{ carPaint(e.root,e.key); }catch(er){} } };
     for(let i=0;i<30;i++){ if(!free[i] && HT_DYN.indexOf(i)<0 && _rvRand(i,900)<0.55){ const p=W(stallA(i),ROW_A); try{ car(p.x,p.z,hE+Math.PI/2+(_rvRand(i,901)<0.75?0:Math.PI),ci++); }catch(e){} }
       if(i!==14 && i!==15 && _rvRand(i,902)<0.5){ const p=W(stallA(i),ROW_B); try{ car(p.x,p.z,hE-Math.PI/2+(_rvRand(i,903)<0.75?0:Math.PI),ci++); }catch(e){} } } }
   /* l'aiuola: alberi e lampioni alternati; le siepi ai lati; i globi delle zebre; la cassa; il cartello P */
@@ -87298,7 +87302,125 @@ function _rvClosedSign(par,x,y,z,w){
   RV_CLOSED.list.push(pl); return pl; }
 function rvClosedTick(){ const now=performance.now(); if(now-RV_CLOSED.t<700) return; RV_CLOSED.t=now; const shut=!townOpen(); if(shut===RV_CLOSED.on) return; RV_CLOSED.on=shut;
   RV_CLOSED.list.forEach(m=>{ try{ m.setEnabled(shut); }catch(e){} }); }
-function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){ if(!RV_CLOSED.obs) RV_CLOSED.obs=scene.onBeforeRenderObservable.add(rvClosedTick); RV_GELATOS.forEach(K=>{ try{ _rvGelatoOne(K,W,hE,solid); }catch(e){ console.warn("[river] gelateria "+K.id,e); } }); }
+/* =====================================================================
+   16 dic (Giacomo: «metti qualcuno sugli sdrai ma di giorno, non al buio, e anche qualcuno che compra ai chioschi del
+   fiume... non una fila di persone, ma ogni tanto qualcuno prende qualcosa»).
+   · BAGNANTI: di giorno (citta' aperta e sole sopra l'orizzonte) quattro persone sdraiate su sdraio scelte per la
+     giornata, con la stessa posa del giocatore (_loungeArms). La sdraio e' occupata (b.npcBusy: niente P). Al buio
+     non ci sono; arrivano/spariscono solo quando sei a piu' di 35 m da quella sdraio (niente comparse sotto gli occhi).
+   · CLIENTI: ogni 25-60 s, se un chiosco aperto e' entro 70 m da te e non ci stai comprando tu, UNA persona arriva lungo
+     la passeggiata, si ferma al banco, appoggia la carta sul lettore (_vbTap, lo stesso gesto), riceve il gelato o
+     l'hot dog (lo tiene in mano, dritto) e se ne va dall'altra parte; lontano da te esce di scena. Uno per volta:
+     mai una fila. Se al banco ci sei tu, aspetta il suo turno a due passi.
+   ===================================================================== */
+const RV_LIFE={ obs:null, W:null, t:0, lie:[], lieQ:null, lieDay:null, buyer:null, buyT:0 };
+const RV_LIE_CFG=[ { name:"Sarah", model:"npcWoman", tint:{ Purple:"#e8565f", LightBlue:"#f2efe6", Hair:"#d8b061" }, h:1.66, en:"Hi! I love lying in the sun by the river. It's so relaxing!", it:"Ciao! Adoro stare al sole sul fiume. E' cosi' rilassante!" },
+  { name:"Mr. Brown", model:"npcMan", tint:{ Purple:"#3c8fd6", LightBlue:"#e9e3d3", Hair:"#8a8a8a" }, h:1.78, en:"Hello! I'm on holiday this week. I come to the beach every day!", it:"Ciao! Questa settimana sono in vacanza: vengo in spiaggia tutti i giorni!" },
+  { name:"Chloe", model:"npcWomanB", tint:{ Purple:"#f2b134", LightBlue:"#2f6f8f", Hair:"#3a2618" }, h:1.63, en:"Hi! Don't forget your sun cream: the sun is strong today!", it:"Ciao! Non dimenticare la crema solare: oggi il sole e' forte!" },
+  { name:"Josh", model:"npcMan2", tint:{ Purple:"#2fa36b", LightBlue:"#22313f", Hair:"#2a1d14" }, h:1.80, en:"Hey! I'm having a rest. The beach is the best place for it!", it:"Ehi! Mi sto riposando: la spiaggia e' il posto migliore!" } ];
+const RV_BUY_CFG=[ { name:"Ben", model:"npcMan", tint:{ Purple:"#d65a3c", LightBlue:"#2b2f36", Hair:"#3a2a1c" }, h:1.76 },
+  { name:"Emma", model:"npcWoman", tint:{ Purple:"#7a5cc9", LightBlue:"#2a2d33", Hair:"#7a4b2a" }, h:1.65 },
+  { name:"Mr. Hall", model:"npcMan2", tint:{ Purple:"#40607a", LightBlue:"#c9c0ad", Hair:"#bdbdbd" }, h:1.78 } ];
+function rvLifeDay(){ try{ return townOpen() && !isNightNow(); }catch(e){ return true; } }
+function rvLifeTick(){
+  const now=performance.now(), dt=Math.min(0.05,engine.getDeltaTime()/1000);
+  try{ _rvBuyStep(dt); }catch(e){ console.warn("[river] cliente",e); }
+  if(now-RV_LIFE.t<1000) return; RV_LIFE.t=now;
+  const P=player.position; let inZ=false; try{ inZ=!!(RIVER.zone_ && RIVER.zone(P.x,P.z)); }catch(e){}
+  if(!inZ) return;
+  try{ _rvLieTick(); }catch(e){ console.warn("[river] bagnanti",e); }
+  try{ _rvBuyTick(now); }catch(e){ console.warn("[river] clienti",e); } }
+/* ---- i bagnanti ---- */
+function _rvLieTick(){
+  const day=rvLifeDay(), P=player.position, L=BENCHES.filter(b=>b.kind==="lounger"); if(!L.length) return;
+  if(day && !RV_LIFE.lieQ){
+    /* quattro sdraio per la giornata (lo stesso giorno sempre le stesse) */
+    const dk=new Date().toDateString(); let h=7; for(let i=0;i<dk.length;i++) h=(h*31+dk.charCodeAt(i))>>>0;
+    const key=i=>((i+1)*2654435761+h)>>>0;
+    const idx=L.map((b,i)=>i).sort((a,b)=>key(a)%9973-key(b)%9973).slice(0,RV_LIE_CFG.length);
+    RV_LIFE.lieQ=idx.map((k,i)=>({ b:L[k], c:RV_LIE_CFG[i] })); }
+  /* una persona per giro (spawnNPC costa): la si crea gia' sdraiata e spenta */
+  if(RV_LIFE.lieQ && RV_LIFE.lieQ.length){ const q=RV_LIFE.lieQ.shift(); if(!q.b.npcBusy && BSIT.b!==q.b){ const n=_rvLieMake(q.b,q.c); if(n) RV_LIFE.lie.push({ n, b:q.b, on:false }); } return; }
+  RV_LIFE.lie.forEach(e=>{ const want=day && BSIT.b!==e.b; if(want===e.on) return;
+    if(Math.hypot(P.x-e.b.x,P.z-e.b.z)<(RV_LIFE.near==null?35:RV_LIFE.near)) return;
+    e.on=want; e.b.npcBusy=want; e.n.carrier.setEnabled(want); }); }
+function _rvLieMake(b,c){
+  const Ln=b.lines[0]; if(!Ln) return null;
+  const face=Math.atan2(Ln.fx,Ln.fz);
+  const n=spawnNPC({ id:"rv_lie_"+c.name.replace(/\W/g,""), name:c.name, sub:"On the beach", area:"town", model:containers[c.model]?c.model:"npcMan", tint:c.tint, height:c.h, x:Ln.cx, z:Ln.cz, face, watch:false, snap:false, radius:2.2,
+    prompt:'Press <b>P</b> to talk to <b>'+c.name+'</b>',
+    interact:npc=>{ let gr={ en:"", it:"" }; try{ gr=npcGreet(npc); npcTouch(npc); }catch(e){} npc.metPlayer=true;
+      DialogueBox.open({ npc, icon:"\u{1F3D6}️", sub:"On the beach", autoSpeak:true, text:greetJoin(gr.en,c.en), italian:greetJoin(gr.it,c.it), buttons:[{ label:"Enjoy the sun!", cls:"primary", act:()=>{} }] }); } });
+  if(!n) return null; n.__paxLook=true;
+  n.carrier.position.y=Ln.seatY-0.368; n.carrier.computeWorldMatrix(true);   /* la sabbia (BEACH_Y) */
+  npcSitAt(n,Ln.cx,Ln.cz,face,Ln.seatY,Ln.seatY,Ln.hip||0,_loungeArms(null));
+  n.carrier.setEnabled(false); return n; }
+/* ---- i clienti dei chioschi ---- */
+function _rvKiosks(){ const out=[];
+  (typeof RV_GELATOS!=="undefined"?RV_GELATOS:[]).forEach(K=>{ if(K.npc && K.hand) out.push({ K, gel:true }); });
+  (typeof RV_HOTDOGS!=="undefined"?RV_HOTDOGS:[]).forEach(K=>{ if(K.npc && K.hand) out.push({ K, gel:false }); });
+  return out; }
+function _rvBuyTick(now){
+  if(RV_LIFE.buyer && RV_LIFE.buyer.st!=="off") return;
+  if(!RV_LIFE.buyT){ RV_LIFE.buyT=now+8000+Math.random()*12000; return; }
+  if(now<RV_LIFE.buyT || !townOpen()) return;
+  const P=player.position, ks=_rvKiosks().filter(o=>{ const s=o.K.hand.spot, d=Math.hypot(P.x-s.x,P.z-s.z); return d<70 && d>3.5 && !_dlgOpen(); });
+  if(!ks.length){ RV_LIFE.buyT=now+5000; return; }
+  RV_LIFE.buyT=now+25000+Math.random()*35000;
+  const o=RV_LIFE.forceK?(ks.find(x=>x.K===RV_LIFE.forceK)||ks[0]):ks[Math.floor(Math.random()*ks.length)];
+  let B=RV_LIFE.buyer;
+  if(!B){ const c=RV_BUY_CFG[Math.floor(Math.random()*RV_BUY_CFG.length)];
+    const n=spawnNPC({ id:"rv_buyer", name:c.name, sub:"Customer", area:"town", model:containers[c.model]?c.model:"npcMan", tint:c.tint, height:c.h, x:o.K.hand.spot.x, z:o.K.hand.spot.z, face:0, watch:false, snap:false, radius:2.4,
+      prompt:'Press <b>P</b> to talk to <b>'+c.name+'</b>',
+      interact:npc=>{ const gel=RV_LIFE.buyer && RV_LIFE.buyer.gel; DialogueBox.open({ npc, icon:gel?"\u{1F366}":"\u{1F32D}", sub:"Customer", autoSpeak:true,
+        text:gel?"Hi! I'm getting an ice cream. It's my favourite snack by the river!":"Hi! I'm getting something to eat. I'm really hungry!",
+        italian:gel?"Ciao! Prendo un gelato: e' la mia merenda preferita al fiume!":"Ciao! Prendo qualcosa da mangiare: ho proprio fame!", buttons:[{ label:"Enjoy!", cls:"primary", act:()=>{} }] }); } });
+    if(!n) return; n.carrier.position.y=0.105;
+    B=RV_LIFE.buyer={ n, st:"off", W:null, item:null }; }
+  const W=RV_LIFE.W, K=o.K, s=K.hand.spot, side=Math.random()<0.5?1:-1, lp=(a,b)=>{ const q=W(a,b); return { x:q.x, y:0.105, z:q.z }; };
+  const fy=Math.atan2(K.hand.T.x-s.x,K.hand.T.z-s.z), st=lp(K.A+side*26,63.4);
+  Object.assign(B,{ K, gel:o.gel, side, fy, st:"in", hand:null });
+  B.W={ x:st.x, y:0.105, z:st.z, ry:0, k:0, sp:1.25, pts:[lp(K.A+side*1.2,62.9), { x:s.x, y:0.105, z:s.z, ry:fy }] };
+  B.n.carrier.position.set(st.x,0.105,st.z); B.n.carrier.setEnabled(true); _vbPlay(B.n,"Walk"); }
+function _rvBuyItem(B){
+  const MB=BABYLON.MeshBuilder, g=new BABYLON.TransformNode("rvBuyItem",scene);
+  const m=(hex)=>{ const k="rvBuyM"+hex; let mt=scene.getMaterialByName(k); if(!mt){ mt=new BABYLON.StandardMaterial(k,scene); mt.diffuseColor=BABYLON.Color3.FromHexString(hex); mt.specularColor=BABYLON.Color3.Black(); } return mt; };
+  if(B.gel){ const c=MB.CreateCylinder("rvBuyC",{ diameterTop:0.07, diameterBottom:0.01, height:0.13, tessellation:10 },scene); c.material=m("#d9a45b"); c.parent=g; c.position.y=0.03;
+    const sc=MB.CreateSphere("rvBuyS",{ diameter:0.075, segments:8 },scene); sc.material=m(["#f6a5b8","#6b3e26","#f7ecc8","#a8c66c"][Math.floor(Math.random()*4)]); sc.parent=g; sc.position.y=0.11; }
+  else { const bun=MB.CreateCapsule("rvBuyB",{ radius:0.028, height:0.17, tessellation:8 },scene); bun.material=m("#d9a45b"); bun.parent=g; bun.rotation.z=Math.PI/2; bun.position.y=0.04;
+    const sa=MB.CreateCapsule("rvBuyD",{ radius:0.016, height:0.19, tessellation:8 },scene); sa.material=m("#a3402c"); sa.parent=g; sa.rotation.z=Math.PI/2; sa.position.y=0.062; }
+  g.getChildMeshes(false).forEach(x=>{ x.isPickable=false; });
+  const ds=B.n.holder.getDescendants(false);
+  B.hand=ds.find(d=>/(^|_)Hand\.R$/.test(d.name))||ds.find(d=>/(^|_)(Wrist|Palm)\.R$/.test(d.name))||null;
+  return g; }
+function _rvBuyStep(dt){
+  const B=RV_LIFE.buyer; if(!B || B.st==="off") return;
+  const n=B.n, c=n.carrier, P=player.position;
+  if(B.item){ let p=null; if(B.hand){ _eatChain(B.hand); p=B.hand.getAbsolutePosition(); } if(!p) p=c.position.add(new BABYLON.Vector3(0,0.9,0)); B.item.position.set(p.x,p.y+0.02,p.z); B.item.rotation.y=c.rotation.y; }
+  const el=document.getElementById("quest-modal"), talking=!!(el && el.classList.contains("show") && el.__npc===n);
+  if(B.st==="pay"||B.st==="wait") return;
+  const W=B.W; if(!W) return;
+  if(talking){ if(!W.stop){ W.stop=true; _vbPlay(n,"Idle"); } const f=Math.atan2(P.x-c.position.x,P.z-c.position.z); c.rotation.y=f; n.baseYaw=f; return; }
+  if(W.stop){ W.stop=false; _vbPlay(n,"Walk"); }
+  /* il giocatore al banco: il cliente aspetta il suo turno a due passi */
+  if(B.st==="in" && W.k>=1){ const s=B.K.hand.spot; if(Math.hypot(P.x-s.x,P.z-s.z)<1.6 && Math.hypot(c.position.x-s.x,c.position.z-s.z)<3.2){ if(!W.hold){ W.hold=true; _vbPlay(n,"Idle"); } return; } }
+  if(W.hold){ W.hold=false; _vbPlay(n,"Walk"); }
+  const done=_vbStep(W,dt); c.position.set(W.x,W.y,W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;
+  if(!done) return;
+  if(B.st==="in"){ B.st="pay"; c.rotation.y=B.fy; n.baseYaw=B.fy; _vbPlay(n,"Idle");
+    const s=B.K.hand.spot, near=new BABYLON.Vector3(s.x,1.0,s.z);
+    _vbTap(n,near,()=>{ if(B.st!=="pay") return; B.st="wait";
+      setTimeout(()=>{ if(B.st!=="wait") return; try{ B.item=_rvBuyItem(B); }catch(e){ console.warn("[river] cliente cibo",e); }
+        const W2=RV_LIFE.W, lp=(a,b)=>{ const q=W2(a,b); return { x:q.x, y:0.105, z:q.z }; };
+        B.W={ x:c.position.x, y:0.105, z:c.position.z, ry:c.rotation.y, k:0, sp:1.2, pts:[lp(B.K.A-B.side*1.5,62.9), lp(B.K.A-B.side*34,63.4)] };
+        B.st="out"; _vbPlay(n,"Walk"); },2200); });
+    return; }
+  if(B.st==="out"){
+    /* se lo segui (sei a meno di 22 m) continua a camminare; poi esce di scena */
+    if(Math.hypot(P.x-c.position.x,P.z-c.position.z)<22){ W.ext=(W.ext||0)+20; const q=RV_LIFE.W(B.K.A-B.side*(34+W.ext),63.4); W.pts.push({ x:q.x, y:0.105, z:q.z }); return; }
+    c.setEnabled(false); if(B.item){ B.item.dispose(false,false); B.item=null; } B.st="off"; } }
+function _rvGelato(Z,W,hE,fx,fz,rx,rz,solid){ if(!RV_CLOSED.obs) RV_CLOSED.obs=scene.onBeforeRenderObservable.add(rvClosedTick);
+  if(!RV_LIFE.obs){ RV_LIFE.W=W; RV_LIFE.obs=scene.onBeforeRenderObservable.add(rvLifeTick); } RV_GELATOS.forEach(K=>{ try{ _rvGelatoOne(K,W,hE,solid); }catch(e){ console.warn("[river] gelateria "+K.id,e); } }); }
 function _rvGelatoK(npc){ return (npc && npc.__rvK) || RV_GELATO; }
 function _rvGelatoOne(K,W,hE,solid){
   if(K.npc) return;
