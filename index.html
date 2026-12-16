@@ -54776,7 +54776,8 @@ function salonCheck(npc,cut,col){
     italian:"Costa "+gbp(tot)+", hai "+gbp(moneyBal())+".", buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{} }] });
   SALON_SIT.book={ npc, cut, col, tot, rig:Look.rig() }; salonChairInter().enabled=true;
   try{ const C=_salonC(); NAV.target=new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); NAV.label="the chair"; }catch(e){}
-  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:"Lovely! Please sit down in the chair next to the hairdryer. Yara is coming.",
+  const busy=salonChairTaken();
+  DialogueBox.open({ npc, icon:"\u{1F4C5}", sub:"Receptionist", text:busy?"Lovely! The chair is busy right now. Please wait in line, Yara is with a classmate.":"Lovely! Please sit down in the chair next to the hairdryer. Yara is coming.",
     italian:"Vai alla poltrona vicino al casco (in fondo a sinistra) e premi P per sederti: arriva Yara. Si paga alla fine, qui da me.",
     buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] });
 }
@@ -54869,9 +54870,35 @@ function salonChairInter(){
     pos:()=>{ const C=_salonC(); return new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); },
     /* seduti la P riapre Yara: chi chiude la finestra a meta' taglio non
        resta bloccato sulla poltrona (da seduti non si cammina) */
-    prompt:()=>SALON_SIT.on?(SALON_SIT.resume?'✂️ Press <b>P</b> to <b>talk to Yara</b>':''):'✂️ Press <b>P</b> to <b>sit down</b> for your haircut',
+    prompt:()=>SALON_SIT.on?(SALON_SIT.resume?'✂️ Press <b>P</b> to <b>talk to Yara</b>':''):(salonChairTaken()?'⏳ A classmate is in the chair. Press <b>P</b> to <b>wait in line</b>':'✂️ Press <b>P</b> to <b>sit down</b> for your haircut'),
     interact:()=>{ if(SALON_SIT.on){ if(SALON_SIT.resume) SALON_SIT.resume(); return; } if(SALON_SIT.book) salonSitDown(); } });
   return SALON_SIT.inter; }
+/* 🪑 16 dic (Giacomo: «se un alunno sta gia' tagliando i capelli, gli altri
+   compagni non possono sedersi sopra ma devono fare la fila»). Con Presenza
+   accesa, se un compagno e' seduto sulla poltrona (classmateSeatedAt, la
+   stessa regola del diner) non ci si siede: si aspetta in fila nel punto di
+   attesa, a un paio di metri; appena si libera la freccia porta alla poltrona
+   e la P torna a farti sedere. Chi arriva per primo si siede. */
+function salonChairTaken(){
+  try{ if(SALON_SIT.on) return false; const C=_salonC(); if(!C || area!==UNIT_STYLE.area) return false;
+    return classmateSeatedAt(C.x+SALON_CHAIR.x,C.z+SALON_CHAIR.z,0.9); }catch(e){ return false; } }
+function salonWaitSpot(){ const C=_salonC(); if(!C) return null;
+  const c=[{x:1.1,z:0},{x:1.1,z:-1.0},{x:1.1,z:1.0},{x:1.8,z:0},{x:0,z:1.6}];
+  for(const o of c){ const x=C.x+SALON_CHAIR.x+o.x, z=C.z+SALON_CHAIR.z+o.z; try{ if(!blocked(x,z,0,true)) return new BABYLON.Vector3(x,0,z); }catch(e){} }
+  return new BABYLON.Vector3(C.x+SALON_CHAIR.x+1.1,0,C.z+SALON_CHAIR.z); }
+function salonQueueStart(){
+  if(SALON_SIT.wt) return;
+  const spot=salonWaitSpot();
+  try{ if(spot){ NAV.target=spot; NAV.label="Your place in the queue"; } }catch(e){}
+  try{ toast("\u{1F9CD} A classmate is getting a haircut: wait in line. · Un compagno si sta tagliando i capelli: aspetta in fila",4200); }catch(e){}
+  SALON_SIT.wt=setInterval(()=>{
+    if(area!==UNIT_STYLE.area || !SALON_SIT.book || SALON_SIT.on){ salonQueueStop(); return; }
+    if(!salonChairTaken()){ salonQueueStop();
+      try{ const C=_salonC(); NAV.target=new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); NAV.label="the chair"; }catch(e){}
+      try{ toast("\u{1F64B} It's your turn! Sit in the chair (P). · Tocca a te: siediti sulla poltrona (P)",5000); }catch(e){} }
+  },700); }
+function salonQueueStop(){ if(SALON_SIT.wt){ clearInterval(SALON_SIT.wt); SALON_SIT.wt=null; }
+  try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(e){} }
 /* il cappello posato: lo stesso oggetto di ACC_BUILD, senza scheletro, sulla
    seduta della sedia del casco (misurata) */
 function salonHatDown(id,colId){
@@ -55039,6 +55066,8 @@ const SALON_YARA_BACK=0.48;      // da dietro lo schienale arriva ai capelli (br
 /* sedersi: cappello sulla sedia del casco, l'anca sulla seduta, i piedi sul poggiapiedi */
 function salonSitDown(){
   const C=_salonC(); if(!C || SALON_SIT.on) return;
+  if(salonChairTaken()){ salonQueueStart(); return; }      // 16 dic: la poltrona e' occupata da un compagno: fila
+  salonQueueStop();
   try{ if(RIDE.on && rideSitPark()===false) return; }catch(e){}
   SALON_SIT.resume=null;
   const f=new BABYLON.Vector3(SALON_CHAIR.fx,0,SALON_CHAIR.fz).normalize(), S=new BABYLON.Vector3(C.x+SALON_CHAIR.x,0,C.z+SALON_CHAIR.z);
@@ -68771,7 +68800,7 @@ function standUpAll(){
   try{ if(typeof HSIT!=="undefined" && HSIT.on) homeStand(true); }catch(e){}         // 🏠 1 dic
   try{ if(typeof SUBSIT!=="undefined" && SUBSIT.on) subBenchStand(true); }catch(e){}
   try{ if(typeof LESSON!=="undefined" && LESSON.seated) lessonStand(true); }catch(e){}   // v306
-  try{ if(typeof SALON_SIT!=="undefined" && SALON_SIT.on) salonStand(true); }catch(e){}   // ✂️ 5 dic: la poltrona del parrucchiere
+  try{ if(typeof SALON_SIT!=="undefined" && SALON_SIT.on) salonStand(true); if(typeof salonQueueStop==="function") salonQueueStop(); }catch(e){}   // ✂️ 5 dic: la poltrona del parrucchiere
   try{ if(typeof SIT!=="undefined" && SIT.on) playerStand(); }catch(e){} }
 /* IL TAXI TI LASCIA DOVE COMPARE IL «PRESS E» (Giacomo, 1 ott: al campo
    sportivo si sbucava a 9 m dal cartello e il messaggio per cominciare la
