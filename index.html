@@ -88840,9 +88840,10 @@ function busBuild(){
   if(cv){ cv.addEventListener("pointerdown",e=>{ if(!BUS.ride) return; BUS.ptr={ on:true, x:e.clientX, y:e.clientY }; });
     window.addEventListener("pointermove",e=>{ if(!BUS.ride || !BUS.ptr.on) return; const dx=e.clientX-BUS.ptr.x, dy=e.clientY-BUS.ptr.y; BUS.ptr.x=e.clientX; BUS.ptr.y=e.clientY;
       if(BUS.pov){ BUS.look.y=Math.max(-POV_SEAT_TURN,Math.min(POV_SEAT_TURN,BUS.look.y+dx*0.006)); BUS.look.p=Math.max(-0.7,Math.min(0.6,BUS.look.p-dy*0.004)); }
+      else if(busAtDoor()){ BUS.inA-=dx*0.007; BUS.inB=Math.max(0.45,Math.min(1.45,BUS.inB-dy*0.005)); }
       else { BUS.orb.a-=dx*0.007; BUS.orb.b=Math.max(0.35,Math.min(1.5,BUS.orb.b-dy*0.005)); } });
     const up=()=>{ BUS.ptr.on=false; }; window.addEventListener("pointerup",up); window.addEventListener("pointercancel",up);
-    cv.addEventListener("wheel",e=>{ if(!BUS.ride || BUS.pov) return; BUS.orb.r=Math.max(6,Math.min(34,BUS.orb.r*(e.deltaY>0?1.08:0.93))); },{ passive:true }); } }
+    cv.addEventListener("wheel",e=>{ if(!BUS.ride || BUS.pov) return; if(busAtDoor()){ BUS.inR=Math.max(3,Math.min(16,BUS.inR*(e.deltaY>0?1.08:0.93))); return; } BUS.orb.r=Math.max(6,Math.min(34,BUS.orb.r*(e.deltaY>0?1.08:0.93))); },{ passive:true }); } }
 /* un posto libero sul giro (nessuno entro 14 m, fuori dalle rotonde d'incrocio) */
 function busLoopFree(s){ const tc=BUS.tc;
   for(let t=0;t<60;t++){ const p=carLoopPos(tc,s);
@@ -89313,7 +89314,7 @@ function busBoard(where){
   BUS.cam={ a:camera.alpha, b:camera.beta, r:camera.radius, lr:camera.lowerRadiusLimit, ur:camera.upperRadiusLimit, lb:camera.lowerBetaLimit, ub:camera.upperBetaLimit, minZ:camera.minZ };
   try{ camera.detachControl(); }catch(e){}
   camera.lowerRadiusLimit=0.01; camera.upperRadiusLimit=60; camera.lowerBetaLimit=0.05; camera.upperBetaLimit=3.0;
-  BUS.orb={ a:0.9, b:1.12, r:13 }; BUS.lastH=busH(); BUS.pov=false; BUS.snap=true;
+  BUS.orb={ a:0.9, b:1.12, r:13 }; if(BUS.inA==null){ BUS.inA=0; BUS.inB=1.0; BUS.inR=9; } BUS.clr=null; BUS.lastH=busH(); BUS.pov=false; BUS.snap=true;
   const w=busW2L(player.position); Object.assign(BUS.pl,{ x:w.x, z:w.z, y:null, ry:player.rotation.y-busH(), out:true });
   if(where==="river") try{ _rvPrebuild(-1); }catch(e){}
   else try{ _rvPrebuild(1); }catch(e){}
@@ -89400,7 +89401,15 @@ function busPov(on){
   toast(BUS.pov?"\u{1F441}️ From your seat — drag (or ← →) to look around, O to go out":"\u{1F68C} Outside view — drag to turn around the bus, wheel to zoom, O to look out of the window");
   return BUS.pov; }
 /* alpha della camera (ArcRotate) che sta fuori dalla porta: dal bersaglio verso il lato lx (-1/+1) del veicolo */
-function _doorAlpha(L2W,lx){ const a=L2W(0,0,0), b=L2W(lx,0,0); return Math.atan2(b.z-a.z,b.x-a.x); }
+function _doorAlpha(L2W,lx,lz){ const a=L2W(0,0,0), b=L2W(lx,0,lz||0); return Math.atan2(b.z-a.z,b.x-a.x); }
+function busAtDoor(){ return BUS.ride && (BUS.pst==="in"||BUS.pst==="pay"||BUS.pst==="paying"||BUS.pst==="out"); }
+/* quanto puo' stare lontana la camera senza che nulla si metta fra lei e il giocatore (un raggio ogni 4 fotogrammi) */
+function busDoorClear(t,a,b,r){ const C=BUS.clr||(BUS.clr={ k:0, r:r });
+  if((C.k++)%4) return Math.min(C.r,r);
+  const d=new BABYLON.Vector3(Math.cos(a)*Math.sin(b),Math.cos(b),Math.sin(a)*Math.sin(b));
+  let hit=null; try{ hit=scene.pickWithRay(new BABYLON.Ray(t.add(d.scale(0.6)),d,r),m=>m.isEnabled() && m.isVisible && (m.visibility==null||m.visibility>0.3) && m.getTotalVertices()>0
+      && !(m.material && m.material.alpha<0.5) && !m.isDescendantOf(BUS.root) && !(typeof avatarRoot!=="undefined" && m.isDescendantOf(avatarRoot)) && !/^(sky|tnVeil)/i.test(m.name),false); }catch(e){}
+  C.r=(hit && hit.hit)?Math.max(2.2,hit.distance+0.6-0.35):r; return Math.min(C.r,r); }
 function busRideTick(dt){
   busWalkTick(dt); busPlFollow();
   const h=busH(), r=BUS.root;
@@ -89409,12 +89418,19 @@ function busRideTick(dt){
     const e=busL2W(BUS.pl.x,BUS.UP+BUS.eye,BUS.pl.z+0.08);
     camera.setTarget(e,false,false,true); camera.radius=0.05; camera.alpha=tlSkyCamAlpha(h+BUS.look.y); camera.beta=Math.PI/2-0.05+BUS.look.p; }
   else {
-    if(keys["arrowleft"]) BUS.orb.a+=1.4*dt; if(keys["arrowright"]) BUS.orb.a-=1.4*dt;
-    const inside=BUS.pst==="in"||BUS.pst==="pay"||BUS.pst==="paying"||BUS.pst==="out", tgt=inside?player.position.add(new BABYLON.Vector3(0,1.3,0)):r.position.add(new BABYLON.Vector3(0,2.6,0));
+    const inside=busAtDoor(), tgt=inside?player.position.add(new BABYLON.Vector3(0,1.3,0)):r.position.add(new BABYLON.Vector3(0,2.6,0));
+    if(inside){ if(keys["arrowleft"]) BUS.inA+=1.4*dt; if(keys["arrowright"]) BUS.inA-=1.4*dt; }
+    else { if(keys["arrowleft"]) BUS.orb.a+=1.4*dt; if(keys["arrowright"]) BUS.orb.a-=1.4*dt; }
     /* 14 dic (Giacomo: «quando entro o scendo da treno o bus, la visuale deve essere sempre quella davanti alla porta»): a piedi dentro/fuori la camera sta fuori dalla porta (lato -x del bus), rivolta verso di essa */
-    const wa=inside?_doorAlpha(busL2W,-1):tlSkyCamAlpha(h)+BUS.orb.a, f=1-Math.exp(-dt*2.6), wr=inside?Math.min(BUS.orb.r,9):BUS.orb.r;
-    if(BUS.snap){ camera.setTarget(tgt,false,false,true); camera.alpha=wa; camera.radius=wr; if(inside) camera.beta=Math.min(BUS.orb.b,1.3); BUS.snap=false; }
-    else { camera.alpha+=(tlAngTo(camera.alpha,wa)-camera.alpha)*f; camera.beta+=(BUS.orb.b-camera.beta)*f; camera.radius+=(wr-camera.radius)*f;
+    /* 16 dic (Giacomo: «l'animazione quando sale in bus ... fai in modo che si possa girare la prospettiva»): alla porta
+       la camera parte di tre quarti, dal lato del marciapiede verso il muso e piu' in alto (prima stava di fianco, dietro
+       alberi, cartelloni e vetrine), si gira trascinando o con le frecce (anche dal lato della strada) e la rotella
+       avvicina; se qualcosa si mette in mezzo (albero, palo, vetrina) la camera si fa avanti invece di guardarci attraverso */
+    const pin=inside && !BUS.pl.out;   // gia' dentro (al lettore): la camera guarda dal parabrezza, si vedono te, il lettore e la scala
+    const wa=inside?(pin?_doorAlpha(busL2W,0.25,1):_doorAlpha(busL2W,-1,0.75))+BUS.inA:tlSkyCamAlpha(h)+BUS.orb.a, f=1-Math.exp(-dt*2.6), wb=inside?(pin?Math.max(1.36,BUS.inB):BUS.inB):BUS.orb.b,
+          wr=inside?busDoorClear(tgt,wa,wb,pin?Math.min(BUS.inR,3.0):BUS.inR):BUS.orb.r;
+    if(BUS.snap){ camera.setTarget(tgt,false,false,true); camera.alpha=wa; camera.radius=wr; if(inside) camera.beta=wb; BUS.snap=false; }
+    else { camera.alpha+=(tlAngTo(camera.alpha,wa)-camera.alpha)*f; camera.beta+=(wb-camera.beta)*f; camera.radius+=(wr-camera.radius)*Math.min(1,f*(wr<camera.radius?4:1));
       camera.setTarget(BABYLON.Vector3.Lerp(camera.target,tgt,Math.min(1,f*3)),false,false,true); } }
   BUS.kmh=Math.round(BUS.v*3.6);
   try{ SFX.ev(Math.min(1,BUS.v/22)*0.7,false); }catch(e){}
