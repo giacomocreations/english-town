@@ -54870,7 +54870,7 @@ function salonChairInter(){
     pos:()=>{ const C=_salonC(); return new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); },
     /* seduti la P riapre Yara: chi chiude la finestra a meta' taglio non
        resta bloccato sulla poltrona (da seduti non si cammina) */
-    prompt:()=>SALON_SIT.on?(SALON_SIT.resume?'✂️ Press <b>P</b> to <b>talk to Yara</b>':''):(salonChairTaken()?'⏳ A classmate is in the chair. Press <b>P</b> to <b>wait in line</b>':'✂️ Press <b>P</b> to <b>sit down</b> for your haircut'),
+    prompt:()=>SALON_SIT.on?(SALON_SIT.resume?'✂️ Press <b>P</b> to <b>talk to Yara</b>':''):((salonChairTaken()||(SALON_SIT.tk&&salonQueueIdx()>0))?'⏳ A classmate is in the chair. Press <b>P</b> to <b>wait in line</b>':'✂️ Press <b>P</b> to <b>sit down</b> for your haircut'),
     interact:()=>{ if(SALON_SIT.on){ if(SALON_SIT.resume) SALON_SIT.resume(); return; } if(SALON_SIT.book) salonSitDown(); } });
   return SALON_SIT.inter; }
 /* 🪑 16 dic (Giacomo: «se un alunno sta gia' tagliando i capelli, gli altri
@@ -54882,22 +54882,41 @@ function salonChairInter(){
 function salonChairTaken(){
   try{ if(SALON_SIT.on) return false; const C=_salonC(); if(!C || area!==UNIT_STYLE.area) return false;
     return classmateSeatedAt(C.x+SALON_CHAIR.x,C.z+SALON_CHAIR.z,0.9); }catch(e){ return false; } }
-function salonWaitSpot(){ const C=_salonC(); if(!C) return null;
-  const c=[{x:1.1,z:0},{x:1.1,z:-1.0},{x:1.1,z:1.0},{x:1.8,z:0},{x:0,z:1.6}];
-  for(const o of c){ const x=C.x+SALON_CHAIR.x+o.x, z=C.z+SALON_CHAIR.z+o.z; try{ if(!blocked(x,z,0,true)) return new BABYLON.Vector3(x,0,z); }catch(e){} }
-  return new BABYLON.Vector3(C.x+SALON_CHAIR.x+1.1,0,C.z+SALON_CHAIR.z); }
+/* la fila: i compagni in attesa (numero d'arrivo mandato via Presenza, «,q») piu' te, in ordine di arrivo */
+function salonQueueList(){
+  const L=[]; try{ if(typeof Presenza!=="undefined" && Presenza.acceso) Presenza.codaSalone().forEach(q=>L.push({ key:q.key, tk:q.tk })); }catch(e){}
+  L.push({ me:true, key:(typeof Presenza!=="undefined" && Presenza.io)||"~", tk:SALON_SIT.tk||Math.round(Date.now()/100) });
+  L.sort((a,b)=>(a.tk-b.tk)||(a.key<b.key?-1:a.key>b.key?1:0));
+  return L; }
+function salonQueueIdx(){ const L=salonQueueList(); return L.findIndex(q=>q.me); }
+/* i posti d'attesa: uno ogni 0,9 m lungo la parete accanto alla poltrona, il primo vicino alla poltrona */
+function salonWaitSpot(k){ const C=_salonC(); if(!C) return null; const L=[];
+  for(let d=0; d<30 && L.length<=k*2; d++){ const x=C.x+SALON_CHAIR.x+1.25+d*0.45, z=C.z+SALON_CHAIR.z+0.2;
+    let bad=false; try{ bad=blocked(x,z,0,true); }catch(e){}
+    if(!bad) L.push(new BABYLON.Vector3(x,0,z)); }
+  return L[Math.min(k*2,L.length-1)]||null; }
+function salonQueueNav(i){
+  try{ const sp=salonWaitSpot(i); if(sp){ NAV.target=sp; NAV.label="Your place in the queue"; } }catch(e){} }
 function salonQueueStart(){
+  if(!SALON_SIT.tk) SALON_SIT.tk=Math.round(Date.now()/100);       // il numero d'arrivo: chi e' prima si siede prima
   if(SALON_SIT.wt) return;
-  const spot=salonWaitSpot();
-  try{ if(spot){ NAV.target=spot; NAV.label="Your place in the queue"; } }catch(e){}
-  try{ toast("\u{1F9CD} A classmate is getting a haircut: wait in line. · Un compagno si sta tagliando i capelli: aspetta in fila",4200); }catch(e){}
+  SALON_SIT.turnT=0; SALON_SIT.wi=-1;
   SALON_SIT.wt=setInterval(()=>{
     if(area!==UNIT_STYLE.area || !SALON_SIT.book || SALON_SIT.on){ salonQueueStop(); return; }
-    if(!salonChairTaken()){ salonQueueStop();
-      try{ const C=_salonC(); NAV.target=new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); NAV.label="the chair"; }catch(e){}
-      try{ toast("\u{1F64B} It's your turn! Sit in the chair (P). · Tocca a te: siediti sulla poltrona (P)",5000); }catch(e){} }
-  },700); }
+    const i=salonQueueIdx(), taken=salonChairTaken();
+    if(i!==SALON_SIT.wi){ const prima=SALON_SIT.wi; SALON_SIT.wi=i;
+      if(i>0 || taken) salonQueueNav(Math.max(0,i));
+      try{ if(i>0) toast("\u{1F9CD} In the queue: "+(i===1?"one person":i+" people")+" before you. · Sei in fila: prima di te "+(i===1?"c'è una persona":"ci sono "+i+" persone"),3600);
+        else if(taken && prima<0) toast("\u{1F9CD} A classmate is getting a haircut: you're next. · Un compagno si sta tagliando i capelli: sei il prossimo",3600); }catch(e){} }
+    if(i===0 && !taken){
+      if(!SALON_SIT.turnT){ SALON_SIT.turnT=Date.now();
+        try{ const C=_salonC(); NAV.target=new BABYLON.Vector3(C.x+SALON_CHAIR.x+0.6,0,C.z+SALON_CHAIR.z); NAV.label="the chair"; }catch(e){}
+        try{ toast("\u{1F64B} It's your turn! Sit in the chair (P). · Tocca a te: siediti sulla poltrona (P)",5000); }catch(e){} }
+      else if(Date.now()-SALON_SIT.turnT>30000){ salonQueueStop(true); try{ toast("The queue moved on. · Hai perso il turno: la fila è andata avanti",3500); }catch(e){} }
+    } else SALON_SIT.turnT=0;
+  },600); }
 function salonQueueStop(){ if(SALON_SIT.wt){ clearInterval(SALON_SIT.wt); SALON_SIT.wt=null; }
+  SALON_SIT.tk=0; SALON_SIT.wi=-1;
   try{ if(NAV.label==="Your place in the queue"){ NAV.target=null; NAV.label=""; } }catch(e){} }
 /* il cappello posato: lo stesso oggetto di ACC_BUILD, senza scheletro, sulla
    seduta della sedia del casco (misurata) */
@@ -55066,7 +55085,8 @@ const SALON_YARA_BACK=0.48;      // da dietro lo schienale arriva ai capelli (br
 /* sedersi: cappello sulla sedia del casco, l'anca sulla seduta, i piedi sul poggiapiedi */
 function salonSitDown(){
   const C=_salonC(); if(!C || SALON_SIT.on) return;
-  if(salonChairTaken()){ salonQueueStart(); return; }      // 16 dic: la poltrona e' occupata da un compagno: fila
+  /* 16 dic: poltrona occupata da un compagno, o altri in fila prima di te: si aspetta il proprio turno */
+  if(salonChairTaken() || salonQueueIdx()>0){ salonQueueStart(); try{ const i=salonQueueIdx(); salonQueueNav(Math.max(0,i)); }catch(e){} return; }
   salonQueueStop();
   try{ if(RIDE.on && rideSitPark()===false) return; }catch(e){}
   SALON_SIT.resume=null;
@@ -104064,6 +104084,7 @@ const Presenza=(function(){
     { const a=_inAutoCampo(); if(a) q+=a; }                             // 🚗 v616: sale o scende dalla sua auto
     { const r=_garaCampo(); if(r && (q+r).length<=48) q+=r; }           // 🏁 16 dic: la gara verso il fiume
     { const g=_gtCampo(); if(g) q+=g; }                                   // 🌿 v625: i tavoli del suo gruppo
+    { const sq=_salonCodaCampo(); if(sq && (q+sq).length<=48) q+=sq; }    // 16 dic: sono in fila alla poltrona dello Style Salon
     q=(iv && (q+iv).length<=48)?q+iv:q;
     { const tc=_turnoCampo(); if(tc && (q+tc).length<=48) q+=tc; }       // 13 dic: sono di turno
     return q;
@@ -104071,6 +104092,11 @@ const Presenza=(function(){
   /* 13 dic (Giacomo: «far servire gli alunni da compagni in ogni lavoro»): chi e' di turno
      lo dice ai compagni con «,u<lavoro>» in coda a `p` (d = diner). I client vecchi lo ignorano. */
   function _turnoCampo(){ return mioTurno?(",u"+mioTurno):""; }
+  /* 16 dic (Giacomo: «una vera fila: chi arriva prima si siede prima»): chi aspetta la poltrona dello
+     Style Salon manda «,q» + il suo numero d'arrivo (secondi, base 36). L'ordine e' quello dei numeri
+     (a parita': la chiave del compagno), uguale su tutti gli schermi. I client vecchi lo ignorano. */
+  function _salonCodaCampo(){ try{ return (typeof SALON_SIT!=="undefined" && SALON_SIT.tk && area===UNIT_STYLE.area)?(",q"+SALON_SIT.tk.toString(36)):""; }catch(e){ return ""; } }
+  function codaSalone(){ const o=[]; for(const k in peers){ const e=peers[k]; if(!e || !e.sq || _zv(e)!==area) continue; o.push({ key:k, tk:e.sq }); } return o; }
   /* 🌿 v625 (Giacomo: «se uno prenota per piu' compagni, gli altri vengono
      fatti sedere agli altri tavoli»): chi ha prenotato per un gruppo ed e'
      in sala manda i tavoli del gruppo («,g» + gli indici, es. «,g45»). Il
@@ -104111,7 +104137,7 @@ const Presenza=(function(){
     if(!isFinite(x)||!isFinite(z)) return null;
     const m=/^s(-?\d{1,4})_(-?\d{1,4})([db]?)(c?)$/.exec(p[4]||"");
     /* dal sesto campo in poi: il cameriere (w...) e il tavolo (o... / c..., v309) */
-    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg=""; let tu=""; let rc=null;
+    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg=""; let tu=""; let rc=null; let sq=0;
     for(let i=4;i<p.length;i++){ const f=p[i]||""; let mm;
       if(!iv && (mm=/^i([0-9a-z]{1,8})$/.exec(f))){ iv=parseInt(mm[1],36)*SK_CYCLE; continue; }   // v309e: l'invito alla crew
       if(!ij && (mm=/^j([0-9a-z]{1,8})$/.exec(f))){ ij=parseInt(mm[1],36)*SK_CYCLE; continue; }   // 🛹 l'invito allo skate
@@ -104120,6 +104146,7 @@ const Presenza=(function(){
       if(!rc && (mm=/^r([ob])([0-9a-z]{1,3}|F)$/.exec(f))){ rc={ d:mm[1], g:mm[2]==="F"?-1:parseInt(mm[2],36)*10 }; continue; }   // 🏁 la gara verso il fiume
       if(!au && (mm=/^a([12])$/.exec(f))){ au=+mm[1]; continue; }                                  // 🚗 v616: nella sua auto
       if(!gg && (mm=/^g([0-7]{1,4})$/.exec(f))){ gg=mm[1]; continue; }                             // 🌿 v625: i tavoli del suo gruppo
+      if(!sq && (mm=/^q([0-9a-z]{5,8})$/.exec(f))){ sq=parseInt(mm[1],36)||0; continue; }            // 16 dic: in fila al salone
       if(!tu && (mm=/^u([a-zA-Z])$/.exec(f))){ tu=mm[1]; continue; }                                  // 13 dic: di turno al lavoro (d = diner)
       if(i<5) continue;
       if(!w && (mm=/^w(-?\d{1,4}(?:\.\d)?):(-?\d{1,4}(?:\.\d)?)$/.exec(f))) w=mm;
@@ -104127,7 +104154,7 @@ const Presenza=(function(){
       else if(!ta && (mm=/^c([0-7])([0-4])([0-4])([0-4])([01-])$/.exec(f))) ta={ k:"c", c:mm[1]+mm[2]+mm[3]+mm[4], cur:mm[5] }; }
     const d=/^d(\d{1,3})$/.exec(p[4]||"");            // v304: balla (fase in centesimi di battito)
     const mz=/^m([hbmsStar])(\d{1,3})(?:@(\d{2,3}))?$/.exec(p[4]||""); // v309: i passi (mossa, battiti x10, @bpm dello schiocco)
-    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), turno:tu, ride:rv, rack:rk, auto:au, gt:gg, race:rc,
+    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), turno:tu, ride:rv, rack:rk, auto:au, gt:gg, race:rc, sq:sq,
              balla:d?{ ph:+d[1]/100 }:null,
              mossa:mz?{ mv:_MOSSA_DA[mz[1]], sdir:(mz[1]==="S"?-1:1), b:+mz[2]/10, bpm:mz[3]?+mz[3]:0 }:null,
              siede:m?{ seat:+m[1]/100, gy:+m[2]/100, eat:m[3]||"", c:!!m[4], ta:ta }:null,
@@ -104212,6 +104239,7 @@ const Presenza=(function(){
     e.auto=p.auto||0;                                  // 🚗 v616: Nelson 1 (1) / The Beast (2)
     e.race=p.race||null; if(e.race) e.raceT=ora;       // 🏁 16 dic: la gara verso il fiume
     e.rack=p.rack||null;                               // 🅿️ il suo monopattino nella rastrelliera
+    e.sq=p.sq||0;                                      // 16 dic: numero d'arrivo in fila al salone
     e.gt=p.gt||"";                                     // 🌿 v625: i tavoli del suo gruppo al Green Table
     /* v309: i passi; t = quando e' arrivato il campione, per far avanzare i battiti */
     e.mossa=p.mossa?Object.assign(p.mossa,{ t:ora }):null;
@@ -105494,7 +105522,7 @@ const Presenza=(function(){
       kB_al_minuto:Math.round(byteRic/1024/min*10)/10 };
   }
   return { avvia:avvia, avviaTutte:avviaTutte, spegni:spegni, chiudi:chiudi, tick:tick, pin:pin, stato:stato,
-           vicini:vicini, gruppiGT:gruppiGT, camerieri:camerieri, get io(){ return mio; },
+           vicini:vicini, codaSalone:codaSalone, gruppiGT:gruppiGT, camerieri:camerieri, get io(){ return mio; },
            hz:hz, dove:dove,
            /* porte aperte per il collaudo: sono funzioni pure o quasi, e
               provarle dal di fuori evita di riprodurre l'algoritmo nel test
