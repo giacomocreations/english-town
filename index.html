@@ -6474,7 +6474,7 @@ let _probeSig=-1, _probeSH=0;      // _probeSH: frame di attesa prima di ricalco
    (refreshShadowCasters scorre ~7000 mesh e sporca i materiali: in autostrada, con lo scenario che
    si carica a ogni pezzo, era il «scatta» di Giacomo, 15 dic) */
 function addShadowCastersFast(ms){ if(!shadowGen) return; const rl=shadowGen.getShadowMap().renderList; if(!rl) return;
-  const add=[]; for(let i=0;i<ms.length;i++){ const m=ms[i]; if(m && m.__cast===true && m.__occluder!==true && rl.indexOf(m)<0) add.push(m); }
+  const add=[]; for(let i=0;i<ms.length;i++){ const m=ms[i]; if(m && (m.__cast===true || m.__npcCast===true) && m.__occluder!==true && rl.indexOf(m)<0) add.push(m); }
   if(add.length) rl.push(...add); }
 function refreshShadowCasters(){ if(!shadowGen) return;
   const rl=shadowGen.getShadowMap().renderList; rl.length=0;
@@ -88092,9 +88092,9 @@ function _rvPrebuild(dir){
   RIVER.ch.forEach(e=>{ while(e.k<e.cnt) _rvScen(e); }); RIVER.preDir=dir; }
 function _rvDepartTown(P){
   const C=AUTO.car; if(!C) return; RIVER.P_=P; RIVER.back=false;
-  const R=tlAutoRoute(RV_EXIT,null);
+  let R=tlAutoRoute(RV_EXIT,null);
   if(!R){ toast("⚠️ "+tlAutoName()+": no route."); tlAutoAsk(); return; }
-  R.river=true; RIVER.R=R;
+  R.river=true; R=_rvBestEntry(R); RIVER.R=R;
   try{ _rvPrebuild(1); }catch(e){ console.warn("[river] pezzi",e); } _rvClearRamp();
   _tlAutoGoNow(P,R);
   /* chi guida e' il traffico; qui si guarda solo quando l'auto passa dal lato sud-ovest della rotonda */
@@ -88117,16 +88117,50 @@ function _rvExitLoops(){ if(RIVER.exL) return RIVER.exL;
   RIVER.exL=TRAFFIC_LOOPS.filter(L=>{ _loopMeta(L); for(let i=0;i<L.length;i++){ const A=L[i], B=L[(i+1)%L.length];
     if(Math.hypot(A[0]-RV_EXIT.x,A[1]-RV_EXIT.z)<1.6 && (B[0]-A[0])/L.seg[i]<-0.8) return true; } return false; });
   return RIVER.exL; }
+/* 16 dic (Giacomo: «il percorso della macchina verso l'autostrada non e' diretto, fa giri in piu'»): i giri sono a senso unico
+   e dallo stallo l'uscita puo' essere appena «dietro» → quasi un giro intero (410 m per 50 m in linea d'aria). Si calcola UNA volta
+   la distanza (in metri di strada) da ogni vertice di ogni giro all'uscita RV_EXIT, passando da un giro all'altro dove
+   hanno un vertice in comune con la stessa direzione; _rvSwitchLoop cambia giro appena ce n'e' uno che accorcia. */
+function _rvDistField(){ if(RIVER.dF) return RIVER.dF;
+  const LS=TRAFFIC_LOOPS; LS.forEach(_loopMeta); const D=LS.map(L=>new Float32Array(L.length).fill(1e9)), tr=[];   // tr[li][i] = [[lj,j],...]
+  /* griglia da 1 m per cercare i vertici vicini (stessa regola di __find: entro 0,6 m e stessa direzione) senza scorrere tutto */
+  const G=LS.map(L=>{ const m=new Map(); L.forEach((p,i)=>{ const k=Math.floor(p[0])+","+Math.floor(p[1]); let a=m.get(k); if(!a){ a=[]; m.set(k,a); } a.push(i); }); return m; });
+  const fnd=(lj,x,z,ux,uz)=>{ const L2=LS[lj], cx=Math.floor(x), cz=Math.floor(z); let best=-1, bd=0.6;
+    for(let a=-1;a<=1;a++) for(let c=-1;c<=1;c++){ const arr=G[lj].get((cx+a)+","+(cz+c)); if(!arr) continue;
+      for(const i of arr){ const d=Math.hypot(L2[i][0]-x,L2[i][1]-z); if(d>=bd) continue; const b2=L2[(i+1)%L2.length]; if(((b2[0]-L2[i][0])*ux+(b2[1]-L2[i][1])*uz)/L2.seg[i]<0.8) continue; bd=d; best=i; } }
+    return best; };
+  LS.forEach((L,li)=>{ const n=L.length; tr[li]=[]; for(let i=0;i<n;i++){ const B=L[(i+1)%n], ux=(B[0]-L[i][0])/L.seg[i], uz=(B[1]-L[i][1])/L.seg[i], o=[];
+      LS.forEach((L2,lj)=>{ if(lj===li) return; const j=fnd(lj,L[i][0],L[i][1],ux,uz); if(j>=0) o.push([lj,j]); }); tr[li][i]=o;
+      if(Math.hypot(L[i][0]-RV_EXIT.x,L[i][1]-RV_EXIT.z)<1.6 && ux<-0.8) D[li][i]=0; } });
+  for(let it=0;it<400;it++){ let ch=false;
+    LS.forEach((L,li)=>{ const n=L.length; for(let i=n-1;i>=0;i--){ const nx=D[li][(i+1)%n]+L.seg[i]; if(nx<D[li][i]-1e-4){ D[li][i]=nx; ch=true; }
+        for(const [lj,j] of tr[li][i]) if(D[lj][j]+4<D[li][i]-1e-4){ D[li][i]=D[lj][j]+4; ch=true; } } });      // cambiare giro costa 4 m: niente rimbalzi a costo zero
+    if(!ch) break; }
+  return RIVER.dF={ D, tr }; }
+setTimeout(()=>{ try{ _rvDistField(); }catch(e){ console.warn("[river] campo",e); } },25000);
 function _rvSwitchLoop(tc,R){
-  const EX=_rvExitLoops(); if(!EX.length || EX.indexOf(tc.loop)>=0) return;
-  const L=tc.loop, i=_tcSeg(tc,tc.s), A=L[i], B=L[(i+1)%L.length], ux=(B[0]-A[0])/L.seg[i], uz=(B[1]-A[1])/L.seg[i], p=carLoopPos(tc,tc.s);
-  for(const L2 of EX){ const j=L2.__find(p[0],p[1],ux,uz,0.6); if(j<0) continue;
-    const P=L2[j], Q=L2[(j+1)%L2.length], sg=L2.seg[j], vx=(Q[0]-P[0])/sg, vz=(Q[1]-P[1])/sg;
-    const t=Math.max(0,Math.min(sg-0.001,(p[0]-P[0])*vx+(p[1]-P[1])*vz)), s2=L2.L[j]+t;
-    let di=0, dd=1e9; for(let k=0;k<L2.length;k++){ const d=Math.hypot(L2[k][0]-RV_EXIT.x,L2[k][1]-RV_EXIT.z); if(d<dd){ dd=d; di=k; } }
-    const cv=tc.cv, v=tc.v; _tcBind(tc,L2); tc.s=s2; tc.cv=cv; if(v!=null) tc.v=v; tc.stopS=null;
-    try{ R.L=L2; R.ei=j; R.di=di; R.len=(L2.L[di]-L2.L[j]+L2.tot)%L2.tot; R.pts=tlAutoPts(R); }catch(e){}
-    return; } }
+  const F=_rvDistField(), L=tc.loop, li=TRAFFIC_LOOPS.indexOf(L); if(li<0) return;
+  const i=_tcSeg(tc,tc.s), n=L.length;
+  /* a 15 m/s l'auto salta qualche vertice (passo ~0,5 m) fra un fotogramma e l'altro: si guardano solo quelli fatti dall'ultima volta
+     (mai quelli dietro, se no si rimbalza fra due giri equivalenti) */
+  let a=(tc.__swL===L && tc.__swI!=null)?(tc.__swI+1)%n:i, cnt=((i-a+n)%n)+1; if(cnt>10){ a=(i-9+n)%n; cnt=10; }
+  tc.__swL=L; tc.__swI=i;
+  let bj=-1, bl=-1, bd=1e9, bv=i; for(let k=0;k<cnt;k++){ const v=(a+k)%n, cont=F.D[li][(v+1)%n]+L.seg[v]-0.5; for(const [lj,j] of F.tr[li][v]){ const dj=F.D[lj][j]; if(dj+4<cont && dj<bd){ bd=dj; bj=j; bl=lj; bv=v; } } }
+  if(bj<0) return;
+  const L2=TRAFFIC_LOOPS[bl], j=bj, sg=L2.seg[j], t=Math.max(0,Math.min(sg-0.001,tc.s-L.L[bv])), s2=L2.L[j]+t;
+  let di=0, dd=1e9; for(let k=0;k<L2.length;k++){ const d=Math.hypot(L2[k][0]-RV_EXIT.x,L2[k][1]-RV_EXIT.z); if(d<dd){ dd=d; di=k; } }
+  const cv=tc.cv, v=tc.v; _tcBind(tc,L2); tc.s=s2; tc.cv=cv; if(v!=null) tc.v=v; tc.stopS=null; tc.__swL=L2; tc.__swI=j;
+  try{ R.L=L2; R.ei=j; R.di=di; R.len=(L2.L[di]-L2.L[j]+L2.tot)%L2.tot; R.pts=tlAutoPts(R); }catch(e){} }
+/* dallo stallo: se un vertice di un giro vicino (entro 16 m, anche sulla corsia opposta) e' molto piu' vicino all'uscita
+   (in metri di strada) del punto d'ingresso normale, ci si immette li' (retromarcia + curva, come sempre) */
+function _rvBestEntry(R){
+  try{ if(AUTO.pickupFrom || !AUTO.car) return R; const F=_rvDistField(), q=AUTO.car.root.position; let best=null;
+    TRAFFIC_LOOPS.forEach((L2,lj)=>{ for(let i=0;i<L2.length;i++){ const h=Math.hypot(L2[i][0]-q.x,L2[i][1]-q.z); if(h>16) continue;
+      const c=F.D[lj][i]+2*h; if(!best || c<best.c) best={ c, lj, i }; } });
+    if(!best || best.c>R.len-60) return R;
+    const L2=TRAFFIC_LOOPS[best.lj]; let di=0, dd=1e9; for(let k=0;k<L2.length;k++){ const d=Math.hypot(L2[k][0]-RV_EXIT.x,L2[k][1]-RV_EXIT.z); if(d<dd){ dd=d; di=k; } }
+    return Object.assign({},R,{ L:L2, ei:best.i, di, len:(L2.L[di]-L2.L[best.i]+L2.tot)%L2.tot||L2.tot, shortcut:true });
+  }catch(e){ console.warn("[river] ingresso",e); return R; } }
 /* curva a mano con le ruote che girano (anche in retromarcia: rev) */
 function _rvCurve(P0,P1,P2,P3,T,rev,done){
   const tc=AUTO.car.tc, root=tc.root, t0=performance.now(); let prev=P0.clone();
@@ -88400,16 +88434,17 @@ function _htGuestGo(c){
     const Z=HT.Z, as=_htA(c.st), sd=as<0?-1:1, X=(a,b)=>{ const q=Z.W(a,b); return [q.x,q.z]; }, a0=as+sd*1.3, ax=sd*43.5, ap=sd*30+_htR(-5,5), pe=_htR(-6,6);
     const pts=[X(a0,16.2),X(a0,12.8),X(ax,12.8),X(ax,39.5),X(sd*30,41.8),X(sd*30,61),X(sd*30+pe,64.2)], P=_pedPath(pts), nm=HT_GNAMES[Math.floor(Math.random()*HT_GNAMES.length)], model=HT_GMODELS[Math.floor(Math.random()*HT_GMODELS.length)];
     const cfg={ id:"rvg_"+(_sgN++), name:nm, sub:"Visitor", icon:"\u{1F6B6}", topics:["u0","u1","u3"], en:"Hi! I'm "+nm+". We came by car to enjoy the river!", it:"Ciao! Sono "+nm+". Siamo venuti in macchina a goderci il fiume!" };
-    let w=null;
-    const npc=spawnNPC({ id:cfg.id, name:nm, sub:cfg.sub, area:"town", model, height:1.62+Math.random()*0.2, x:pts[0][0], z:pts[0][1], face:0, watch:false, snap:false, radius:3.0,
-      prompt:'Press <b>P</b> to talk to <b>'+nm+'</b>', interact:()=>{ if(w) talkToPed(w); } });
-    if(!npc) return; npc.__ped=true;
+    let w=null, npc=(HT.gPool&&HT.gPool.length)?HT.gPool.pop():null;      // riuso: creare un NPC costa ~110 ms (scatto), quindi si ricicla
+    if(npc){ npc.holder.setEnabled(true); npc.carrier.position.set(pts[0][0],0.12,pts[0][1]); cfg.id=npc.__cfg.id; cfg.name=npc.__cfg.name; cfg.en=npc.__cfg.en; cfg.it=npc.__cfg.it; }
+    else npc=spawnNPC({ id:cfg.id, name:nm, sub:cfg.sub, area:"town", model, height:1.62+Math.random()*0.2, x:pts[0][0], z:pts[0][1], face:0, watch:false, snap:false, radius:3.0,
+      prompt:'Press <b>P</b> to talk to <b>'+nm+'</b>', interact:()=>{ if(npc.__w) talkToPed(npc.__w); } });
+    if(!npc) return; npc.__ped=true; npc.__cfg=npc.__cfg||cfg;
     const walk=npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":"Idle");
     w={ cfg, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(q=>0.12), apex:pts.length-1, s:0, v:1.25, cv:0, pi:-1, pause:0.8, x:pts[0][0], z:pts[0][1], vis:true, anim:null, wn:walk, car:c, dw:false };
-    npc.carrier.position.y=0.12; PEDS.push(w); HT.guests.push(w); c.guest=w;
+    npc.carrier.position.y=0.12; npc.__w=w; PEDS.push(w); HT.guests.push(w); c.guest=w;
   }catch(e){ console.warn("[ht] ospite",e); } }
 function _htGuestEnd(w,toPool){ const k=PEDS.indexOf(w); if(k>=0) PEDS.splice(k,1); const j=HT.guests.indexOf(w); if(j>=0) HT.guests.splice(j,1);
-  try{ w.npc.dispose(); }catch(e){} if(w.car && w.car.guest===w){ w.car.guest=null; if(!toPool) w.car.dwell=_htR(1,3); } }
+  try{ const n=w.npc; n.__w=null; if(!HT.gPool) HT.gPool=[]; if(HT.gPool.length<3){ n.holder.setEnabled(false); n.carrier.position.set(0,-200,0); HT.gPool.push(n); } else n.dispose(); }catch(e){} if(w.car && w.car.guest===w){ w.car.guest=null; if(!toPool) w.car.dwell=_htR(1,3); } }
 function _htGuestTick(){ HT.guests.slice().forEach(w=>{
   if(!w.car || w.car.mode!=="park"){ _htGuestEnd(w,true); return; }
   if(!w.dw && w.pi===w.apex){ w.dw=true; w.pause=Math.max(w.pause,_htR(15,40)); }          // sosta in passeggiata
@@ -88471,9 +88506,9 @@ function _htRoadStep(c,dt,L){
   if(d<0 && c.s<=3){ _htPut(c); return; }
   _htPlaceRoad(c,dt); }
 /* ---- chi cammina o chi guida davanti: si aspetta ---- */
-function _htBlocked(c,A){ const Z=HT.Z, p0=Z.W(A.a,A.b), hh=Z.hE+A.psi, dir=A.rev?-1:1, foot=!(AUTO.on&&AUTO.car), pc=(AUTO.on&&AUTO.car)?AUTO.car.root.position:null;
+function _htBlocked(c,A){ HT.why=0; const Z=HT.Z, p0=Z.W(A.a,A.b), hh=Z.hE+A.psi, dir=A.rev?-1:1, foot=!(AUTO.on&&AUTO.car), pc=(AUTO.on&&AUTO.car)?AUTO.car.root.position:null;
   for(const k of [0,2.4,4.2]){ const px=p0.x+Math.sin(hh)*dir*k, pz=p0.z+Math.cos(hh)*dir*k;
-    if(foot && Math.hypot(player.position.x-px,player.position.z-pz)<1.6) return true;
+    if(foot && Math.hypot(player.position.x-px,player.position.z-pz)<1.6){ HT.why=1; return true; }
     if(pc && HT.play.mv && Math.hypot(pc.x-px,pc.z-pz)<4.4) return true; }
   for(const g of HT.guests){ for(const k of [0,2.4,4.2]){ if(Math.hypot(g.x-(p0.x+Math.sin(hh)*dir*k),g.z-(p0.z+Math.cos(hh)*dir*k))<1.5) return true; } }
   for(const o of HT.cars){ if(o===c || o.mode==="park" || o.mode==="pool") continue; const q=o.root.position, dx=q.x-p0.x, dz=q.z-p0.z, fw=dx*Math.sin(hh)*dir+dz*Math.cos(hh)*dir, lt=dx*Math.cos(hh)-dz*Math.sin(hh);
@@ -88487,7 +88522,7 @@ function _htLotStep(c,dt){
   let blk=_htBlocked(c,A0);
   /* v665 (Giacomo: «tre macchine ferme all'ingresso e non parcheggiano»): chi sta in mezzo alla corsia del parcheggio le ferma TUTTE
      (la prima tiene il «semaforo»). Dopo 3 s suona (avviso), dopo 5 s riparte piano piano: non resta mai bloccata per sempre */
-  if(blk){ c.blkT=(c.blkT||0)+dt; if(c.blkT>3 && !c.honk){ c.honk=true; try{ toast("\u{1F4EF} Beep beep! Please move · Togliti dalla strada!",2600); }catch(e){} } if(c.blkT>5){ blk=false; vt=Math.min(vt,1.2); } }
+  if(blk){ c.blkT=(c.blkT||0)+dt; if(c.blkT>3 && !c.honk){ c.honk=true; if(HT.why===1 && !(typeof BUS!=="undefined" && BUS.ride) && !(typeof TRN!=="undefined" && TRN.ride)) try{ toast("\u{1F4EF} Beep beep! Please move · Togliti dalla strada!",2600); }catch(e){} } if(c.blkT>5){ blk=false; vt=Math.min(vt,1.2); } }
   else { c.blkT=0; c.honk=false; }
   if(blk) vt=0;
   c.v+=Math.max(-(blk?7:3.4)*dt,Math.min(2.2*dt,vt-c.v));
@@ -102866,12 +102901,12 @@ const _NPC_DRESS_STEPS=[
 function _npcDressDone(npc){
   /* le mesh nuove sono figlie del corpo: fanno ombra come l'NPC, non si
      cliccano, prendono la nebbia, e stanno nel suo elenco di mesh */
-  const known=new Set(npc.meshes);
+  const known=new Set(npc.meshes), added=[];
   npc.holder.getChildMeshes(false).forEach(m=>{
     if(known.has(m) || !m.getTotalVertices || !m.getTotalVertices()) return;
     m.isPickable=false; m.applyFog=true; m.alwaysSelectAsActiveMesh=true; m.__npcCast=true;
-    npc.meshes.push(m); });
-  try{ refreshShadowCasters(); }catch(e){}
+    npc.meshes.push(m); added.push(m); });
+  try{ addShadowCastersFast(added); }catch(e){}      // incrementale: refreshShadowCasters scorre tutta la scena (scatto, 16 dic)
   try{ _octDirty(); }catch(e){}
 }
 scene.onBeforeRenderObservable.add(()=>{
