@@ -14839,7 +14839,7 @@ function svcOnP(from,seq,tip36){ const O=SVC.orders[from]; if(!O || O.seq!==seq 
   const tip=Math.min(2000,Math.max(0,parseInt(tip36,36)||0));
   try{ Stars.awardShopping(O.errO===0,"cliente servito"); refreshStarHud(true); }catch(e){}
   try{ jobServed(tip); }catch(e){}
-  toast("\u{1F4B7} +"+gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+" · tip "+gbp(tip)+" — "+svcName(from)+": “It was delicious! Thank you, goodbye!”",5600);
+  toast("\u{1F4B7} +"+gbp(jobPerCust())+" · tip "+gbp(tip)+" — "+svcName(from)+": “It was delicious! Thank you, goodbye!”",5600);
   delete SVC.orders[from]; svcPost("",0); svcTicket(); try{ svcTurnoSync(); }catch(e){} }
 function svcRicevi(from,txt){
   let m;
@@ -30806,20 +30806,34 @@ const Wallet=(function(){
   function _sum(o){ let n=0;
     if(o && typeof o==="object") Object.keys(o).forEach(function(k){ const v=Number(o[k]); if(isFinite(v) && v>0) n+=v; });
     return Math.round(n); }
-  function state(){ const w=_all()[K]||{}; return { earn:w.earn||{}, spend:w.spend||{}, top:w.top||{}, job:w.job||{} }; }
+  function state(){ const w=_all()[K]||{}; return { earn:w.earn||{}, spend:w.spend||{}, top:w.top||{}, job:w.job||{}, adj:w.adj||{}, mig:w.mig||{} }; }
   function _bump(bucket,p){
     const a=_all(), w=Object.assign({}, a[K]||{}), d=_dev();
     w[bucket]=Object.assign({}, w[bucket]||{});
     w[bucket][d]=Math.round((Number(w[bucket][d])||0)+p);
     a[K]=w; Sync.set("et_progress",a); }
-  function earned(){ return _sum(state().earn); }
+  /* 💷 17 dic 2026 (Giacomo): i soldi arrivano SOLO dal lavoro. «earn» resta
+     nel cloud con dentro i vecchi soldi delle stelle (e il lavoro), ma non
+     conta piu': le entrate sono solo il contatore «job». */
+  function earned(){ return _sum(state().job); }
+  function starMoney(){ const st=state(); return Math.max(0,_sum(st.earn)-_sum(st.job)); }   // i vecchi soldi delle stelle (non contano piu')
+  function adjusted(){ return _sum(state().adj); }
   function spent(){ return _sum(state().spend); }
   function topups(){ return _sum(state().top); }
   /* 👟 5c-1: quanto delle entrate viene dal LAVORO (paga e mance). E' un
      contatore in piu', per dispositivo come gli altri: earn lo conta
      ANCHE in «earn», quindi il saldo non cambia formula. */
   function jobEarned(){ return _sum(state().job); }
-  function balance(){ return WALLET_START+earned()+topups()-spent(); }
+  function balance(){ return Math.max(0, WALLET_START+earned()+topups()+adjusted()-spent()); }
+  /* migrazione UNA VOLTA per account: tolti i soldi delle stelle, chi aveva gia'
+     speso piu' di (partenza + lavoro) non va sotto zero: «adj» lo riporta a £0
+     (cosi' i primi soldi guadagnati contano subito). Ritorna le £ tolte. */
+  function migrate(){
+    const st=state(); if(_sum(st.mig)>0) return null;
+    const star=starMoney(), raw=WALLET_START+_sum(st.job)+_sum(st.top)-_sum(st.spend);
+    if(raw<0) _bump("adj",-raw);
+    _bump("mig",1);
+    return { star:star, bal:balance() }; }
   /* ⚠️ IL REGISTRO DEI MOVIMENTI RESTA SUL DISPOSITIVO. Un elenco nel cloud
      si fonderebbe per unione e crescerebbe senza fine (tagliarlo qui non
      servirebbe: la copia lunga tornerebbe dal cloud alla prima fusione).
@@ -30836,8 +30850,8 @@ const Wallet=(function(){
   /* entrate: stelle, (FASE 5) paga e mance */
   function earn(p,what,kind){ p=Math.round(p||0); if(p<=0) return 0;
     _bump("earn",p); if(kind==="job") _bump("job",p); _log(p,what,kind||"in"); _hud(p); return p; }
-  function fromStars(n){ n=Math.round(n||0); if(n<=0) return 0;
-    const p=n*STAR_PENCE; _bump("earn",p); _log(p,"",'stars',n); _hud(p); return p; }
+  /* 17 dic 2026: le stelle NON danno piu' soldi (resta la firma: tutte le award* passano di qui) */
+  function fromStars(n){ return 0; }
   function canPay(p){ return Math.round(p||0)<=balance(); }
   /* uscite: false = non bastano i soldi, e non si scala niente.
      ⚠️ Chi chiama dentro una QUEST non passa di qui: la quest non si
@@ -30851,9 +30865,32 @@ const Wallet=(function(){
     if(!prof) return 0;
     _bump("top",WALLET_TOPUP); _log(WALLET_TOPUP,"Teacher top-up","top"); _hud(WALLET_TOPUP); return WALLET_TOPUP; }
   function _hud(delta){ try{ refreshMoneyHud(delta); }catch(e){} }
-  return { balance, earned, spent, topups, jobEarned, earn, fromStars, canPay, spend, topUp, log, state };
+  return { balance, earned, spent, topups, jobEarned, earn, fromStars, canPay, spend, topUp, log, state, migrate, starMoney, adjusted };
 })();
 
+/* 💷 17 dic 2026 (Giacomo): i soldi arrivano SOLO dal lavoro. Una volta per account
+   (Wallet.migrate) si tolgono i soldi gia' presi con le stelle e si avvisa l'alunno.
+   Per chi sincronizza si aspetta il cloud letto (Sincro.pronti), come la «foto» del posseduto. */
+function walletMigra(){
+  if(!Student.code) return;
+  if(!Student.ospite && !Student.teacher){ let ok=false; try{ ok=!!Sincro.pronti; }catch(e){} if(!ok) return; }
+  const r=Wallet.migrate(); if(!r) return;
+  try{ refreshMoneyHud(); }catch(e){}
+  if(!(r.star>0) || Student.teacher) return;
+  const show=()=>{ try{
+    const qm=document.getElementById("quest-modal");
+    if(qm && qm.classList.contains("show")){ setTimeout(show,4000); return; }
+    QModal.open({ title:"\u{1F4B7} Novit\u00e0 sui soldi!", sub:"My money",
+      html:"<div style='line-height:1.55;text-align:left;max-width:380px;margin:0 auto'>"
+        +"<b>Le \u2b50 non danno pi\u00f9 soldi.</b> Le stelle restano per i titoli e la classifica, ma le sterline si guadagnano <b>lavorando</b>: "
+        +"Job Centre \u2192 un lavoro \u2192 turni, paga oraria e mance. Pi\u00f9 turni fai, pi\u00f9 sale la paga (Trainee \u2192 Staff \u2192 Senior), "
+        +"e se lavori giorni di fila c'\u00e8 un bonus.<br><br>"
+        +"Per questo ti abbiamo tolto i soldi che avevi preso con le stelle (<b>"+gbp(r.star)+"</b>). Il tuo saldo adesso \u00e8 <b>"+gbp(r.bal)+"</b>. "
+        +"Quello che hai gi\u00e0 comprato resta tuo.<br><br>"
+        +"\u{1F6D2} Servono soldi per la spesa, il cinema, i vestiti, i viaggi: vai a lavorare e rimettiti in tasca qualche sterlina!</div>",
+      buttons:[{ label:"OK, capito!", cls:"primary" }] }); }catch(e){ console.warn("[soldi] avviso",e); } };
+  setTimeout(show,2500);
+}
 /* ---- IL LISTINO (pence). Prezzi FISSI per capo: si ritrovano uguali in
    negozio, nella Teca e nello scontrino. Crescono con la soglia del capo
    (chi arriva piu' lontano trova cose piu' care), finali .00 / .50 / .99
@@ -68692,8 +68729,8 @@ function buildMoney(){
   const bal=Wallet.balance(), inn=Wallet.earned(), out=Wallet.spent(), top=Wallet.topups();
   let h='<div class="dy-hero"><div class="dy-tot">\u{1F4B7} '+gbp(bal)+'</div>'
     +'<div class="dy-title">My money <span>\u00b7 il tuo portafoglio</span></div>'
-    +'<div class="dy-next">Ogni \u2b50 che guadagni vale <b>50p</b> (2 \u2b50 = <b>\u00a31</b>). '
-    +'Le stelle restano tutte: i soldi si aggiungono, non le sostituiscono.</div></div>';
+    +'<div class="dy-next">I soldi si guadagnano <b>lavorando</b> (Job Centre): un turno = una paga + le mance. '
+    +'Le \u2b50 non danno pi\u00f9 soldi: servono per titoli e classifica.</div></div>';
   if(prof) h+='<div class="tc-prof" style="text-align:center">'
     +'\u{1F469}\u200D\u{1F3EB} Docente: ricarica il portafoglio per provare gli acquisti come un alunno'
     +'<br><button type="button" class="tc-mir-open" data-mtop="1" style="margin:8px auto 0">\u{1F4B3} +'+gbp(WALLET_TOPUP)+'</button></div>';
@@ -68701,12 +68738,12 @@ function buildMoney(){
   const row=function(ic,nm,sub,val){ return '<div class="dy-row"><div class="ic">'+ic+'</div><div class="nm">'+nm
     +'<small>'+sub+'</small></div><div class="st">'+val+'</div></div>'; };
   h+=row("\u{1F3E6}","Starting money","il punto di partenza, uguale per tutti",gbp(WALLET_START));
-  h+=row("\u2b07\uFE0F","Money in","entrate: stelle guadagnate e lavoro",'<b style="color:#2c7a4b">+'+gbp(inn)+'</b>');
+  h+=row("\u2b07\uFE0F","Money in","entrate: paga e mance del lavoro",'<b style="color:#2c7a4b">+'+gbp(inn)+'</b>');
   /* 👟 5c-1: la parte che viene dal lavoro (gia' dentro «Money in») */
-  { const jb=Wallet.jobEarned(); if(jb>0) h+=row("\u{1F4BC}","From work","di cui: paga e mance dei turni di lavoro",'<span style="color:#2c7a4b">'+gbp(jb)+'</span>'); }
+  { const aj=Wallet.adjusted(); if(aj>0) h+=row("\u{1F527}","Adjustment","riallineamento dopo il cambio: il saldo non va sotto zero",'<b style="color:#2c7a4b">+'+gbp(aj)+'</b>'); }
   if(top || prof) h+=row("\u{1F4B3}","Top-ups","ricariche del docente",'<b style="color:#2c7a4b">+'+gbp(top)+'</b>');
   h+=row("\u2b06\uFE0F","Money out","uscite: quello che hai comprato",'<b style="color:#b3402f">\u2212'+gbp(out)+'</b>');
-  h+=row("\u{1F4B7}","Balance","saldo = partenza + entrate \u2212 uscite",'<b>'+gbp(bal)+'</b>');
+  h+=row("\u{1F4B7}","Balance","saldo = partenza + lavoro \u2212 uscite",'<b>'+gbp(bal)+'</b>');
   /* 💷 5 dic 2026 (Giacomo: «le altre cose del Corner Shop diventano "My
      things"»): quello che hai comprato e non si indossa */
   const mine=[];
@@ -68716,9 +68753,9 @@ function buildMoney(){
   h+='<div class="dy-sec">My things \u00b7 <span style="font-weight:400">le cose che hai comprato</span></div>';
   if(!mine.length) h+='<div class="dy-note">Ancora niente. I vestiti comprati li trovi nella \u{1F48E} Teca e nell\u2019armadio di casa.</div>';
   mine.forEach(function(m){ h+=row(m[0],_escHtml(m[1]),m[2],"\u2714\uFE0F"); });
-  const L=Wallet.log();
+  const L=Wallet.log().filter(function(e){ return e.k!=="stars"; });
   h+='<div class="dy-sec">Last payments \u00b7 <span style="font-weight:400">ultimi movimenti</span></div>';
-  if(!L.length) h+='<div class="dy-note">Ancora nessun movimento. Guadagna qualche \u2b50 e guarda il saldo crescere!</div>';
+  if(!L.length) h+='<div class="dy-note">Ancora nessun movimento. Fai un turno di lavoro e guarda il saldo crescere!</div>';
   const MESI=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   const quando=function(t){ const d=new Date(t), oggi=new Date().toDateString()===d.toDateString();
     const hh=("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
@@ -70915,6 +70952,7 @@ const Sincro=(function(){
       /* 💷 5 dic 2026: la «foto» del posseduto si fa QUI, a cloud letto e
          fuso, mai prima (vedi Owned.cambio). Una volta sola per studente. */
       try{ Owned.cambio(); }catch(e){ console.warn("[soldi] foto",e); }
+      try{ walletMigra(); }catch(e){ console.warn("[soldi] migra",e); }
       if(cambiato){ rinfresca(); toast("\u2601\ufe0f Progressi allineati"); }
       return spingi().then(function(){ return cambiato; });
     });
@@ -71716,6 +71754,7 @@ function welcomeStudent(){
      ospite): subito. Per gli altri cambio() aspetta Sincro (e qui non fa
      niente): la fa Sincro.avvia a cloud letto. */
   try{ Owned.cambio(); }catch(e){ console.warn("[soldi] foto",e); }
+  try{ walletMigra(); }catch(e){ console.warn("[soldi] migra",e); }
   try{ spawnAtLastUnit(); }catch(e){}       // davanti all'ultima unit aperta dal prof (vedi SPAWN_U)
   if(Student.teacher){ toast("\u{1F469}\u200D\u{1F3EB} Modalit\u00e0 docente \u2014 "+Gate.label());
     verificaDocente();
@@ -73014,7 +73053,8 @@ const ET={
       if(!r.val) return "nel cloud non c'\u00e8 niente per "+c;
       const W=(((r.val.dati||{}).et_progress||{}).__wallet)||{}, sum=function(o){ let n=0; Object.keys(o||{}).forEach(function(k){ const v=Number(o[k]); if(isFinite(v)&&v>0) n+=v; }); return n; };
       const e=sum(W.earn), sp=sum(W.spend), t=sum(W.top), j=sum(W.job), g=function(n){ return "\u00a3"+(n/100).toFixed(2); };
-      return c+": saldo "+g(WALLET_START+e+t-sp)+" (partenza "+g(WALLET_START)+" + entrate "+g(e)+" \u2212 uscite "+g(sp)+")  \u00b7  dal LAVORO "+g(j)
+      const aj=sum(W.adj), bal=Math.max(0,WALLET_START+j+t+aj-sp);
+      return c+": saldo "+g(bal)+" (partenza "+g(WALLET_START)+" + lavoro "+g(j)+(aj?" + riallineamento "+g(aj):"")+" \u2212 uscite "+g(sp)+")  \u00b7  vecchi soldi delle stelle (tolti) "+g(Math.max(0,e-j))
         +"  \u00b7  dispositivi: "+Object.keys(W.earn||{}).length+"  \u00b7  ultimo salvataggio cloud: "+(r.val.agg?new Date(r.val.agg).toLocaleString("it-IT"):"?");
     });
   },
@@ -76123,7 +76163,24 @@ function jbTalkVega(npc){
    \u26a0\ufe0f MAI dati personali veri (indirizzo, telefono, scuola): sono
    minorenni. Il colloquio (5a-2) chiede solo cose del personaggio.
    ===================================================================== */
-const JOB_PAY_H=600;            // paga oraria in pence (\u00a36.00)
+const JOB_PAY_H=800;            // paga oraria BASE in pence (\u00a38.00) · 17 dic 2026: era £6, ora £8 + livelli
+/* 17 dic 2026 (Giacomo, punto 3): i soldi arrivano solo dal lavoro, quindi il lavoro cresce.
+   · LIVELLI: turni fatti in QUEL lavoro (contati al primo cliente servito): Trainee £8/h,
+     Staff dal 5\u00b0 turno £9/h, Senior dal 15\u00b0 £10/h. Il contatore e' un numero per lavoro
+     in et_progress.__job.n (la fusione del cloud tiene il massimo).
+   · «OGGI SERVE AIUTO»: ogni giorno un lavoro (uguale per tutti, dalla data) paga +£1/h.
+   · SERIE: turni in giorni di fila: dal 2\u00b0 giorno bonus £1 \u00d7 giorni (max £5), una volta al giorno. */
+const JOB_LEVELS=[ { min:0, en:"Trainee", add:0 }, { min:5, en:"Staff", add:100 }, { min:15, en:"Senior", add:200 } ];
+const JOB_HELP_ADD=100;
+function jobShiftsDone(id){ return Number(((jobState().n)||{})[id])||0; }
+function jobLevel(id){ const n=jobShiftsDone(id); let L=JOB_LEVELS[0]; JOB_LEVELS.forEach(l=>{ if(n>=l.min) L=l; }); return L; }
+function jobHelpToday(){ try{ const L=jobsForYear().filter(j=>j.open); if(!L.length) return ""; const d=jobToday(); let h=0;
+  for(let i=0;i<d.length;i++) h=(h*31+d.charCodeAt(i))|0; return L[Math.abs(h)%L.length].id; }catch(e){ return ""; } }
+function jobRate(id){ id=id||SHIFT.job||"shoes"; return JOB_PAY_H+jobLevel(id).add+(jobHelpToday()===id?JOB_HELP_ADD:0); }
+function jobPerCust(){ if(!SHIFT.rate) SHIFT.rate=jobRate(SHIFT.job); return Math.round(SHIFT.rate/JOB_CLIENTI_ORA); }
+function jobStreak(){ const D=jobState().day||{}; let n=0; const d=new Date();
+  for(let i=0;i<60;i++){ const k=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+    if(Number(D[k])>0) n++; else if(i>0) break; else break; d.setDate(d.getDate()-1); } return n; }
 const JOB_CLIENTI_ORA=3;        // 1 ora = 3 clienti serviti (20 minuti l'uno): \u00a32 a cliente
 const JOB_ORE_GIORNO=3;         // tetto: turni (ore) al giorno · 6 dic 2026 (Giacomo: «il limite, facciamolo di 3 turni al giorno»)
 /* i lavori della bacheca. yrs = per quali anni compare; open = si fa gia'.
@@ -76152,7 +76209,7 @@ function jobsOn(){ return !moneyOff(); }
 /* 12 dic (Giacomo, docente: «tornato al Job Centre dopo il licenziamento, non mi appaiono piu' i lavori che non ho»): per il docente «tutto aperto» studentYear() vale 1, e cosi' Ms. Okoro e la bacheca davano solo i lavori della prima (commesso, barista, cassiere); cameriere e botteghino (2ª-3ª), che il docente puo' fare in turno anche senza iscrizione, non comparivano mai, nemmeno dopo il licenziamento. Ora il docente senza simulazione vede TUTTI i lavori; con una simulazione (et_sim) quelli di quell'anno, come uno studente. */
 function jobsAllYears(){ try{ return !!Student.teacher && !Sync.get("et_sim",null); }catch(e){ return false; } }
 function jobsForYear(){ if(jobsAllYears()) return JOBS.slice(); let y=1; try{ y=studentYear(); }catch(e){} return JOBS.filter(j=>j.yrs.indexOf(y)>=0); }
-function jobPayLabel(){ return gbp(JOB_PAY_H)+" an hour + tips"; }
+function jobPayLabel(id){ return (id?gbp(jobRate(id)):"from "+gbp(JOB_PAY_H))+" an hour + tips"+(id && jobHelpToday()===id?"<br>\u2B50 Help needed today: +"+gbp(JOB_HELP_ADD)+"/h":""); }
 const JOB_UI={ board:null, inter:null, pick:null };
 /* alla porta: si entra SENZA quest e senza il blocco \u00abfinisci prima la
    quest\u00bb (terzo argomento, come \u00abJust relax at home\u00bb): cercare lavoro non
@@ -76231,11 +76288,11 @@ function jobsBoardOpen(npc){
     +"<div style='flex:1;line-height:1.3'><b>"+_escHtml(j.en)+"</b> \u00b7 "+_escHtml(j.where)
     +"<br><span style='font-size:12px;color:#6b7780'>"+_escHtml(j.open?(j.duty||""):("("+j.it+")"))+"</span></div>"
     +"<div style='font-size:12px;font-weight:700;white-space:nowrap;color:"+(j.open?"#2f7a3a":"#8a8a8a")+"'>"
-    +(j.open?jobPayLabel()+(jobReg(j.id)?"<br>\u2713 You're on the list":""):"COMING SOON")+"</div></div>";
+    +(j.open?jobPayLabel(j.id)+(jobReg(j.id)?"<br>\u2713 You're on the list":""):"COMING SOON")+"</div></div>";
   const html="<div style='text-align:left'>"+L.map(row).join("")
-    +"<div style='font-size:12.5px;line-height:1.5;color:#55606a;margin-top:8px'>\u{1F4B7} Paga "+gbp(JOB_PAY_H)+" all'ora. "
+    +"<div style='font-size:12.5px;line-height:1.5;color:#55606a;margin-top:8px'>\u{1F4B7} Paga da "+gbp(JOB_PAY_H)+" all'ora, e sale con l'esperienza: Trainee "+gbp(JOB_PAY_H)+", Staff (dal 5\u00b0 turno) "+gbp(JOB_PAY_H+100)+", Senior (dal 15\u00b0) "+gbp(JOB_PAY_H+200)+". Ogni giorno un lavoro ha \u00abaiuto richiesto\u00bb (+"+gbp(JOB_HELP_ADD)+" all'ora) e, se lavori pi\u00f9 giorni di fila, c'\u00e8 un bonus serie. I soldi arrivano solo dal lavoro. "
     +"Un'ora di lavoro = "+JOB_CLIENTI_ORA+" clienti serviti (20 minuti l'uno): ogni cliente servito fa guadagnare subito "
-    +gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+", pi\u00f9 la mancia se lo servi bene. Al massimo "
+    +gbp(jobPerCust())+", pi\u00f9 la mancia se lo servi bene. Al massimo "
     +(JOB_ORE_GIORNO===1?"1 ora":JOB_ORE_GIORNO+" ore")+" al giorno.</div></div>";
   /* 9 dic 2026: dalla bacheca sul muro si GUARDA e basta; il lavoro si
      sceglie dicendolo a Ms. Okoro (lei sola sa che cosa hai scelto) */
@@ -76457,7 +76514,7 @@ function jobsBoardDraw(){
     c.font=Math.round(Math.min(16,hh*0.30))+"px sans-serif"; c.fillStyle=j.open?"#55606a":"#9a9a9a";
     c.fillText("at "+j.where,34+hh*0.75,y+hh*0.72);
     c.textAlign="right"; c.font="bold "+Math.round(Math.min(17,hh*0.32))+"px sans-serif";
-    c.fillStyle=j.open?"#2f7a3a":"#9a9a9a"; c.fillText(j.open?gbp(JOB_PAY_H)+"/hour":"SOON",W-24,y+hh/2-(j.open&&jobReg(j.id)?9:0));
+    c.fillStyle=j.open?"#2f7a3a":"#9a9a9a"; c.fillText(j.open?gbp(jobRate(j.id))+"/hour"+(jobHelpToday()===j.id?" \u2B50":""):"SOON",W-24,y+hh/2-(j.open&&jobReg(j.id)?9:0));
     if(j.open && jobReg(j.id)){ c.font="bold 13px sans-serif"; c.fillText("\u2713 ON THE LIST",W-24,y+hh/2+11); } });
   B.dt.update();
 }
@@ -77118,7 +77175,10 @@ function jobShiftsToday(){ return Number((jobState().day||{})[jobToday()])||0; }
 function jobDayMark(){ if(SHIFT.dayMarked) return; SHIFT.dayMarked=true;
   const a=Sync.get("et_progress",{})||{}, J=Object.assign({},a.__job||{});
   J.day=Object.assign({},J.day||{}); const k=jobToday(); J.day[k]=(Number(J.day[k])||0)+1;
-  a.__job=J; Sync.set("et_progress",a); }
+  const before=jobLevel(SHIFT.job).en;
+  J.n=Object.assign({},J.n||{}); J.n[SHIFT.job]=(Number(J.n[SHIFT.job])||0)+1;
+  a.__job=J; Sync.set("et_progress",a);
+  const after=jobLevel(SHIFT.job).en; SHIFT.promo=(after!==before)?after:null; }
 function _jobProf(){ try{ return !!Student.teacher; }catch(e){ return false; } }
 /* la voce «I'm here for my shift» c'e' per chi e' nelle liste (e per il docente) */
 function jobShiftOffer(job){ return (JOB_SHIFT_LIVE || _jobProf()) && jobsOn() && (_jobProf() || jobReg(job||"shoes")); }
@@ -77203,7 +77263,7 @@ function jobShiftStart(npc,again){
 function jobClockIn(){
   try{ if(!townOpen() && !(showForced() && area==="cinema")){ SHIFT.card=false; try{ hartStepAside(false); }catch(e){} toast("\u{1F319} Sorry, we're closed: no shifts after 10 p.m. \u00b7 Dopo le 22 non si timbra."); return; } }catch(e){}   // 10 dic
   const now=new Date();
-  SHIFT.on=true; SHIFT.card=false; SHIFT.inAt=now.getTime(); SHIFT.served=0; SHIFT.pay=0; SHIFT.tips=0; SHIFT.lost=0; SHIFT.dayMarked=false;
+  SHIFT.on=true; SHIFT.card=false; SHIFT.inAt=now.getTime(); SHIFT.served=0; SHIFT.pay=0; SHIFT.tips=0; SHIFT.lost=0; SHIFT.dayMarked=false; SHIFT.rate=0; SHIFT.promo=null;
   try{ SHIFT.w0=Wallet.jobEarned(); }catch(e){ SHIFT.w0=null; }
   try{ SFX.correct(); }catch(e){}
   const S=_jobSite();
@@ -77293,7 +77353,7 @@ function jobHud(){
 /* 3 · IL GANCIO DEI CLIENTI (5c-2): un cliente servito = £2 subito */
 function jobServed(tip){
   if(!SHIFT.on) return;
-  const p=Math.round(JOB_PAY_H/JOB_CLIENTI_ORA);
+  const p=jobPerCust();
   SHIFT.served++; SHIFT.pay+=p; jobDayMark();
   const nm=_jobSite().name;
   try{ Wallet.earn(p,nm+" · customer "+SHIFT.served,"job"); }catch(e){}
@@ -77345,6 +77405,12 @@ function jobShiftEnd(why){
   if(_jobCafe()){ cjRosaAside(false); cjLeaveCounter(true); } else if(_jobMarket()) mjAnnaAside(false); else if(_jobCinema()) bxVanceAside(false); else if(_jobDiner()){} else hartStepAside(false);   // 5e: Rosa torna al suo posto, tu esci dal bancone
   if(!wasOn) return;
   SHIFT.endedAt=tout;
+  const rate=SHIFT.rate||jobRate(SHIFT.job), lvl=jobLevel(SHIFT.job).en, help=(jobHelpToday()===SHIFT.job), promo=SHIFT.promo; SHIFT.rate=0; SHIFT.promo=null;
+  let streakBonus=0, streakDays=0;
+  try{ if(n>0 && !_jobProf()){ streakDays=jobStreak();
+      const a=Sync.get("et_progress",{})||{}, J=Object.assign({},a.__job||{}), d=new Date(), num=d.getFullYear()*10000+(d.getMonth()+1)*100+d.getDate();
+      if(streakDays>=2 && !((Number(J.sb)||0)>=num)){ streakBonus=Math.min(streakDays,5)*100;
+        J.sb=num; a.__job=J; Sync.set("et_progress",a); Wallet.earn(streakBonus,"Streak bonus · "+streakDays+" days","job"); } } }catch(e){ console.warn("[serie]",e); }
   /* 17 dic (Giacomo: un alunno, 2 turni, saldo uguale): la busta paga dice «Paid into your account» solo se
      e' vero. Si confronta quanto e' entrato davvero nel portafoglio con la paga: se manca qualcosa lo si
      accredita ora; poi si spinge subito nel cloud (niente attesa dei 4 s). */
@@ -77372,15 +77438,17 @@ function jobShiftEnd(why){
     +r("Name",_escHtml(gtFirstName()))+r("Job",S.title)
     +r("Date",new Date(tin).toLocaleDateString("en-GB",{ day:"numeric", month:"long", year:"numeric" }))
     +r("Clock in · out",jobHM(tin)+" · "+jobHM(tout))
-    +r("Customers",n+" of "+JOB_CLIENTI_ORA)+(lost?r("Customers who left",lost):"")+r("Pay rate",gbp(JOB_PAY_H)+" an hour")
-    +r("Pay",gbp(pay))+(tips?r("Tips",gbp(tips)):"")
+    +r("Customers",n+" of "+JOB_CLIENTI_ORA)+(lost?r("Customers who left",lost):"")+r("Level",lvl)+r("Pay rate",gbp(rate)+" an hour"+(help?" \u2B50":""))
+    +r("Pay",gbp(pay))+(tips?r("Tips",gbp(tips)):"")+(streakBonus?r("Streak bonus ("+streakDays+" days)",gbp(streakBonus)):"")
     +"<tr><td colspan='2' style='border-top:1px dashed #b9b2a0;padding-top:5px'></td></tr>"
-    +r("TOTAL",gbp(pay+tips))+r("Your balance now",gbp(Wallet.balance()))+"</table>"
+    +r("TOTAL",gbp(pay+tips+streakBonus))+r("Your balance now",gbp(Wallet.balance()))+"</table>"
     +"<div style='font:italic 12px system-ui;color:#2c7a4b;padding:0 12px 9px'>✔ Paid into your account</div></div>";
   QModal.open({ title:why==="done"?"\u{1F389} Well done! Shift over":"\u{1F552} Clocked out", sub:"",
     html:html+"<div style='text-align:center;margin-top:10px;font-size:13px;color:#6b7780;line-height:1.5'>"
       +(why==="left"?S.leftIt:why==="closing"?"Sono le 22: il negozio chiude. ":why==="show"?"Il film sta per cominciare: il botteghino chiude. ":"")
       +"La paga è già nel tuo portafoglio (\u{1F4B7} My money → <b>From work</b>). "
+      +(promo?"<br>\u{1F389} <b>Promozione!</b> Ora sei <b>"+promo+"</b>: la paga oraria sale.<br>":"")
+      +(help?"\u2B50 Oggi qui serviva aiuto: +"+gbp(JOB_HELP_ADD)+" all'ora. ":"")
       +(jobShiftsToday()>=JOB_ORE_GIORNO && !_jobProf()?"Prossimo turno: domani.":"Se vuoi, puoi fare un altro turno: chiedilo a "+S.bossName+".")+"</div>",
     buttons:[{ label:"Thank you!", cls:"primary", act:verdict }] });
 }
@@ -78218,7 +78286,7 @@ function jobCustDone(){
   const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST, tip=fast?100:50;
   try{ cust.n.say("Thanks, bye!"); }catch(e){}
   try{ Stars.awardShopping(cust.errs===0,"cliente servito"); refreshStarHud(true); }catch(e){}
-  const pay=Math.round(JOB_PAY_H/JOB_CLIENTI_ORA);
+  const pay=jobPerCust();
   jobServed(tip); _jobNavOff();
   const soldi="\u{1F4B7} +"+gbp(pay)+" · tip "+gbp(tip)+(fast?" ⚡ fast service!":"")+" · "+(fast?"servito in meno di 2 minuti":"mancia piccola: oltre i 2 minuti");
   if(cust.byeNote) toast(cust.byeNote+" · "+soldi,9000); else toast(soldi,5000);   // 9 dic: la nota su come si conclude
@@ -81583,7 +81651,7 @@ function dwSendWait(cust){ const p=cust.p;
   const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST;
   try{ Stars.awardShopping(cust.errs===0,"cliente servito"); refreshStarHud(true); }catch(e){}
   jobServed(fast?100:50); _jobNavOff();
-  toast("\u{1F4B7} +"+gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+" · tip "+gbp(fast?100:50)+(fast?" ⚡":""),5000);
+  toast("\u{1F4B7} +"+gbp(jobPerCust())+" · tip "+gbp(fast?100:50)+(fast?" ⚡":""),5000);
   SHIFT.cust=null; dwWaitQ(p); jobHud(); }
 function dwSend(cust){ const p=cust.p; cust.st="bye"; cust.lastGo=null;
   const fast=cust.t0 && (Date.now()-cust.t0)<=JOB_TIP_FAST;
@@ -81591,7 +81659,7 @@ function dwSend(cust){ const p=cust.p; cust.st="bye"; cust.lastGo=null;
   cust.st="out"; try{ DialogueBox.close(); }catch(e){}
   try{ Stars.awardShopping(cust.errs===0,"cliente servito"); refreshStarHud(true); }catch(e){}
   jobServed(fast?100:50); _jobNavOff();
-  toast("\u{1F4B7} +"+gbp(Math.round(JOB_PAY_H/JOB_CLIENTI_ORA))+" · tip "+gbp(fast?100:50)+(fast?" ⚡":""),5000);
+  toast("\u{1F4B7} +"+gbp(jobPerCust())+" · tip "+gbp(fast?100:50)+(fast?" ⚡":""),5000);
   SHIFT.cust=null; dwLeave(p); jobHud(); }
 /* 2 · l'ordine: si ASCOLTA e si sceglie dal menu */
 function dwOrderLine(){
