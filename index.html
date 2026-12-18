@@ -89386,6 +89386,9 @@ function _rvPlace(dt){
   const want=h+TRAFFIC_YAW; let dr=want-root.rotation.y; while(dr>Math.PI) dr-=2*Math.PI; while(dr<-Math.PI) dr+=2*Math.PI;
   root.rotation.y+=dr*(dt>0?Math.min(1,dt*10):1); }
 function _rvSnapCam(){ try{ const r=AUTO.car.root; camera.setTarget(r.position.add(new BABYLON.Vector3(0,1.2,0)),false,false,true); }catch(e){} }
+/* velocita' massima (m/s) all'arrivo al parcheggio del fiume, a rem metri dalla fine: 30 km/h dagli ultimi 100 m (in fondo
+   ~18 km/h), prima la frenata da supercar a 10 m/s2 */
+function _rvArrCap(rem){ const VC=30/3.6, D=100; return rem<=D?Math.max(5,Math.min(VC,Math.sqrt(25+3*Math.max(0,rem)))):Math.sqrt(VC*VC+2*10*(rem-D)); }
 function _rvTick(){
   if(!RIVER.on) return;
   if(!AUTO.on || !AUTO.car){ _rvAbort(); return; }
@@ -89413,9 +89416,17 @@ function _rvTick(){
   if(!ramp && RIVER.dir<0 && RIVER.TOT-RIVER.p<700) RIVER.laneT=8/3.5;
   if(!ramp && RIVER.dir<0){ const dT=RIVER.TOT-RIVER.p; if(dT<900) target=Math.min(target,3.6*Math.sqrt(13.9*13.9+2*6.5*Math.max(0,dT-40))); }
   if(ramp && RIVER.dir<0){ const rem=RAMP.L-RIVER.d; target=Math.min(target,(Math.sqrt(2*2.2*Math.max(0,rem))+3)*3.6); }   // in cima alla rampa: la rotonda (si cede il passo)
-  /* 18 dic (Giacomo: «solo 100 metri prima dell'arrivo frena»): all'arrivo al fiume si frena forte (12 m/s2) solo alla fine */
-  const remA=RIVER.TOT-RIVER.p; if(!ramp && RIVER.dir>0 && remA<260) target=Math.min(target,3.6*Math.sqrt(5.5*5.5+2*12*Math.max(0,remA-2)));
-  const tv=target/3.6, dv=tv-RIVER.v; RIVER.v+=Math.max(-((!ramp && RIVER.dir>0 && remA<260)?12.5:7)*dt,Math.min(3.6*dt,dv));
+  /* 18 dic (Giacomo: «solo 100 metri prima dell'arrivo frena»): all'arrivo al fiume si frena forte solo alla fine.
+     18 dic sera (Giacomo: «deve rallentare ancora prima quando arriva al parcheggio, se no si scontra con le altre che stanno
+     parcheggiando: fai una frenata da supercar come in citta' in beast mode»): a 300 km/h la frenata partiva a 260 m e non
+     bastava (si arrivava a 75 km/h e si entrava nel parcheggio addosso a chi parcheggiava). Ora: frenata da supercar
+     (10 m/s2, gomme che stridono) fino a 30 km/h a 100 m dall'ingresso, poi si entra piano (~18 km/h alla linea).
+     Da 300 km/h parte a ~440 m, da 200 km/h a ~250 m. Se nel parcheggio qualcuno sta entrando, ci si ferma alla linea
+     (_htPlayerStep). */
+  const remA=RIVER.TOT-RIVER.p, arrB=(!ramp && RIVER.dir>0 && remA<700);
+  if(arrB) target=Math.min(target,3.6*_rvArrCap(remA));
+  const tv=target/3.6, dv=tv-RIVER.v, v0=RIVER.v; RIVER.v+=Math.max(-(arrB?11:7)*dt,Math.min(3.6*dt,dv));
+  if(arrB && dt>0 && (v0-RIVER.v)/dt>6.5 && RIVER.v>6){ try{ SFX.screech(Math.min(1,RIVER.v/22)); }catch(e){} }   // come in citta' in beast mode
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
   RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
   tc.cv=RIVER.v/TRAFFIC_SPEED; AUTO.kmh=Math.round(RIVER.v*3.6); rvRaceTick(dt);
@@ -89546,7 +89557,11 @@ function _htPlayerBusy(){ try{ const C=AUTO.car, Z=RIVER.zone_; if(!AUTO.on||!C|
     const b=dx*Math.sin(Z.hE)+dz*Math.cos(Z.hE), a=dx*Math.cos(Z.hE)-dz*Math.sin(Z.hE);
     if(b<-14||b>46||Math.abs(a)>52) return false;                                                // l'auto del giocatore e' nel parcheggio...
     return !!(HT.play.mv || AUTO.merging || AUTO.phase==="arrive"); }catch(e){ return false; } }      // ...e si muove
-function _htPlayerNear(){ return !!(RIVER.on && RIVER.dir>0 && RIVER.stage==="road" && RIVER.p>RIVER.TOT-90); }
+function _htPlayerNear(){ return !!(RIVER.on && RIVER.dir>0 && RIVER.stage==="road" && RIVER.p>RIVER.TOT-300); }   // 18 dic sera: 300 m (era 90)
+function _htLotBusyForPlayer(){ const o=HT.own;
+  if(o && typeof o==="object" && (o.mode==="lotIn"||o.mode==="road")) return true;
+  if(o==="B") return true;
+  return HT.cars.some(c=>c.mode==="lotIn" || (c.mode==="lotOut" && (!c.path || c.u<(c.path.cusp<1e8?c.path.cusp:0)+3))); }
 function _htLotCars(m){ return HT.cars.some(c=>c.mode===m); }
 function _htLotClear(){ return HT.own==null && !HT.wait && !_htPlayerBusy() && !_htPlayerNear() && !_htLotCars("lotIn") && !_htLotCars("lotOut"); }
 /* 18 dic (Giacomo: «alcune auto che arrivano al Riverside restano ferme per un po' prima di parcheggiare»): chi arriva
@@ -89786,7 +89801,11 @@ function _htPlayerStep(sMe,want){
   /* negli ultimi 1500 m le NPC che vanno a parcheggiare si mettono in coda nelle corsie 2-3: il giocatore passa in corsia 1
      (libera) e entra nel suo stallo da li', senza restare dietro alla coda */
   if(pe.d>0 && T-RIVER.p<1500 && Math.round(RIVER.laneT)>1 && Math.abs(RIVER.laneO-RIVER.laneT)<0.2){ const l=Math.round(RIVER.laneT)-1; if(_htFreeL(pe,l,L)){ RIVER.laneT=l; RIVER.pass=true; } }
-  if(pe.d>0 && T-RIVER.p<90 && HT.cars.some(c=>c.mode==="lotIn" && c.u<12)) cap=Math.min(cap,Math.sqrt(2*6*Math.max(0,T-3.2-RIVER.p))*3.6);   // qualcuno sta imboccando l'ingresso: un attimo
+  /* 18 dic sera (Giacomo: «si scontra con le altre che stanno parcheggiando»): si aspettava solo chi era nei primi 12 m
+     dell'ingresso, e solo dagli ultimi 90 m. Ora, dagli ultimi 300 m, se nel parcheggio c'e' chi sta entrando (anche piu'
+     avanti, verso lo stallo), chi fa retromarcia dallo stallo, o chi ha gia' il «semaforo» e sta per imboccare, ci si
+     ferma alla linea (T-6) e si riparte appena e' libero. Le NPC in coda intanto aspettano noi (_htPlayerNear, 300 m). */
+  if(pe.d>0 && T-RIVER.p<300 && _htLotBusyForPlayer()) cap=Math.min(cap,Math.sqrt(2*6*Math.max(0,T-6-RIVER.p))*3.6);
   return cap; }
 /* rientro verso la corsia lenta: UNA corsia alla volta (non si attraversa una corsia occupata) */
 function _htReturnStep(){
