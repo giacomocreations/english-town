@@ -68244,11 +68244,11 @@ scene.registerBeforeRender(()=>{
      ricentratura automatica non deve tirarti indietro (restano in fOther) */
   const fFwd = keys["w"]||(stickVec.y<-0.35);
   const fOther = keys["a"]||keys["d"]||keys["s"]||keys["arrowleft"]||keys["arrowright"]||keys["arrowdown"]||(Math.abs(stickVec.x)>0.35)||(stickVec.y>0.35);
-  if(kbMove && fFwd && !fOther && !POV.on){ const ta=-player.rotation.y-Math.PI/2;
+  if(kbMove && fFwd && !fOther && !POV.on && !cjCamOn()){ const ta=-player.rotation.y-Math.PI/2;
     let d=((ta-camera.alpha+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI; camera.alpha+=d*0.09; }
   // mira un po' sopra il giocatore → l'avatar sta più in basso e centrato
   if(POV.on) povTick();                // prima persona: la camera sta sugli occhi, senza ritardo
-  else { _tmp.copyFrom(player.position); _tmp.y+=2.0;
+  else { _tmp.copyFrom(player.position); if(cjCamOn()){ _tmp.y+=CJ_CAM.ty; _tmp.x+=CJ_CAM.tx; } else _tmp.y+=2.0;
     BABYLON.Vector3.LerpToRef(camera.target,_tmp,0.15,camera.target); }
   // tilt-shift: messa a fuoco sull'avatar (effetto "modellino")
   if(pipe && pipe.depthOfFieldEnabled){ pipe.depthOfField.focusDistance=BABYLON.Vector3.Distance(camera.position,camera.target)*1000; }
@@ -78827,6 +78827,42 @@ function cjInit(site){
     && SHIFT.cust.st!=="prep" && JOB_TALK.test(SHIFT.cust.st), set:()=>{}, configurable:true });
 }
 
+/* ---------- dietro il bancone: la visuale del barista ----------
+   18 dic 2026 (Giacomo: «al cafè del parco, la visuale è troppo bassa, il
+   bancone ma anche la roba davanti non permette di vedere bene»). Con la
+   visuale base (beta 1,45, quasi orizzontale, 7 m) la camera finiva DIETRO
+   il retrobanco, ad altezza d'uomo: davanti c'erano la lavagna del menu
+   (1,8-2,8 m), le bottiglie e il frigo, e del bancone e del cliente non si
+   vedeva quasi niente. In piu' camminando lungo il binario (W/S) la
+   ricentratura girava la camera di lato, a guardare lungo il bancone.
+   Una camera alle spalle, piu' lontana, non funziona: fra te (x 2,95) e la
+   lavagna (x 3,6) ci sono 65 cm, e oltre la lavagna c'e' la tettoia (2,9 m).
+   Sotto la tettoia, sopra la testa, la macchina del caffe' riempiva lo
+   schermo (prova del 18 dic). Ora, finche' sei dietro il bancone del PARCO:
+   la camera sta ALTA alle tue spalle (~4,7 m) e guarda giu' verso il
+   bancone e il cliente PASSANDO SOPRA la lavagna (mira a 2,6 m verso -x,
+   a 1 m d'altezza): la tettoia e' __occluder e si sfuma da sola, come i
+   palazzi. Non si ricentra mentre cammini lungo il binario; zoom e
+   inclinazione restano in un margine stretto (oltre si finisce dietro la
+   lavagna).
+   Uscendo dal bancone torna la visuale di prima. Al Terminal Café il
+   retrobanco e' un muro alto 3 m: li' resta com'era. */
+const CJ_CAM={ beta:0.82, r:5.2, ty:1.0, tx:-2.6, bMin:0.55, bMax:0.92, rMin:4.0, rMax:6.0, save:null };
+function cjCamOn(){ return typeof CJ!=="undefined" && CJ.behind && CJ.site!=="airport" && !!CJ_CAM.save && !(typeof POV!=="undefined" && POV.on); }
+function cjCamEnter(){
+  if(CJ.site==="airport" || CJ_CAM.save) return;
+  try{ CJ_CAM.save={ b:camera.beta, r:camera.radius, lb:camera.lowerBetaLimit, ub:camera.upperBetaLimit, lr:camera.lowerRadiusLimit, ur:camera.upperRadiusLimit };
+    camera.lowerBetaLimit=CJ_CAM.bMin; camera.upperBetaLimit=CJ_CAM.bMax;
+    camera.lowerRadiusLimit=CJ_CAM.rMin; camera.upperRadiusLimit=CJ_CAM.rMax;
+    camera.alpha=0; camera.inertialAlphaOffset=0;                            // alle spalle del barista, verso i clienti (-x)
+    camera.beta=CJ_CAM.beta; camera.radius=CJ_CAM.r; camWish=CJ_CAM.r; _camApplied=-1;
+  }catch(e){ console.warn("[cj cam]",e); } }
+function cjCamLeave(){
+  const S=CJ_CAM.save; if(!S) return; CJ_CAM.save=null;
+  try{ camera.lowerBetaLimit=S.lb; camera.upperBetaLimit=S.ub; camera.lowerRadiusLimit=S.lr; camera.upperRadiusLimit=S.ur;
+    camera.beta=Math.max(S.lb,Math.min(S.ub,S.b)); camera.radius=S.r; camWish=S.r; _camApplied=-1;
+  }catch(e){ console.warn("[cj cam]",e); } }
+
 /* ---------- dietro il bancone: il binario ---------- */
 function cjMove(nx,nz,spd){
   const z0=cjB().z+CJ_RAIL.z0, z1=cjB().z+CJ_RAIL.z1, oz=player.position.z;
@@ -78839,13 +78875,14 @@ function cjEnterCounter(right){
   CJ.behind=true; moveTarget=null;
   const IN=(right && cjTwoGates()) ? CJ_IN_R : CJ_IN;
   player.position.x=cjB().x+IN.x; player.position.z=cjB().z+IN.z; player.rotation.y=IN.z<0?0:Math.PI;
+  cjCamEnter();
   try{ SFX.tap(); }catch(e){}
   toast(SHIFT.card ? "\u{1F552} Now clock in: go to the TIME CLOCK and press P! · Ora timbra: vai al marcatempo (il cartello rosso TIME CLOCK, con l'icona 🕒 che pulsa) e premi P."
     : "☕ You're behind the counter! Walk up and down along it. · Sei dietro il bancone: ti muovi avanti e indietro lungo il bancone.",SHIFT.card?7000:5000);
   if(SHIFT.card) _jobNav(CJ_CLOCK.x-0.6,CJ_CLOCK.z,"Time clock"); else _jobNav(CJ_TILL.x,CJ_TILL.z,"The till");
   jobHud(); }
 function cjLeaveCounter(silent){
-  if(!CJ.behind) return; CJ.behind=false;
+  if(!CJ.behind) return; CJ.behind=false; cjCamLeave();
   if(typeof area!=="undefined" && area==="town"){ const O=(cjTwoGates() && player.position.z<cjB().z) ? CJ_OUT_R : CJ_OUT;   // 7 dic: dal lato piu' vicino
     player.position.x=cjB().x+O.x; player.position.z=cjB().z+O.z; }
   if(!silent && SHIFT.on) toast("\u{1F6AA} You left the counter: the customers wait at the till! · Sei uscito: i clienti ti aspettano alla cassa.",4500);
@@ -78874,7 +78911,7 @@ function cjShiftStart(npc,again){
   const no=jobShiftCheck("cafe");
   if(no){ DialogueBox.open({ npc, icon:"☕", sub:"Town Café", text:no.en, italian:no.it, buttons:[{ label:"OK", cls:"primary", act:()=>{} }] }); return; }
   CJ.site=(npc && npc===cjSiteBoss("airport")) ? "airport" : "town"; cjInit(CJ.site);   // 7 dic: la sede e' quella del capo a cui l'hai chiesto
-  SHIFT.job="cafe"; SHIFT.card=true; CJ.behind=false;
+  SHIFT.job="cafe"; SHIFT.card=true; CJ.behind=false; cjCamLeave();
   cjRosaAside(true);                       // lascia il corridoio SUBITO: e' li' che vai tu
   DialogueBox.open({ npc, icon:"\u{1F4BC}", sub:"Your shift",
     text:(again?"Of course! Here's your timecard. Come behind the counter and clock in again, please."
