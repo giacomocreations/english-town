@@ -88544,6 +88544,36 @@ function _fitLegAngles(R){
   const ang=(h,f)=>{ _eatChain(f); _eatChain(h); const a=h.getAbsolutePosition(), b=f.getAbsolutePosition(); const dx=b.x-a.x, dy=b.y-a.y, dz=b.z-a.z; return Math.atan2(dx*fx+dz*fz,-dy); };
   const L=ang(c.hL,c.fL), Rr=ang(c.hR,c.fR), m=(L+Rr)/2, cl=v=>Math.max(-0.6,Math.min(0.6,v*1.1));
   return { L:cl(L-m), R:cl(Rr-m) }; }
+/* 18 dic (Giacomo: «l'air walker e' sincronizzato ma i piedi non combaciano coi pedali»): le gambe si muovevano con la
+   corsa e le pedane le seguivano solo d'angolo (la pedana e' appesa 1,36 m sotto il perno, la gamba 0,9 m sotto l'anca:
+   archi diversi, il piede si staccava). Ora l'oscillazione delle pedane e' piu' corta (come un air walker vero, ±0,32 rad)
+   e ogni gamba va con la cinematica inversa (_rideLegIK) sulla SUA pedana: la caviglia sopra la pedana, ginocchio avanti,
+   pianta nella posa da fermo. */
+function _fitLegsG(root){
+  if(root.__fitG!==undefined) return root.__fitG;
+  const V=BABYLON.Vector3; let G=null;
+  try{ const find=k=>root.getDescendants(false).find(t=>_boneKey(t.name)===k), rest=_restPinsFor(root,/(^|_)Foot\.[LR]$/);
+    const leg=sd=>{ const U=find("UpperLeg."+sd), K=find("LowerLeg."+sd), F=find("Foot."+sd); if(!U||!K||!F||!F.parent) return null;
+      const pU=U.getAbsolutePosition(), pK=K.getAbsolutePosition(), pF=F.getAbsolutePosition(), rq=rest.find(k=>k.tn===F);
+      return { U, K, F, l1:V.Distance(pU,pK), l2:V.Distance(pK,pF), fchild:F.isDescendantOf(K), rq:rq?rq.q.clone():null,
+               ank:V.TransformCoordinates(pF,K.getWorldMatrix().clone().invert()) }; };
+    const L=leg("L"), R=leg("R"); G=(L && R)?{ L, R }:null;
+    /* quanto sta il «piede» (osso) sopra la suola: nel rig del giocatore e' quasi a terra (2 cm), in quelli NPC alla caviglia
+       (~12 cm). Si misura una volta nella posa di riposo (in piedi): piede contro la radice, che sta a terra */
+    if(G){ const all=_restPinsFor(root,/./), save=all.map(k=>({ tn:k.tn, p:k.tn.position.clone(), q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null }));
+      try{ _applyPins(all); _sitRefresh(root); G.ank=Math.max(0.01,Math.min(0.16,(G.L.F.getAbsolutePosition().y+G.R.F.getAbsolutePosition().y)/2-root.getAbsolutePosition().y)); }
+      finally{ save.forEach(k=>{ k.tn.position.copyFrom(k.p); if(k.q) k.tn.rotationQuaternion.copyFrom(k.q); }); _sitRefresh(root); } } }catch(e){ console.warn("[fit] gambe",e); G=null; }
+  return root.__fitG=G; }
+function _fitFeet(w,runner){
+  const G=_fitLegsG(runner.root); if(!G) return;
+  const V=BABYLON.Vector3, f=new V(Math.sin(runner.ry),0,Math.cos(runner.ry));
+  /* quale pedana per quale piede: la piu' vicina all'anca di quel lato (non si suppone il verso del modello) */
+  const top=w.legs.map(pv=>{ pv.computeWorldMatrix(true); return V.TransformCoordinates(new V(0,-1.34,0.02),pv.getWorldMatrix()); });
+  const hL=G.L.U.getAbsolutePosition(), sw=V.Distance(hL,w.legs[0].getAbsolutePosition())>V.Distance(hL,w.legs[1].getAbsolutePosition());
+  [["L",sw?1:0],["R",sw?0:1]].forEach(([sd,i])=>{ const g=G[sd];
+    if(!g.fchild && g.rq){ if(!g.F.rotationQuaternion) g.F.rotationQuaternion=new BABYLON.Quaternion(); g.F.rotationQuaternion.copyFrom(g.rq); }
+    _rideLegIK(runner.root,g,top[i].add(new V(0,G.ank+0.005,0)).subtract(f.scale(0.08)),f);
+    if(g.fchild && g.rq){ g.F.rotationQuaternion && g.F.rotationQuaternion.copyFrom(g.rq); } }); }
 function rvFitTick(){
   const dt=Math.min(0.05,engine.getDeltaTime()/1000), now=performance.now()/1000;
   rvCoachTick(dt);
@@ -88553,8 +88583,9 @@ function rvFitTick(){
        diventa l'angolo del pendolo di quel lato (il sinistro e' legs[0], a x locale -0,16). */
     let A=null;
     if(on){ try{ const runner=(i===1 && RV_COACH.st==="train" && !(RV_FIT.on && RV_FIT.cur===w))?{ root:RV_FIT.coach.holder, ry:RV_FIT.coach.carrier.rotation.y, k:"coach" }:{ root:avatarRoot, ry:player.rotation.y, k:"pl" };
-      A=_fitLegAngles(runner); }catch(e){ A=null; } }
-    if(A){ w.legs[0].rotation.x=-A.L; w.legs[1].rotation.x=-A.R; w.ph=0; return; }
+      A=_fitLegAngles(runner); w.__runner=runner; }catch(e){ A=null; } }
+    if(A){ const am=v=>Math.max(-0.32,Math.min(0.32,v*0.55)); w.legs[0].rotation.x=-am(A.L); w.legs[1].rotation.x=-am(A.R); w.ph=0;
+      try{ _fitFeet(w,w.__runner); }catch(e){ if(!w.__fe){ w.__fe=1; console.warn("[fit] piedi",e); } } return; }
     w.ph=on?w.ph+dt*5.2:w.ph*0.9; const sw=on?Math.sin(w.ph)*0.42:0;
     if(!on){ w.legs[0].rotation.x*=0.9; w.legs[1].rotation.x*=0.9; return; }
     w.legs[0].rotation.x=sw; w.legs[1].rotation.x=-sw; });
