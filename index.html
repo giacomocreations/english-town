@@ -7510,7 +7510,11 @@ function make3DLabel(anchor,title,sub,active){
   plate.position.set(anchor.position.x, anchor.position.y+1.0, anchor.position.z);
   plate.billboardMode=BABYLON.Mesh.BILLBOARDMODE_Y; plate.isPickable=false;
 }
-function setLabelsVisible(a){ labels.forEach(l=>l.ctrl.isVisible=(l.area===a)); }
+/* 18 dic (Giacomo: «a un km e mezzo mi appare Josh on the beach, anche Nina e Alex: si devono vedere solo vicini, una volta
+   per tutte»). Due falle: 1) questa funzione (cambio d'area, fine corsa del bus...) ACCENDEVA tutte le targhette dell'area,
+   a qualsiasi distanza; 2) in auto/bus/treno il ciclo principale esce prima e updateLabelProximity non girava piu', quindi
+   restavano accese per tutto il viaggio. Ora qui si spengono le altre aree e decide sempre la distanza. */
+function setLabelsVisible(a){ labels.forEach(l=>{ if(l.area!==a) l.ctrl.isVisible=false; }); try{ updateLabelProximity(); }catch(e){} }
 const LABEL_NEAR=20, LABEL_FAR=30;
 function updateLabelProximity(){
   let px=player.position.x, pz=player.position.z;
@@ -7524,6 +7528,7 @@ function updateLabelProximity(){
      sia alla camera. */
   try{ if((typeof AUTO!=="undefined" && AUTO.on) || (typeof RIVER!=="undefined" && RIVER.on)){ near=-1; far=0; }
     else if((typeof BUS!=="undefined" && BUS.ride) || (typeof TRN!=="undefined" && TRN.ride)){ near=3.5; far=5; veh=true; const K=scene.activeCamera; cp=K&&(K.globalPosition||K.position); } }catch(e){}
+  let cpA=null; try{ const K=scene.activeCamera; cpA=K&&(K.globalPosition||K.position); }catch(e){}
   for(let i=0;i<labels.length;i++){ const l=labels[i];
     /* NPC nascosto dal calo di popolazione notturna (kidVisible/adultVisible):
        la targhetta segue solo la distanza, non sa nulla dell'orario — senza
@@ -7531,11 +7536,12 @@ function updateLabelProximity(){
        invisibile (il "fantasma" trovato da Giacomo). */
     if(l.hidden){ if(l.ctrl.isVisible) l.ctrl.isVisible=false; continue; }
     if(l.area!==area){ if(l.ctrl.isVisible) l.ctrl.isVisible=false; continue; }
-    const a=l.anchor; if(!a){ l.ctrl.isVisible=true; continue; }
+    const a=l.anchor; if(!a){ if(l.ctrl.isVisible) l.ctrl.isVisible=false; continue; }
     /* 16 dic: la targhetta di chi e' tolto di scena (il suo carrier e' spento) non resta a mezz'aria */
     if(!a.isEnabled()){ if(l.ctrl.isVisible) l.ctrl.isVisible=false; continue; }
     const ap=a.getAbsolutePosition(); let d=Math.hypot(px-ap.x,pz-ap.z);
     if(veh && cp) d=Math.max(d,Math.hypot(cp.x-ap.x,cp.z-ap.z)-3);
+    else if(cpA) d=Math.max(d,Math.hypot(cpA.x-ap.x,cpA.z-ap.z)-45);       /* regola unica: anche lontano dalla camera (la posizione del giocatore puo' restare indietro) */
     const f = far<=0?0 : (d<=near?1 : (d>=far?0 : (far-d)/(far-near)));
     const vis=f>0.02; l.ctrl.isVisible=vis; if(vis) l.ctrl.alpha=0.97*f;
   }
@@ -68061,7 +68067,7 @@ scene.registerBeforeRender(()=>{
     try{ SFX.tick(); }catch(e){}
     return; }
   /* v499: in volo su SKY-1 il giocatore e' fermo (la camera la guida tlSkyTick) */
-  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride))))){ updateDayNight(engine.getDeltaTime()/1000); try{ SFX.tick(); }catch(e){} try{ cloudsTick(engine.getDeltaTime()/1000); }catch(e){} return; }   // v499: anche in AUTO-1
+  if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride))))){ updateDayNight(engine.getDeltaTime()/1000); try{ SFX.tick(); }catch(e){} try{ cloudsTick(engine.getDeltaTime()/1000); }catch(e){} try{ updateLabelProximity(); }catch(e){} return; }   // 18 dic: anche in viaggio decide la distanza (prima le targhette restavano come al via)   // v499: anche in AUTO-1
   updateDayNight(engine.getDeltaTime()/1000);
   try{ Needs.tick(); }catch(e){}   // v589 ⚡🍔 bisogni dell'avatar
   sfxTick();   // PASS AUDIO tranche 3: campana sull'ora reale + acqua del lago
@@ -89588,12 +89594,36 @@ function busW2L(p){ const M=BUS.inner.computeWorldMatrix(true).clone(); M.invert
    di piu' di sbieco; il riflesso rende il vetro un po' piu' «pieno» dove c'e' (useReflectionOverAlpha). Illuminato
    da tutte e due le facce: da dentro il bus prima il retro della faccia era al buio. Chi legge la sonda resta fuori dalla
    sua renderList da solo (probeSafe): niente feedback loop. */
+/* 18 dic (Giacomo: «da fuori va benissimo; da dentro il riflesso e' sgranato, pixelato, si vede anche in fondo: deve essere
+   solo vicino al tuo vetro, anche di sbieco»). La sonda e' una cube da 96 px: di sbieco da vicino si vedono i pixel. Con la
+   camera DENTRO il veicolo (dentro il riquadro della mesh dei vetri) il riflesso e' un riflesso morbido calcolato (luce dal
+   soffitto, piu' scuro in basso, col Fresnel del materiale) e svanisce fra 1,1 e 2,6 m dalla camera: lo vedi solo sul vetro
+   accanto a te. Da fuori resta il riflesso della sonda come prima. */
+class VehGlassPlugin extends BABYLON.MaterialPluginBase{
+  constructor(material){ super(material,"VehGlass",220,{VEHGLASS:false}); this._enable(true); }
+  getClassName(){ return "VehGlassPlugin"; }
+  prepareDefines(defines){ defines.VEHGLASS=true; }
+  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"}], fragment:"#ifdef VEHGLASS\nuniform float vgIn;\n#endif" }; }
+  bindForSubMesh(ubo,scene,engine,subMesh){ let inside=0;
+    try{ const m=subMesh.getMesh(), K=scene.activeCamera, cp=K&&(K.globalPosition||K.position);
+      if(m && cp){ const inv=m.getWorldMatrix().clone().invert(), l=BABYLON.Vector3.TransformCoordinates(cp,inv), bb=m.getBoundingInfo().boundingBox, a=bb.minimum, b=bb.maximum, e=0.04;
+        if(l.x>a.x+e && l.x<b.x-e && l.y>a.y-0.5 && l.y<b.y+0.3 && l.z>a.z+e && l.z<b.z-e) inside=1; } }catch(err){}
+    ubo.updateFloat("vgIn",inside); }
+  getCustomCode(shaderType){ if(shaderType!=="fragment") return null;
+    return { "!#ifdef REFRACTIONFRESNEL":
+"#if defined(VEHGLASS) && defined(REFLECTION) && defined(REFLECTIONFRESNEL)\n"+
+"if(vgIn>0.5){ vec3 vgR=reflect(-viewDirectionW,normalW); float vgF=computeFresnelTerm(viewDirectionW,normalW,reflectionRightColor.a,reflectionLeftColor.a);\n"+
+"  vec3 vgC=vec3(0.80,0.81,0.80)*(0.22+0.78*smoothstep(-0.35,0.85,vgR.y));\n"+
+"  float vgD=distance(vPositionW,vEyePosition.xyz);\n"+
+"  reflectionColor.rgb=vgC*(reflectionLeftColor.rgb*(1.0-vgF)+vgF*reflectionRightColor.rgb)*(1.0-smoothstep(1.1,2.6,vgD)); }\n"+
+"#endif\n$0" }; }
+}
 function _vehGlass(m){ if(!m) return m;
   try{ m.backFaceCulling=false; m.twoSidedLighting=true;
     if(scene.environmentTexture){ m.reflectionTexture=scene.environmentTexture;
       const fr=new BABYLON.FresnelParameters(); fr.bias=0.07; fr.power=2.4;
       fr.leftColor=new BABYLON.Color3(0.5,0.55,0.58); fr.rightColor=new BABYLON.Color3(0.04,0.045,0.05);
-      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; } }catch(e){ console.warn("[vetro]",e); }
+      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; if(!m.__vg) m.__vg=new VehGlassPlugin(m); } }catch(e){ console.warn("[vetro]",e); }
   return m; }
 /* ---- il modello ---- */
 function busModel(){
