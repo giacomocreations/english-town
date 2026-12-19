@@ -90840,50 +90840,72 @@ function _vehQuiet(k){
 const PM_HOLD=450;
 function _pmLoad(key){ try{ return JSON.parse(localStorage.getItem("et_pm_"+key)||"null"); }catch(e){ return null; } }
 function _pmSave(key,o){ try{ if(o) localStorage.setItem("et_pm_"+key,JSON.stringify(o)); else localStorage.removeItem("et_pm_"+key); }catch(e){} }
+/* 19 dic, seguito (Giacomo: «perche' non facciamo che si possano spostare i pop up sempre? E' comodissimo!»): lo stesso
+   vale per le finestre dei dialoghi e delle domande (#qm-card, non quelle centrate di accesso/benvenuto), il pannello
+   dell'auto, i riquadri dei veicoli (.veh-ui) e le impostazioni grafiche (#qpanel); vedi _pmAuto in fondo al file.
+   Niente touch-action:none sulle finestre che scorrono: durante lo spostamento si blocca il touchmove (non passivo),
+   cosi' il corpo della finestra scorre ancora col dito. Dopo uno spostamento il «clic» del rilascio non vale (la
+   finestra del telefono non si ingrandisce per sbaglio). Per #qm-card si ricordano posizione e larghezza, non l'altezza:
+   ogni dialogo ha la sua lunghezza (l'altezza tirata con l'angolino vale fino alla finestra successiva). */
+const PM_PROPS=["position","left","top","right","bottom","width","height","max-width","max-height","transform","overflow","margin"];
 function _pmSet(el,o){
   const I="important";
-  if(!o){ ["left","top","right","bottom","width","height","max-width","transform","overflow"].forEach(p=>el.style.removeProperty(p));
-    el.style.left="50%"; el.style.bottom="64px"; el.style.transform="translateX(-50%)"; el.style.width="min(680px,94vw)"; return; }
+  if(!el.__pm0){ el.__pm0={}; PM_PROPS.forEach(p=>{ el.__pm0[p]=[el.style.getPropertyValue(p),el.style.getPropertyPriority(p)]; }); }
+  if(!o){ PM_PROPS.forEach(p=>{ const v=el.__pm0[p]; if(v&&v[0]) el.style.setProperty(p,v[0],v[1]); else el.style.removeProperty(p); }); el.__pmOn=false; return; }
   const W=innerWidth, H=innerHeight, w=Math.max(200,Math.min(o.w||el.offsetWidth,W)), h=o.h?Math.max(70,Math.min(o.h,H)):0;
+  el.style.setProperty("position","fixed",I); el.style.setProperty("margin","0",I);
   el.style.setProperty("width",w+"px",I); el.style.setProperty("max-width","none",I); el.style.setProperty("transform","none",I);
   el.style.setProperty("right","auto",I); el.style.setProperty("bottom","auto",I);
-  if(h){ el.style.setProperty("height",h+"px",I); el.style.setProperty("overflow","auto",I); } else { el.style.removeProperty("height"); el.style.removeProperty("overflow"); }
+  if(h){ el.style.setProperty("height",h+"px",I); el.style.setProperty("max-height","none",I); if(!el.__pmScroll) el.style.setProperty("overflow","auto",I); }
+  else { el.style.removeProperty("height"); el.style.removeProperty("max-height"); el.style.removeProperty("overflow"); }
   const eh=el.offsetHeight||h||100;
-  el.style.setProperty("left",Math.max(0,Math.min(o.x,W-w))+"px",I); el.style.setProperty("top",Math.max(0,Math.min(o.y,H-eh))+"px",I); }
-function _pmApply(el,key){ const o=_pmLoad(key); if(o) _pmSet(el,o); }
+  el.style.setProperty("left",Math.max(0,Math.min(o.x,W-w))+"px",I); el.style.setProperty("top",Math.max(0,Math.min(o.y,H-eh))+"px",I);
+  el.__pmOn=true; }
+function _pmApply(el,key){ const o=_pmLoad(key); if(o){ if(el.__pmNoH) o.h=0; _pmSet(el,o); } else if(el.__pmOn) _pmSet(el,null); }
 function _pmHandle(el){
   if(el.querySelector(":scope > .pm-grip")) return;
-  const g=document.createElement("div"); g.className="pm-grip"; g.textContent="\u25E2"; g.title="Trascina per ridimensionare · doppio tocco: torna al posto";
+  const g=document.createElement("i"); g.className="pm-grip"; g.textContent="\u25E2"; g.title="Trascina per ridimensionare · doppio tocco: torna al posto";
   el.appendChild(g); }
-function _pmMovable(el,key){
-  el.style.userSelect="none"; el.style.webkitUserSelect="none"; el.style.touchAction="none";
-  let hold=null, mode=null, sx=0, sy=0, r0=null, lastTap=0;
-  const isCtl=t=>t && t.closest && t.closest("button,input,textarea,select,a");
-  const cur=()=>{ const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:el.style.height?r.height:0 }; };
-  el.addEventListener("contextmenu",e=>e.preventDefault());
+const PM_NO="button,input,textarea,select,option,a,label,summary,details,img,video,audio,canvas,[onclick],[role=button],[contenteditable],[draggable=true],.wt-tile,.wt-slot,.wh-chip,.et-thumb,.qm-size";
+function _pmMovable(el,key,opt){
+  if(!el || el.__pm) return; el.__pm=key; opt=opt||{};
+  el.__pmNoH=!!opt.noH; el.__pmScroll=!!opt.scroll; const ok=opt.ok||(()=>true);
+  if(!opt.scroll){ el.style.userSelect="none"; el.style.webkitUserSelect="none"; }
+  let hold=null, mode=null, sx=0, sy=0, r0=null, lastTap=0, endT=0;
+  const cur=()=>{ const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:(el.style.height&&!el.__pmNoH)?r.height:0 }; };
+  el.addEventListener("contextmenu",e=>{ if(hold||mode||performance.now()-endT<600) e.preventDefault(); });
+  el.addEventListener("selectstart",e=>{ if(hold||mode) e.preventDefault(); });
+  el.addEventListener("touchmove",e=>{ if(mode && e.cancelable) e.preventDefault(); },{ passive:false });
+  el.addEventListener("click",e=>{ if(performance.now()-endT<500){ e.preventDefault(); e.stopImmediatePropagation(); } },true);
+  new MutationObserver(()=>{ if(!el.querySelector(":scope > .pm-grip")) _pmHandle(el); }).observe(el,{ childList:true });   /* chi riscrive innerHTML toglie l'angolino */
   el.addEventListener("pointerdown",e=>{
-    if(isCtl(e.target)) return;
+    if(!ok()) return;
+    const g=e.target.closest && e.target.closest(".pm-grip");
+    if(!g && e.target.closest && e.target.closest(PM_NO)) return;
     sx=e.clientX; sy=e.clientY; r0=el.getBoundingClientRect();
-    if(e.target.closest(".pm-grip")){ e.preventDefault(); const now=performance.now();
-      if(now-lastTap<550){ _pmSave(key,null); _pmSet(el,null); lastTap=0; return; } lastTap=now;
+    if(g){ e.preventDefault(); e.stopPropagation(); const now=performance.now();
+      if(now-lastTap<550){ _pmSave(key,null); _pmSet(el,null); lastTap=0; endT=now; return; } lastTap=now;
       mode="size"; try{ el.setPointerCapture(e.pointerId); }catch(x){} return; }
     clearTimeout(hold);
-    hold=setTimeout(()=>{ mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(e.pointerId); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){} },PM_HOLD); });
+    hold=setTimeout(()=>{ hold=null; mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(e.pointerId); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){} },PM_HOLD); });
   el.addEventListener("pointermove",e=>{
     if(!mode){ if(hold && Math.hypot(e.clientX-sx,e.clientY-sy)>10){ clearTimeout(hold); hold=null; } return; }
     e.preventDefault(); const dx=e.clientX-sx, dy=e.clientY-sy;
     if(mode==="move") _pmSet(el,{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 });
     else _pmSet(el,{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) }); });
-  const end=e=>{ clearTimeout(hold); hold=null; if(!mode) return; mode=null; el.classList.remove("pm-on");
+  const end=e=>{ clearTimeout(hold); hold=null; if(!mode) return; mode=null; el.classList.remove("pm-on"); endT=performance.now();
     try{ el.releasePointerCapture(e.pointerId); }catch(x){} _pmSave(key,cur()); };
   el.addEventListener("pointerup",end); el.addEventListener("pointercancel",end);
-  addEventListener("resize",()=>{ if(el.style.display!=="none"){ const o=_pmLoad(key); if(o) _pmSet(el,o); } }); }
+  /* il contenuto cambia (testo nuovo, domanda dopo il saluto): se la finestra spostata esce sotto, risale */
+  try{ new ResizeObserver(()=>{ if(el.__pmOn && !mode){ const r=el.getBoundingClientRect(); if(r.bottom>innerHeight+1 || r.right>innerWidth+1) _pmSet(el,cur()); } }).observe(el); }catch(x){}
+  addEventListener("resize",()=>{ if(el.__pmOn && el.offsetParent!==null) _pmSet(el,cur()); });
+  _pmHandle(el); _pmApply(el,key); }
 function _vehPanelBody(){
   const on=[typeof BUS!=="undefined"&&BUS.panel, typeof TRN!=="undefined"&&TRN.panel].some(d=>d && d.style.display!=="none");
   document.body.classList.toggle("vpanel",on); }
 (function(){ const st=document.createElement("style");
   st.textContent=".pm-grip{position:absolute;right:2px;bottom:0;width:26px;height:26px;line-height:28px;text-align:center;font-size:16px;color:rgba(0,0,0,.45);cursor:nwse-resize;touch-action:none;text-shadow:none;}"
-    +"#bus-panel.pm-on,#trn-panel.pm-on{outline:3px dashed #c8102e;outline-offset:2px;opacity:.85;}"
+    +".pm-on{outline:3px dashed #c8102e !important;outline-offset:2px;opacity:.85;}"
     +"body.vpanel #actBtn,body.vpanel #povBtn,body.vpanel #runBtn,body.vpanel #stick{z-index:32;}"
     /* e su touch il pannello si sposta dove i tasti non ci sono, cosi' anche le risposte restano libere: in verticale
        sopra il joystick e la colonna dei tasti, in orizzontale in basso fra il joystick (140 px) e i tasti (234 px) */
@@ -107668,6 +107690,37 @@ begin();
    +"#okb .k:active{background:#c5ccd2;}#okb .k.w{background:#b9c2c9;flex:1.4 1 0;}#okb .k.on{background:#1d2a32;color:#fff;}#okb .k.sp{flex:5 1 0;max-width:none;}"
    +"html.okb-open #quest-modal{inset:auto;left:0;right:0;top:0;height:calc(100% - var(--okb-h,0px));padding-top:6px;padding-bottom:6px;}"
    +"html.okb-open #quest-modal #qm-card{max-height:100%;}html.okb-open #quest-modal #qm-card .et-thumb{display:none;}";
+  document.head.appendChild(st);
+})();
+</script>
+<script>
+/* 19 dic: tutti i popup spostabili (vedi _pmMovable). Le finestre che nascono dopo (pannello dell'auto, riquadri
+   .veh-ui dei veicoli) si agganciano appena entrano nella pagina. */
+(function _pmAuto(){
+  if(typeof _pmMovable!=="function") return;
+  const qm=document.getElementById("quest-modal"), card=document.getElementById("qm-card");
+  if(qm && card){
+    _pmMovable(card,"qm-card",{ noH:true, scroll:true, ok:()=>!qm.classList.contains("centered") });
+    /* la card si svuota a ogni finestra (innerHTML): l'angolino si rimette; a ogni apertura la posizione salvata
+       (le finestre centrate di accesso e benvenuto restano al centro) */
+    new MutationObserver(()=>{ if(!card.querySelector(":scope > .pm-grip")) _pmHandle(card); }).observe(card,{ childList:true });
+    const sync=()=>{ if(!qm.classList.contains("show")) return;
+      if(qm.classList.contains("centered")){ if(card.__pmOn) _pmSet(card,null); card.classList.add("pm-off"); }
+      else { card.classList.remove("pm-off"); _pmApply(card,"qm-card"); } };
+    new MutationObserver(sync).observe(qm,{ attributes:true, attributeFilter:["class"] }); sync();
+    /* il tasto ⤢ del telefono (qm-big) vuole la finestra grande al suo posto: finche' e' grande niente posizione salvata */
+    let big=card.classList.contains("qm-big");
+    new MutationObserver(()=>{ const b=card.classList.contains("qm-big"); if(b===big) return; big=b;
+      if(b){ if(card.__pmOn) _pmSet(card,null); } else sync(); }).observe(card,{ attributes:true, attributeFilter:["class"] }); }
+  const qp=document.getElementById("qpanel"); if(qp) _pmMovable(qp,"qpanel");
+  const hook=n=>{ if(!n || n.nodeType!==1) return;
+    if(n.id==="auto1-panel") _pmMovable(n,"auto1-panel");
+    else if(n.id==="sky-ui") _pmMovable(n,"sky-ui");
+    else if(n.classList && n.classList.contains("veh-ui")) _pmMovable(n,"veh-ui"); };
+  document.querySelectorAll("#auto1-panel,.veh-ui").forEach(hook);
+  new MutationObserver(ms=>ms.forEach(m=>m.addedNodes.forEach(hook))).observe(document.body,{ childList:true });
+  const st=document.createElement("style");
+  st.textContent="#qm-card.pm-off > .pm-grip{display:none;}#qm-card > .pm-grip{z-index:4;}";
   document.head.appendChild(st);
 })();
 </script>
