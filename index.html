@@ -86700,7 +86700,7 @@ function tlAutoTick(){
   try{ tlAutoRadioTick(); }catch(e){}
   { const tc=AUTO.car.tc; if(tc){ tc.canOvt=(AUTO.fid==="turbo" && AUTO.phase==="drive" && !AUTO.merging && AUTO.kmh>tlAutoK().max); tc.fast=tc.canOvt; } }                       // v503: il giro della citta'
   /* il cervellone: una domanda ogni ~20 s di strada */
-  if(AUTO.phase==="drive" && !AUTO.merging && !AUTO.q){ AUTO.qT-=dt; if(AUTO.qT<=0 && !tlAutoMicBusy()) tlAutoQuiz(); }   // v516: mai mentre si parla al microfono
+  if(AUTO.phase==="drive" && !AUTO.merging && !AUTO.q && !_vehQuiet("auto")){ AUTO.qT-=dt; if(AUTO.qT<=0 && !tlAutoMicBusy()) tlAutoQuiz(); }   // v516: mai mentre si parla al microfono
   const now=performance.now(); if(now-AUTO.lastNav>220){ AUTO.lastNav=now; tlAutoNavDraw(); }
 }
 /* ---- il pannello in basso: velocita' in inglese + le domande ---- */
@@ -90785,7 +90785,7 @@ function busRideTick(dt){
   if(BUS.pst==="pay" && !_dlgOpen() && performance.now()-(BUS.askT||0)>1500) busAskPay(BUS.payRem);      // chiusa con Esc: si riapre
   busPayWatch();
   /* le domande: dagli errori dei test, una ogni ~15 s mentre si viaggia */
-  if(BUS.pst==="seated" && !BUS.q && BUS.v>2 && !_dlgOpen()){ BUS.qT-=dt; if(BUS.qT<=0) busQuiz(); }
+  if(BUS.pst==="seated" && !BUS.q && BUS.v>2 && !_dlgOpen() && !_vehQuiet("bus")){ BUS.qT-=dt; if(BUS.qT<=0) busQuiz(); }
   BUS.drawT=(BUS.drawT||0)-dt; if(BUS.drawT<=0){ BUS.drawT=0.5; busPanelKmh(); }
   /* «Next stop»: a 400 m dal capolinea il campanello e l'annuncio */
   if(BUS.st==="road" && BUS.dir>0 && !BUS.saidNext && RIVER.TOT-BUS.p<450){ BUS.saidNext=true; busAnnounce("Next stop: Riverside.","Prossima fermata: il fiume.",true); }
@@ -90796,11 +90796,94 @@ function busRideTick(dt){
    ma rendi i pulsanti sensibili lo stesso»). Il pannello di bus e treno (in basso, 94% della larghezza) stava sopra P,
    👁️, la corsa e il joystick (z 31 contro 15). Ora il pannello lascia passare i tocchi (pointer-events:none, tranne i
    suoi bottoni) e, finche' e' aperto, P/👁️/🏃/joystick salgono sopra di lui (body.vpanel): si vedono e si toccano. */
+/* 19 dic (Giacomo: «se uno sta leggendo il giornale o il fumetto, niente domande in treno o bus; 2 minuti prima di
+   scendere, o anche in macchina poco prima di arrivare, niente domande»). Il contatore della prossima domanda si ferma
+   (non riparte da capo): finita la lettura la domanda arriva dopo il tempo che mancava. Una domanda gia' sul pannello
+   resta. Tempo che manca: metri rimasti / velocita' (almeno 12 m/s bus, 15 treno, 6 auto in citta'). */
+const VEH_QUIET_S=120, AUTO_QUIET_S=20, AUTO_QUIET_M=700;
+function _vehReading(){
+  try{ if(NEWS.open && NEWS.open.isEnabled()) return true; }catch(e){}
+  try{ return !!COMIC_ST.held; }catch(e){ return false; } }
+function _busRemM(){
+  const st=BUS.st, T=RIVER.TOT;
+  if(BUS.dest==="river"){ if(st==="road") return T-BUS.p+150; if(st==="lot"||st==="bay") return 0; return 1e9; }
+  if(st==="road") return T-BUS.p+(RAMP.L||0)+400;
+  if(st==="ramp") return 400;
+  if((st==="loop"||st==="join") && BUS.tc && BUS.stopS!=null) return ((BUS.stopS-BUS.tc.s)%BUS.tc.tot+BUS.tc.tot)%BUS.tc.tot;
+  if(st==="town-stop") return 0;
+  return 1e9; }
+function _trRemM(){
+  if(TRN.st!=="run") return 1e9;
+  const L=trLine(), tot=L.uEnd+TRN.SWZ;
+  const d=TRN.seg==="town"?(TRN.dir>0?TRN.pos:TRN.SWZ-TRN.pos+L.uEnd-TRN.SWU):(TRN.dir>0?TRN.SWZ+TRN.pos-TRN.SWU:TRN.SWZ+L.uEnd-TRN.pos);
+  return Math.max(0,tot-d); }
+function _autoRemM(){
+  if(typeof RIVER!=="undefined" && RIVER.on) return (RIVER.dir>0 && RIVER.stage==="road")?Math.max(0,RIVER.TOT-RIVER.p):1e9;   /* al ritorno si arriva in citta', non in fondo all'autostrada */
+  const C=AUTO.car, tc=C&&C.tc, R=AUTO.route;
+  if(!(tc&&R&&tc.loop&&AUTO.phase==="drive")) return 1e9;
+  if(tc.stopS==null) return AUTO.tour?Math.max(0,AUTO.tour.T-AUTO.tour.dist):1e9;
+  return (tc.stopS-tc.s+tc.tot)%tc.tot; }
+function _vehQuiet(k){
+  try{
+    if(k==="bus"){ if(_vehReading()) return true; return _busRemM()/Math.max(BUS.v||0,12)<VEH_QUIET_S; }
+    if(k==="trn"){ if(_vehReading()) return true; return _trRemM()/Math.max(TRN.v||0,15)<VEH_QUIET_S; }
+    if(k==="auto"){ const m=_autoRemM(); if(m>=1e9) return false;
+      if(RIVER.on) return m<AUTO_QUIET_M || m/Math.max(RIVER.v||0,6)<AUTO_QUIET_S;
+      const v=Math.max(6,((AUTO.car&&AUTO.car.tc&&AUTO.car.tc.cv)||0)*TRAFFIC_SPEED); return m/v<AUTO_QUIET_S; }
+  }catch(e){}
+  return false; }
+/* 19 dic (Giacomo: «tenendo premuto sul popup si puo' spostare dove si vuole, e si puo' anche resize»). Pannello di bus e
+   treno: tenendolo premuto mezzo secondo (fuori dai bottoni) si sgancia e segue il dito; l'angolino ◢ in basso a destra
+   lo allarga/stringe; doppio tocco sull'angolino = torna al suo posto. Posizione e misura restano (localStorage
+   et_pm_<id>) e si rimettono dentro lo schermo se il telefono gira. Gli stili scritti con "important" in linea battono
+   le regole !important del CSS dei pannelli su touch. */
+const PM_HOLD=450;
+function _pmLoad(key){ try{ return JSON.parse(localStorage.getItem("et_pm_"+key)||"null"); }catch(e){ return null; } }
+function _pmSave(key,o){ try{ if(o) localStorage.setItem("et_pm_"+key,JSON.stringify(o)); else localStorage.removeItem("et_pm_"+key); }catch(e){} }
+function _pmSet(el,o){
+  const I="important";
+  if(!o){ ["left","top","right","bottom","width","height","max-width","transform","overflow"].forEach(p=>el.style.removeProperty(p));
+    el.style.left="50%"; el.style.bottom="64px"; el.style.transform="translateX(-50%)"; el.style.width="min(680px,94vw)"; return; }
+  const W=innerWidth, H=innerHeight, w=Math.max(200,Math.min(o.w||el.offsetWidth,W)), h=o.h?Math.max(70,Math.min(o.h,H)):0;
+  el.style.setProperty("width",w+"px",I); el.style.setProperty("max-width","none",I); el.style.setProperty("transform","none",I);
+  el.style.setProperty("right","auto",I); el.style.setProperty("bottom","auto",I);
+  if(h){ el.style.setProperty("height",h+"px",I); el.style.setProperty("overflow","auto",I); } else { el.style.removeProperty("height"); el.style.removeProperty("overflow"); }
+  const eh=el.offsetHeight||h||100;
+  el.style.setProperty("left",Math.max(0,Math.min(o.x,W-w))+"px",I); el.style.setProperty("top",Math.max(0,Math.min(o.y,H-eh))+"px",I); }
+function _pmApply(el,key){ const o=_pmLoad(key); if(o) _pmSet(el,o); }
+function _pmHandle(el){
+  if(el.querySelector(":scope > .pm-grip")) return;
+  const g=document.createElement("div"); g.className="pm-grip"; g.textContent="\u25E2"; g.title="Trascina per ridimensionare · doppio tocco: torna al posto";
+  el.appendChild(g); }
+function _pmMovable(el,key){
+  el.style.userSelect="none"; el.style.webkitUserSelect="none"; el.style.touchAction="none";
+  let hold=null, mode=null, sx=0, sy=0, r0=null, lastTap=0;
+  const isCtl=t=>t && t.closest && t.closest("button,input,textarea,select,a");
+  const cur=()=>{ const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:el.style.height?r.height:0 }; };
+  el.addEventListener("contextmenu",e=>e.preventDefault());
+  el.addEventListener("pointerdown",e=>{
+    if(isCtl(e.target)) return;
+    sx=e.clientX; sy=e.clientY; r0=el.getBoundingClientRect();
+    if(e.target.closest(".pm-grip")){ e.preventDefault(); const now=performance.now();
+      if(now-lastTap<550){ _pmSave(key,null); _pmSet(el,null); lastTap=0; return; } lastTap=now;
+      mode="size"; try{ el.setPointerCapture(e.pointerId); }catch(x){} return; }
+    clearTimeout(hold);
+    hold=setTimeout(()=>{ mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(e.pointerId); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){} },PM_HOLD); });
+  el.addEventListener("pointermove",e=>{
+    if(!mode){ if(hold && Math.hypot(e.clientX-sx,e.clientY-sy)>10){ clearTimeout(hold); hold=null; } return; }
+    e.preventDefault(); const dx=e.clientX-sx, dy=e.clientY-sy;
+    if(mode==="move") _pmSet(el,{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 });
+    else _pmSet(el,{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) }); });
+  const end=e=>{ clearTimeout(hold); hold=null; if(!mode) return; mode=null; el.classList.remove("pm-on");
+    try{ el.releasePointerCapture(e.pointerId); }catch(x){} _pmSave(key,cur()); };
+  el.addEventListener("pointerup",end); el.addEventListener("pointercancel",end);
+  addEventListener("resize",()=>{ if(el.style.display!=="none"){ const o=_pmLoad(key); if(o) _pmSet(el,o); } }); }
 function _vehPanelBody(){
   const on=[typeof BUS!=="undefined"&&BUS.panel, typeof TRN!=="undefined"&&TRN.panel].some(d=>d && d.style.display!=="none");
   document.body.classList.toggle("vpanel",on); }
 (function(){ const st=document.createElement("style");
-  st.textContent="#bus-panel button,#trn-panel button,#bus-panel input,#trn-panel input,#bus-panel a,#trn-panel a{pointer-events:auto;}"
+  st.textContent=".pm-grip{position:absolute;right:2px;bottom:0;width:26px;height:26px;line-height:28px;text-align:center;font-size:16px;color:rgba(0,0,0,.45);cursor:nwse-resize;touch-action:none;text-shadow:none;}"
+    +"#bus-panel.pm-on,#trn-panel.pm-on{outline:3px dashed #c8102e;outline-offset:2px;opacity:.85;}"
     +"body.vpanel #actBtn,body.vpanel #povBtn,body.vpanel #runBtn,body.vpanel #stick{z-index:32;}"
     /* e su touch il pannello si sposta dove i tasti non ci sono, cosi' anche le risposte restano libere: in verticale
        sopra il joystick e la colonna dei tasti, in orizzontale in basso fra il joystick (140 px) e i tasti (234 px) */
@@ -90809,9 +90892,9 @@ function _vehPanelBody(){
   document.head.appendChild(st); })();
 function busPanel(on){
   if(on){ if(!BUS.panel){ const d=document.createElement("div"); d.id="bus-panel";
-      d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;pointer-events:none;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
+      d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
         +"color:#000;border-radius:14px;padding:8px 12px;font:14px/1.35 system-ui,sans-serif;box-shadow:0 6px 22px rgba(0,0,0,.25);width:min(680px,94vw);text-shadow:0 0 3px rgba(255,255,255,.9);";
-      document.body.appendChild(d); BUS.panel=d; } BUS.panel.style.display=""; busPanelDraw(); }
+      document.body.appendChild(d); BUS.panel=d; _pmMovable(d,"bus-panel"); } BUS.panel.style.display=""; _pmApply(BUS.panel,"bus-panel"); busPanelDraw(); }
   else if(BUS.panel) BUS.panel.style.display="none";
   _vehPanelBody(); }
 function busPanelKmh(){ const k=document.getElementById("bus-kmh"); if(k) k.textContent=BUS.kmh+" km/h";
@@ -90828,7 +90911,7 @@ function busPanelDraw(msg){
   if(BUS.pst==="seated"){ const pb=paxBtnHtml("bus-pax"); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(BUS.pst==="seated" && comicOwned()) h+='<div style="margin-top:6px"><button type="button" class="qm-btn bus-comic" style="padding:5px 14px;font-weight:700">\u{1F4D6} Read my comic</button>'
     +(COMIC_ST.held?' <button type="button" class="qm-btn bus-comic-off" style="padding:5px 14px;font-weight:700">\u{1F4D5} Put it away</button>':'')+'</div>';
-  d.innerHTML=h; d.querySelectorAll(".bus-opt").forEach(b=>{ b.onclick=()=>busAnswer(+b.getAttribute("data-i")); });
+  d.innerHTML=h; _pmHandle(d); d.querySelectorAll(".bus-opt").forEach(b=>{ b.onclick=()=>busAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".bus-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
   d.querySelectorAll(".bus-comic").forEach(b=>{ b.onclick=()=>comicRead(COMIC_ST.idx); });
   d.querySelectorAll(".bus-comic-off").forEach(b=>{ b.onclick=()=>comicPutAway(); }); busPanelKmh(); }
@@ -91644,12 +91727,12 @@ function trRideTick(dt){
     const L=trLine(), done=TRN.dest==="river"?(TRN.seg==="line"?TRN.pos:0):(TRN.seg==="line"?L.uEnd-TRN.pos:L.uEnd);
     /* il controllore, dopo 500 m */
     if(!TRN.ctrl && done>500 && !TRN.q && !_dlgOpen()){ TRN.ctrl=1; trConductor(); }
-    if(TRN.ctrl===2 && !TRN.q && TRN.v>2 && !_dlgOpen()){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }
+    if(TRN.ctrl===2 && !TRN.q && TRN.v>2 && !_dlgOpen() && !_vehQuiet("trn")){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }
     const rem=TRN.dest==="river"?(TRN.seg==="line"?L.uEnd-TRN.pos:1e9):(TRN.seg==="town"?TRN.pos:1e9);
     if(!TRN.saidNext && rem<500){ TRN.saidNext=true; trAnnounce("Next stop: "+(TRN.dest==="river"?"Riverside":"Central Station")+".","Prossima fermata: il capolinea.",true); }
     if(TRN.seg==="town" && TRN.dir<0 && !TRN.saidTun && TRN.pos<TRN.TUN0-2){ TRN.saidTun=true; try{ const e=trEar(); if(e>0.1) SFX.trainHorn(e<0.5); }catch(e){} }
     if(TRN.seg==="line" && TRN.dir>0 && !TRN.saidTun && TRN.pos>124){ TRN.saidTun=true; } }
-  if(TRN.st==="wait" && TRN.pst==="seated" && !TRN.q && !_dlgOpen()){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }   // in attesa della partenza
+  if(TRN.st==="wait" && TRN.pst==="seated" && !TRN.q && !_dlgOpen() && !_vehReading()){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }   // in attesa della partenza
   if(TRN.st!=="run") TRN.saidTun=false;
   TRN.drawT=(TRN.drawT||0)-dt; if(TRN.drawT<=0){ TRN.drawT=0.5; trPanelKmh(); } }
 /* v664 (Giacomo: «metti anche degli NPC e anche il controllore che passa. Si deve vedere, se no non ha senso. Gli NPC,
@@ -91718,9 +91801,9 @@ function trCondTalk(){
         buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ TRN.ctrl=2; TRN.qT=6; trCondLeave(); } }] }); } }] }); }
 function trPanel(on){
   if(on){ if(!TRN.panel){ const d=document.createElement("div"); d.id="trn-panel";
-      d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;pointer-events:none;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
+      d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
         +"color:#000;border-radius:14px;padding:8px 12px;font:14px/1.35 system-ui,sans-serif;box-shadow:0 6px 22px rgba(0,0,0,.25);width:min(680px,94vw);text-shadow:0 0 3px rgba(255,255,255,.9);";
-      document.body.appendChild(d); TRN.panel=d; } TRN.panel.style.display=""; trPanelDraw(); }
+      document.body.appendChild(d); TRN.panel=d; _pmMovable(d,"trn-panel"); } TRN.panel.style.display=""; _pmApply(TRN.panel,"trn-panel"); trPanelDraw(); }
   else if(TRN.panel) TRN.panel.style.display="none";
   _vehPanelBody(); }
 function trPanelKmh(){ const k=document.getElementById("trn-kmh");
@@ -91740,7 +91823,7 @@ function trPanelDraw(msg){
   if(TRN.pst==="seated"){ const pb=paxBtnHtml("trn-pax"); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(TRN.pst==="seated" && comicOwned()) h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-comic" style="padding:5px 14px;font-weight:700">\u{1F4D6} Read my comic</button>'
     +(COMIC_ST.held?' <button type="button" class="qm-btn trn-comic-off" style="padding:5px 14px;font-weight:700">\u{1F4D5} Put it away</button>':'')+'</div>';
-  d.innerHTML=h; d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
+  d.innerHTML=h; _pmHandle(d); d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".trn-off").forEach(b=>{ b.onclick=()=>trGetOff(); });
   d.querySelectorAll(".trn-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
   d.querySelectorAll(".trn-comic").forEach(b=>{ b.onclick=()=>comicRead(COMIC_ST.idx); });
