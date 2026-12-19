@@ -11971,6 +11971,12 @@ function trafficBlocked(x,z){
       if(!C || !tc || (A.on && A.car===C) || !C.root.isEnabled() || _trafficCars.indexOf(tc)>=0) continue;
       if(Math.abs(x-C.root.position.x)<5 && Math.abs(z-C.root.position.z)<5
          && _inCarBox(tc,x,z) && !_inCarBox(tc,player.position.x,player.position.z)) return true; } }catch(e){}
+  /* 19 dic (Giacomo: «sceso dal pullman senza pagare, il bus diventa attraversabile»): fuori dal giro della citta' (capolinea
+     del fiume, parcheggio, rampa, autostrada) il bus non e' in _trafficCars e non aveva un solido. Ora lo si urta come
+     un'auto ferma, senza clacson; anche di notte, quando il traffico della citta' non conta. Chi e' gia' dentro esce. */
+  try{ if(typeof BUS!=="undefined" && BUS.built && BUS.tc && !BUS.ride && BUS.root.isEnabled() && (_trafficCars.indexOf(BUS.tc)<0 || !townOpen())){
+      const tc=BUS.tc; if(Math.abs(x-tc.root.position.x)<7 && Math.abs(z-tc.root.position.z)<7
+        && _inCarBox(tc,x,z) && !_inCarBox(tc,player.position.x,player.position.z)) return true; } }catch(e){}
   /* \u26a0\ufe0f DOPO LE 22 LE AUTO NON CI SONO PIU'. Erano solo NASCOSTE
      (setEnabled(false)) e il loro giro di aggiornamento usciva subito, ma
      `_trafficCars` restava pieno e le posizioni restavano CONGELATE dov'erano
@@ -12205,6 +12211,14 @@ function setNPCPopVisible(npc,vis){
   if(npc.inter) npc.inter.enabled=vis;
   if(npc.label){ npc.label.hidden=!vis; if(!vis && npc.label.ctrl) npc.label.ctrl.isVisible=false; }
 }
+/* 19 dic (Giacomo: «NPC come Ben al riverside hanno i piedi affondati sulla passerella»): i pedoni del fiume avevano una
+   quota fissa (0,105 / 0,12), ma gli ospiti scesi dall'auto attraversano il parcheggio (0,08), il marciapiede rialzato
+   della pensilina (0,16: 4 cm DENTRO), i vialetti (0,12) e la passeggiata (0,10). Con w.gf la quota segue il suolo vero
+   sotto i piedi: un raycast __ground ogni 15 cm percorsi, e un gradino si sale/scende in ~0,1 s. */
+function _pedFollowY(w,dt){
+  if(w.gx==null || Math.abs(w.x-w.gx)+Math.abs(w.z-w.gz)>0.15){ w.gx=w.x; w.gz=w.z; w.gt=_pedGroundY(w.x,w.z); }
+  w.gy=(w.gy==null)?w.gt:w.gy+(w.gt-w.gy)*Math.min(1,14*dt);
+  return w.gy+0.004; }
 function updateWalkers(){
   if(!PEDS.length) return;
   const dt=Math.min(0.05,(engine.getDeltaTime()||16)/1000);
@@ -12245,7 +12259,7 @@ function updateWalkers(){
     const A=w.loop[j], B=w.loop[(j+1)%w.loop.length], t=(w.s-w.L[j])/w.seg[j];
     w.x=A[0]+(B[0]-A[0])*t; w.z=A[1]+(B[1]-A[1])*t;
     n.carrier.position.x=w.x; n.carrier.position.z=w.z;
-    n.carrier.position.y=w.ys[j]+(w.ys[(j+1)%w.loop.length]-w.ys[j])*t;
+    n.carrier.position.y=w.gf?_pedFollowY(w,dt):w.ys[j]+(w.ys[(j+1)%w.loop.length]-w.ys[j])*t;
     // yaw: verso il giocatore se e' fermo e vicino, altrimenti direzione di marcia
     const tgt=(w.cv<0.2 && dist<7) ? Math.atan2(px-w.x,pz-w.z)+NPC_FACE_OFFSET
                                    : Math.atan2(B[0]-A[0],B[1]-A[1])+NPC_FACE_OFFSET;
@@ -17737,8 +17751,15 @@ function updateRanger(){
     else if(!vis && RANGER.cur){ RANGER.cur.stop(); RANGER.cur=null; RANGER.__noPin=true; }
   }
   if(area!=="town"){ RANGER_A.last=now; return; }
-  if(typeof RIVER!=="undefined" && RIVER.zone(px,pz)){ RANGER_A.last=now; return; }   // v660: al fiume niente richiami
+  if(typeof RIVER!=="undefined" && RIVER.zone(px,pz)){ RANGER_A.last=now; RANGER_A.outSince=0;   // v660: al fiume niente richiami
+    if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; } return; }      // 19 dic: e niente bussola «Ranger» rimasta dalla citta'
   if(typeof TRN!=="undefined" && TRN.ride){ RANGER_A.last=now; return; }                // v663: in treno si passa fuori dal confine (la galleria)
+  /* 19 dic (Giacomo: «sul cellulare nel Riverside mi appariva il segnale ranger con la bussola, non aveva senso,
+     non stavo bighellonando»). In auto e in bus verso il fiume si passa la galleria fuori dal confine: il richiamo
+     fuori-perimetro scattava lo stesso, metteva la bussola «Ranger» sul confine di QuestTown e, scesi al parcheggio
+     del fiume, la freccia puntava alla citta' a un chilometro. Chi viaggia (o aspetta l'auto chiamata) non bighellona. */
+  try{ if(AUTO.on || (typeof BUS!=="undefined" && BUS.ride) || AUTO_CALL.phase){ RANGER_A.last=now; RANGER_A.outSince=0;
+    if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; } return; } }catch(e){}
   // PERIMETRO DINAMICO — solo mentre e' fuori vista
   if(!RANGER_A.active && d>PED_CULL){
     let best=null, bd=Infinity;
@@ -17784,6 +17805,8 @@ function updateRanger(){
      avviso vecchio; chi entra ed esce per schivare la scorta, si'. */
   if(od<=0){
     RANGER_A.outSince=0;
+    /* 19 dic: rientrato nei confini, la freccia «torna in citta'» non serve piu' */
+    if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; }
     if(!RANGER_A.inSince) RANGER_A.inSince=now;
     if(now-RANGER_A.inSince>RANGER_OOB_FORGET) RANGER_A.oobSeen=0;
   } else {
@@ -29905,6 +29928,10 @@ const DialogueBox=(function(){
   }
   function open(cfg){
     cfg=cfg||{}; card.innerHTML=""; SpeakLock.sync(); el.__t0=performance.now();
+    /* 19 dic 2026 (Giacomo, turno da barista: «non c'è bisogno che legga che
+       deve scegliere o scrivere al customer»): dietro il bancone, in turno,
+       niente riga d'istruzione in italiano sotto la frase del cliente */
+    try{ if(cfg.italian && typeof cjWalkDlg==="function" && cjWalkDlg()) cfg=Object.assign({},cfg,{ italian:"" }); }catch(e){}
     /* 4 dic (Giacomo: «mentre la TV e' accesa e c'e' il popup "Listen to the
        programme", fai in modo che mi possa muovere lo stesso»): cfg.walk =
        finestra che NON ferma il giocatore (vedi dlgLock nel ciclo di gioco) */
@@ -32984,7 +33011,9 @@ function updateQuestCompass(){
   let t=null, nav=false;
   /* v405: la meta del Ranger e' in citta': dentro un edificio non vale
      (copriva la quest dell'interno con una freccia verso la strada) */
-  const ranger=(typeof NAV!=="undefined" && NAV.target && area==="town") ? NAV.target : null;
+  let ranger=(typeof NAV!=="undefined" && NAV.target && area==="town") ? NAV.target : null;
+  /* 19 dic: al fiume una meta della citta' (a ~1 km) non ha senso: la bussola «Ranger» non compare */
+  try{ if(ranger && RIVER.zone(player.position.x,player.position.z) && !RIVER.zone(ranger.x,ranger.z)) ranger=null; }catch(e){}
   if(QC.get && !(ranger && (QC.get.kind==="search" || QC.get.kind==="exit"))){ try{ t=QC.get(); }catch(e){ t=null; } }
   if(!t && ranger){ t=ranger; nav=true; }
   /* v590 🍔 affamati, fuori dalle quest: la bussola porta al café/diner piu' vicino (Needs) */
@@ -78702,7 +78731,7 @@ const CJ_IN_R={ x:2.95, z:-2.9 }, CJ_OUT_R={ x:2.1, z:-4.85 }, CJ_GATE_R={ x:2.3
 function cjTwoGates(){ return CJ.site==="airport"; }
 const CJ_ROSA_ASIDE={ x:1.25, z:4.95, face:Math.PI }, CJ_ROSA_HOME={ x:2.9, z:0, face:-Math.PI/2 };
 const CJ_ROSA_PATH=[{ x:2.85, z:3.3 },{ x:2.25, z:4.4 },{ x:1.25, z:4.95 }];
-const CJ_SPOT={ x:-0.2, z:1.1 }, CJ_POS_UP={ x:0.2, z:1.25 }, CJ_READER={ x:0.62, z:1.42 }, CJ_TRAY={ x:1.1, z:-0.1 };   // 7 dic: fra la cassa e la vetrina (dietro la macchina del caffe' non si vedeva)
+const CJ_SPOT={ x:-0.2, z:1.1 }, CJ_POS_UP={ x:0.2, z:1.25 }, CJ_READER={ x:0.62, z:1.42 }, CJ_TRAY={ x:1.85, z:-0.15 };   // 19 dic (Giacomo: «mettila su un tray affianco al computer della cassa»)   // 7 dic: fra la cassa e la vetrina (dietro la macchina del caffe' non si vedeva)
 const CJ_DOORS=[{ x:-7.2, z:-6.2 },{ x:-7.2, z:5.8 }];
 /* 7 dic 2026 (Giacomo: «copia la stessa cosa nel caffè dell'aeroporto, così
    un alunno può scegliere se fare il lavoro al parco o all'aeroporto»).
@@ -78812,7 +78841,7 @@ function cjMarkMesh(icon){
    direttamente, con il prezzo totale»; scelta «A»): lo schermo della cassa,
    piu' grande, si accende DOPO il taccuino (l'ordine si ascolta lo stesso):
    le cose ordinate coi prezzi e il TOTAL; si spegne quando il cliente va. */
-function cjScreenInit(SI,root,TOP){
+function cjScreenInit(SI,root,TOP,site){ SI.scrSite=site||"airport";
   try{
     const W=0.52, H=0.37, Y=TOP+0.06+H/2;
     const fr=BABYLON.MeshBuilder.CreateBox("cjScrF",{ width:0.04, height:H+0.04, depth:W+0.04 },scene);
@@ -78829,15 +78858,15 @@ function cjScreenInit(SI,root,TOP){
 const CJ_SCR_ON=/^(prep|cjmind|total|short|how|card|change|paying|topos|enjoy|exactq)$/;
 function cjScreenTick(SI){
   const S=SI.scr; if(!S) return;
-  const cu=(SHIFT.on && _jobCafe() && CJ.site==="airport") ? SHIFT.cust : null;
+  const cu=(SHIFT.on && _jobCafe() && CJ.site===SI.scrSite) ? SHIFT.cust : null;
   const on=!!(cu && !cu.left && CJ_SCR_ON.test(cu.st));
-  const all=on ? cjAll(cu) : [], key=on ? all.join(",")+"|"+cjSum(all) : (SHIFT.on && CJ.site==="airport" ? "ready" : "off");
+  const all=on ? cjAll(cu) : [], key=on ? all.join(",")+"|"+cjSum(all) : (SHIFT.on && CJ.site===SI.scrSite ? "ready" : "off");
   if(key===S.key) return; S.key=key;
   const c=S.dt.getContext(), Wd=512, Hd=364;
   c.fillStyle=on?"#0d2b45":"#10161b"; c.fillRect(0,0,Wd,Hd);
   c.textBaseline="middle";
   if(!on){ c.fillStyle="#4d6a80"; c.textAlign="center"; c.font="bold 34px Segoe UI, sans-serif";
-    c.fillText(key==="ready"?"☕ TERMINAL CAFÉ":"",Wd/2,Hd/2); S.dt.update(); return; }
+    c.fillText(key==="ready"?(SI.scrSite==="airport"?"☕ TERMINAL CAFÉ":"☕ TOWN CAFÉ"):"",Wd/2,Hd/2); S.dt.update(); return; }
   c.fillStyle="#7fd3ff"; c.textAlign="left"; c.font="bold 30px Segoe UI, sans-serif"; c.fillText("🧾 ORDER",22,34);
   c.fillStyle="#2f5878"; c.fillRect(18,58,Wd-36,3);
   const rows=all.slice(0,5), rh=Math.min(46,190/Math.max(1,rows.length));
@@ -78863,7 +78892,7 @@ function cjInit(site){
   const box=(par,w,h,d,x,y,z,k,hx,e)=>{ const b=BABYLON.MeshBuilder.CreateBox("cjb",{ width:w, height:h, depth:d },scene); b.material=M(k,hx,e); b.parent=par; b.position.set(x,y,z); b.isPickable=false; return b; };
   const root=new BABYLON.TransformNode("cjRoot",scene); root.position.set(C.x,0,C.z); if(typeof townRoot!=="undefined" && townRoot) root.parent=townRoot;
   SI.root=root;
-  if(site==="airport") cjScreenInit(SI,root,TOP);                       // 7 dic: lo schermo della cassa si accende (solo al Terminal Café)
+  cjScreenInit(SI,root,TOP,site);                                        // 7 dic: lo schermo della cassa; 19 dic anche al parco (Giacomo: «appare l'ordine come all'aeroporto»)
   /* il lettore carte sul bordo del bancone, girato verso il cliente (come al
      negozio: la +x locale e' il lato cliente, quindi yaw pi) */
   const rd=new BABYLON.TransformNode("cjReaderBase",scene); rd.parent=root; rd.position.set(CJ_READER.x,TOP,CJ_READER.z); rd.rotation.y=Math.PI;
@@ -79225,7 +79254,7 @@ function cjPad(){
        please.»); l'ordine intero col pulsante qui sotto */
     const lisB='<button type="button" onclick="cjListen(true)" style="margin-top:6px;cursor:pointer;border:1px solid #c9b48f;background:#f6ecd6;color:#2b2318;border-radius:8px;padding:3px 10px;font:600 14px system-ui,sans-serif">🔊 Listen to the order again</button>';
     mktTyped({ npc:cust.n, icon:"\u{1F4DD}", sub:_JOB_SUB, text:cust.y>=3 ? _cjLast(cust) : cust.lines.join(" "), hideText:cjHide(),
-      info:"\u{1F4DD} <b>Order pad</b>: listen and write the order in English.<br>"+lisB,
+      info:lisB,                                                             // 19 dic: senza «listen and write…» (Giacomo)
       italian:"Scrivi sul taccuino, in inglese, quello che ha chiesto il cliente: per esempio «a … and a …»."+(cust.more?" Ricordati anche quello che ha aggiunto.":""),
       ph:"a ... and a ...", model:cjSay(all), noModel:true, hint:"\u{1F50A} Listen again and write <b>everything</b> the customer wants.",
       ok:v=>{ const g=cjParse(v); return g.length===all.length && all.every(k=>g.indexOf(k)>=0); },
@@ -79251,7 +79280,7 @@ function cjPrepStart(){
   const cust=SHIFT.cust; cust.st="prep"; cust.fetchT=Date.now(); cust.helped=false;
   try{ DialogueBox.close(); }catch(e){}
   cjTrayClear(); jobHud();
-  toast(CJ.site==="airport" ? "\u{1F5A5}\uFE0F Make the order! It's on the screen. · Prepara l'ordine (è sullo schermo della cassa): macchina del caffè (bevande calde), frigo (bevande fredde), vetrina (dolci e panini)."
+  toast(true ? "\u{1F5A5}\uFE0F Make the order! It's on the screen. · Prepara l'ordine (è sullo schermo della cassa): macchina del caffè (bevande calde), frigo (bevande fredde), vetrina (dolci e panini)."
     : "\u{1F4DD} Make the order! \u{1F50A} Listen again at the top. · Prepara l'ordine: macchina del caffè (bevande calde), frigo (bevande fredde), vetrina (dolci e panini).",6000); }
 function cjRemind(){
   const cust=SHIFT.cust;
@@ -79291,7 +79320,7 @@ function cjTotalAsk(){
   const sum=all.map(k=>gbp(cjP(k))).join(" + "), list=all.map(k=>CJ_ITEMS[k].emo+" "+CJ_ITEMS[k].en+" "+gbp(cjP(k))).join("<br>");
   const w1=t+(t%100>=50?-50:50), w2=all.length>1?t-cjP(all[all.length-1]):t+100;
   shopLine({ npc:cust.n, icon:"\u{1F9FE}", sub:_JOB_SUB, text:"Thank you! How much is that?",
-    info:(CJ.site==="airport"?"🖥️ The order is on the <b>screen</b>.":list)+cjTotHtml(t), italian:"Di' il totale in inglese: "+gbp(t)+".",   // 7 dic: il totale e' scritto in cifre (Giacomo: «non si devono fare dei conti»)
+    info:"🖥️ The order is on the <b>screen</b>."+cjTotHtml(t), italian:"Di' il totale in inglese: "+gbp(t)+".",   // 7 dic: il totale e' scritto in cifre (Giacomo: «non si devono fare dei conti»)
     right:["That's "+priceWords(t)+"."], wrong:["That's "+priceWords(w1)+".","That's "+priceWords(w2)+"."],
     ok:v=>cjPriceOk(v,t), ph:"That's ...",   // 7 dic: anche solo il prezzo, «three seventy», «three pounds and seventy pence»
     model:"That's "+priceWords(t)+".", hint:"That's <b>"+gbp(t)+"</b>.",
@@ -79500,7 +79529,7 @@ function cjShort(){
   const all=cjAll(cust), t=cjSum(all), list=all.map(k=>CJ_ITEMS[k].emo+" "+CJ_ITEMS[k].en+" "+gbp(cjP(k))).join("<br>");
   const line="Oh no! I've only got "+priceWords(S.M)+". Sorry, I'll leave the "+CJ_ITEMS[S.d].en.toLowerCase()+".";
   const oth=all.filter(k=>k!==S.d), w2=t-cjP(oth[0])!==S.n ? t-cjP(oth[0]) : S.n+100;
-  shopLine({ npc:cust.n, icon:"👛", sub:_JOB_SUB, text:line, hideText:cjHide(), info:(CJ.site==="airport"?"🖥️ The order is on the <b>screen</b>.":list)+cjTotHtml(t,S.n),
+  shopLine({ npc:cust.n, icon:"👛", sub:_JOB_SUB, text:line, hideText:cjHide(), info:"🖥️ The order is on the <b>screen</b>."+cjTotHtml(t,S.n),
     italian:"Il cliente non ha abbastanza soldi e lascia una cosa: di' il nuovo totale.",
     right:["No problem. That's "+priceWords(S.n)+", then."],
     wrong:["No problem. That's "+priceWords(t)+", then.","No problem. That's "+priceWords(w2)+", then."],
@@ -79640,10 +79669,11 @@ function cjTrayAdd(id){
   if(!CJ.tray) return; const cust=SHIFT.cust; if(!cust) return;
   const k=cust.food.length, s=CJ_SLOTS[k%CJ_SLOTS.length], m=cjItemMesh(id);
   cust.food.push(m);
-  m.parent=CJ.root; CJ_HELD.list.push({ m, slot:s, cust });
-  cjHeldPos(CJ_HELD.list.length-1,m.position);
-  if(!CJ_HELD.obs) CJ_HELD.obs=scene.onBeforeRenderObservable.add(()=>{ try{ cjHeldTick(); }catch(e){} });
-  cjHeldTick(); }
+  /* 19 dic (Giacomo: «la roba ora appare sospesa vicino al bancone,
+     mettila su un tray affianco al computer della cassa»): niente piu' in
+     mano, appare direttamente sul vassoio accanto alla cassa. CJ_HELD
+     resta vuoto (cjMake chiede subito il totale). */
+  m.parent=CJ.tray; m.position.set(s.x,0.016,s.z); }
 /* «Here you are»: il cliente prende tutto. Chi mangia qui prende il vassoio
    (sul bancone non resta niente fino al prossimo ordine); chi porta via
    prende il sacchetto o il bicchiere (il vassoio vuoto resta li'). */
@@ -79779,7 +79809,9 @@ function cjTakeAway(cust){
   const bag=BABYLON.MeshBuilder.CreateBox("cjBag",{ width:0.2, height:0.26, depth:0.12 },scene); bag.material=M("bag","#b98b5a"); bag.parent=g; bag.position.y=-0.17; bag.isPickable=false;
   const fl=BABYLON.MeshBuilder.CreateBox("cjBagF",{ width:0.2, height:0.04, depth:0.06 },scene); fl.material=M("bagF","#a77a4c"); fl.parent=bag; fl.position.set(0,0.15,0.02); fl.rotation.x=0.4; fl.isPickable=false;
   const D2=drinks.slice(0,2);
-  D2.forEach((k,i)=>{ const c=cup(bag,k); c.position.set(D2.length>1?(i?-0.05:0.05):0.04,0.09,-0.02); });
+  /* 19 dic (Giacomo: «il bicchiere appare sopra la busta, non ha senso!
+     diciamo che è dentro e non si vede»): i bicchieri non si disegnano */
+  void D2; void cup;
   cust.bag=g;
   const sip=false;                                                     // 7 dic: niente sorso (il gesto non va bene con tutti i modelli)
   /* senza l'osso della mano: al fianco destro, all'altezza della mano */
@@ -88011,7 +88043,7 @@ function _rvBuyStep0(dt){
   /* il giocatore al banco: il cliente aspetta il suo turno a due passi */
   if(B.st==="in" && W.k>=1){ const s=B.K.hand.spot; if(Math.hypot(P.x-s.x,P.z-s.z)<1.6 && Math.hypot(c.position.x-s.x,c.position.z-s.z)<3.2){ if(!W.hold){ W.hold=true; _vbPlay(n,"Idle"); } return; } }
   if(W.hold){ W.hold=false; _vbPlay(n,"Walk"); }
-  const done=_vbStep(W,dt); c.position.set(W.x,W.y,W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;
+  const done=_vbStep(W,dt); c.position.set(W.x,_pedFollowY(W,dt),W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;   // 19 dic: la quota del suolo vero (passeggiata 0,10, prato 0)
   if(!done) return;
   if(B.st==="in"){ B.st="pay"; c.rotation.y=B.fy; n.baseYaw=B.fy; _vbPlay(n,"Idle");
     const s=B.K.hand.spot, near=new BABYLON.Vector3(s.x,1.0,s.z);
@@ -88669,7 +88701,10 @@ function _rvFitness(W,hE,rx,rz,fx,fz,solid,rect,RM){
       const q=new BABYLON.Quaternion(); BABYLON.Quaternion.FromUnitVectorsToRef(new BABYLON.Vector3(0,1,0),E.normalizeToNew(),q); arm.rotationQuaternion=q;
       const pl=MB.CreateBox("rvFitAwF",{width:0.27,height:0.04,depth:0.3},scene); pl.parent=pv; pl.position.set(-sd*0.155,E.y-0.02,E.z); pl.material=M.dark;
       pv.__top=new BABYLON.Vector3(-sd*0.155,E.y,E.z); return pv; });
-    const base=MB.CreateBox("rvFitAwG",{width:0.8,height:0.06,depth:1.3},scene); base.parent=g; base.position.set(0,0.03,0.15); base.material=M.conc;
+    /* 19 dic (Giacomo: «si formano questi quadrati bianchi quando mi avvicino, toglili»): la lastra di cemento sotto
+       l'attrezzo (0,8 x 1,3 m) di giorno sulla gomma rossa era bianca, e col bloom diventava un riquadro luminoso. Tolta:
+       l'air walker poggia sul pavimento in gomma come gli altri attrezzi (la colonna ha il suo piede). */
+    { const ft=MB.CreateBox("rvFitAwFt",{width:0.22,height:0.04,depth:0.22},scene); ft.parent=g; ft.position.set(0,0.065,ZP); ft.material=M.conc; }
     RV_FIT.walkers.push({ g, legs, a, b, ph:0, busy:i===1 }); solid(a-0.35,a+0.35,b-0.75,b+0.75); });
   /* 6) trave d'equilibrio */
   { [78,82].forEach(a=>{ const p=P(a,44), s=MB.CreateBox("rvFitBm",{width:0.3,height:0.25,depth:0.3},scene); s.position.set(p.x,0.17,p.z); s.rotation.y=hE; put("conc",s); });
@@ -88699,11 +88734,19 @@ function _rvFitness(W,hE,rx,rz,fx,fz,solid,rect,RM){
   meshes.forEach(m=>{ try{ if(typeof shadowGen!=="undefined" && shadowGen) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   /* panchina e cestino della citta' */
   try{ const p=P(64,57.6); bench(p.x,p.z,hE+Math.PI); const q=P(67,57.8); bin(q.x,q.z); }catch(e){}
-  /* l'air walker libero: P per allenarsi */
-  const aw=RV_FIT.walkers[0], spot=P(aw.a,aw.b+0.02);
-  RV_FIT.inter=addInteract({ id:"rv_airwalker", label:"Air walker", area:"town", radius:1.9, prio:2, pos:()=>new BABYLON.Vector3(spot.x,0,spot.z),
-    prompt:()=>RV_FIT.on?'\u{1F3C3} Walk to stop':'\u{1F3C3} Press <b>P</b> to <b>work out</b> on the air walker',
-    interact:()=>{ if(RV_FIT.on) rvFitStop(false); else rvFitStart(aw,spot,hE); } });
+  /* 19 dic (Giacomo: «rendi utilizzabile anche l'altro air walker; se c'e' un NPC o un compagno non puoi usarli finche'
+     non finiscono»): una P per ogni air walker. Chi c'e' sopra (Mia nei suoi orari, un compagno con la Presenza, tu)
+     lo occupa: la P dice chi lo sta usando e si aspetta. Vedi rvFitWho. */
+  RV_FIT.walkers.forEach((aw,i)=>{ const spot=aw.spot=P(aw.a,aw.b+0.02); aw.hE=hE;
+    aw.inter=addInteract({ id:"rv_airwalker"+(i?"2":""), label:"Air walker", area:"town", radius:1.9, prio:2, pos:()=>new BABYLON.Vector3(spot.x,0,spot.z),
+      prompt:()=>{ const o=rvFitWho(aw); if(o && o.k==="me") return '\u{1F3C3} Walk to stop';
+        if(o) return '\u23F3 <b>'+o.name+'</b> is using this air walker: wait until '+o.pr;
+        return '\u{1F3C3} Press <b>P</b> to <b>work out</b> on the air walker'; },
+      interact:()=>{ const o=rvFitWho(aw); if(o && o.k==="me"){ rvFitStop(false); return; }
+        if(o){ toast('\u23F3 '+o.name+' is using this air walker. Wait until '+o.pr+'!',2600); return; }
+        if(RV_FIT.on) rvFitStop(false);
+        rvFitStart(aw,spot,hE); } }); });
+  RV_FIT.inter=RV_FIT.walkers[0].inter;
   /* la coach sull'altro air walker */
   const w2=RV_FIT.walkers[1], s2=P(w2.a,w2.b+0.02);
   /* v664 (Giacomo, 14 dic: «deve essere vestita sportiva e non puo' essere li' tutto il giorno»): sul rig Casual
@@ -88727,8 +88770,18 @@ function rvCoachTalk(npc){ if(!npc) return;
       +" Ci sono dalle sette alle nove di mattina e dalle cinque alle sette del pomeriggio."),
     choices:[ { label:"\u{1F4AC} Let's talk!"+(isChatty(npc)?" ⭐×"+STAR_RULES.chattyMul:""), act:()=>openAmbient(npc,null,"\u{1F3CB}️","Fitness coach") },
               { label:"OK, see you!", cls:"ghost", act:()=>{} } ] }); }
+/* chi sta usando un air walker: tu, la coach Mia (solo il secondo, nei suoi orari) o un compagno (Presenza, «,f1»/«,f2») */
+function rvFitWho(aw){
+  const i=RV_FIT.walkers.indexOf(aw); if(i<0) return null;
+  if(RV_FIT.on && RV_FIT.cur===aw) return { k:"me" };
+  if(i===1 && RV_COACH.st==="train" && RV_FIT.coach) return { k:"coach", name:"Mia", pr:"she finishes", root:RV_FIT.coach.holder, ry:RV_FIT.coach.carrier.rotation.y };
+  try{ if(typeof Presenza!=="undefined" && Presenza.acceso && Presenza.airWalker){ const L=Presenza.airWalker();
+    for(const o of L){ if(o.i!==i+1) continue; if(aw.spot && Math.hypot(o.x-aw.spot.x,o.z-aw.spot.z)>2.5) continue;
+      return { k:"peer", key:o.key, name:o.name||"Your classmate", pr:"they finish", root:o.body?o.body.holder:null, ry:o.body?o.body.carrier.rotation.y:0 }; } } }catch(e){}
+  return null; }
 function rvFitStart(aw,spot,hE){
   if(!avatarRoot) return;
+  { const o=rvFitWho(aw); if(o && o.k!=="me"){ toast('\u23F3 '+o.name+' is using this air walker. Wait until '+o.pr+'!',2600); return; } }
   /* 18 dic (Giacomo: «come per le altre attivita', se e' stanco, ha sete o non ha mangiato, ti dice che non puo' fare
      allenamento: prima deve bere o mangiare»). Se c'e' la coach lo dice lei (voce), poi il fumetto con il consiglio. */
   try{ const need=Needs.playNeed && Needs.playNeed();
@@ -88784,8 +88837,14 @@ function rvCoachTick(dt,first){
   if(!(RV_COACH.st==="in"||RV_COACH.st==="out") || !RV_COACH.W_) return;
   const W=RV_COACH.W_;
   if(talking){ if(!W.stop){ W.stop=true; _vbPlay(n,"Idle"); } const f=Math.atan2(P.x-c.position.x,P.z-c.position.z); c.rotation.y=f; n.baseYaw=f; return; }
+  /* 19 dic (Giacomo: «se c'e' qualcuno sull'air walker non si puo' usare finche' non finisce»): vale anche per Mia.
+     Arrivata accanto al suo attrezzo (l'ultimo passo e' salirci), se ci sei tu o un compagno aspetta li', ferma. */
+  if(RV_COACH.st==="in" && W.k>=W.pts.length-1){ const w2=RV_FIT.walkers[1], o=w2?rvFitWho(w2):null;
+    if(o && (o.k==="me" || o.k==="peer")){ if(!W.wait){ W.wait=true; _vbPlay(n,"Idle"); }
+      const f=Math.atan2(S.x-c.position.x,S.z-c.position.z); c.rotation.y=f; n.baseYaw=f; return; } }
+  if(W.wait){ W.wait=false; _vbPlay(n,"Walk"); }
   if(W.stop){ W.stop=false; _vbPlay(n,"Walk"); }
-  const done=_vbStep(W,dt); c.position.set(W.x,W.y,W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;
+  const done=_vbStep(W,dt); c.position.set(W.x,Math.max(W.y,_pedFollowY(W,dt)),W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;   // 19 dic: sulla passeggiata (0,10) camminava a 0
   if(!done) return;
   if(RV_COACH.st==="in"){ _rvCoachSet("train"); return; }
   /* in fondo alla passeggiata: se la stai seguendo prosegue ancora un po', se no esce di scena */
@@ -88858,12 +88917,12 @@ function _fitHands(w,runner,f){
 function rvFitTick(){
   const dt=Math.min(0.05,engine.getDeltaTime()/1000), now=performance.now()/1000;
   rvCoachTick(dt);
-  RV_FIT.walkers.forEach((w,i)=>{ const on=(i===1 && RV_COACH.st==="train") || (RV_FIT.on && RV_FIT.cur===w);
+  RV_FIT.walkers.forEach((w,i)=>{ const who=rvFitWho(w), on=!!(who && (who.k==="me" || who.root));
     /* 16 dic (Giacomo: «gli air walker sono piu' lenti della corsa, sincronizzali»): i pendoli non hanno piu' un ritmo
        loro (5,2 rad/s) ma seguono i PIEDI di chi corre: l'angolo anca->piede di ogni gamba, nel verso in cui guarda,
        diventa l'angolo del pendolo di quel lato (il sinistro e' legs[0], a x locale -0,16). */
     let A=null;
-    if(on){ try{ const runner=(i===1 && RV_COACH.st==="train" && !(RV_FIT.on && RV_FIT.cur===w))?{ root:RV_FIT.coach.holder, ry:RV_FIT.coach.carrier.rotation.y, k:"coach" }:{ root:avatarRoot, ry:player.rotation.y, k:"pl" };
+    if(on){ try{ const runner=(who.k!=="me")?{ root:who.root, ry:who.ry, k:who.k }:{ root:avatarRoot, ry:player.rotation.y, k:"pl" };
       A=_fitLegAngles(runner); w.__runner=runner; }catch(e){ A=null; } }
     if(A){ const am=v=>Math.max(-0.32,Math.min(0.32,v*0.55)); w.legs[0].rotation.x=-am(A.L); w.legs[1].rotation.x=-am(A.R); w.ph=0;
       try{ _fitFeet(w,w.__runner); }catch(e){ if(!w.__fe){ w.__fe=1; console.warn("[fit] piedi",e); } } return; }
@@ -88901,7 +88960,7 @@ function _rvWalkers(W){
     const walk=npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":"Idle");
     w={ cfg:c, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(()=>0.105), apex:pts.length-1,
         s:(c.ph||0)*P.tot, v:c.v, cv:0, pi:-1, pause:0, x:pts[0][0], z:pts[0][1], vis:true, anim:null,
-        wn:(c.run && npc.anims["Run"])?"Run":walk };
+        wn:(c.run && npc.anims["Run"])?"Run":walk, gf:true };
     npc.carrier.position.y=0.105; PEDS.push(w); }); }
 
 /* ---- LO SVINCOLO DA J3 (v660b): braccio ovest della rotonda lato stazione
@@ -89444,9 +89503,11 @@ function _rvPlace(dt){
   const want=h+TRAFFIC_YAW; let dr=want-root.rotation.y; while(dr>Math.PI) dr-=2*Math.PI; while(dr<-Math.PI) dr+=2*Math.PI;
   root.rotation.y+=dr*(dt>0?Math.min(1,dt*10):1); }
 function _rvSnapCam(){ try{ const r=AUTO.car.root; camera.setTarget(r.position.add(new BABYLON.Vector3(0,1.2,0)),false,false,true); }catch(e){} }
-/* velocita' massima (m/s) all'arrivo al parcheggio del fiume, a rem metri dalla fine: 30 km/h dagli ultimi 100 m (in fondo
-   ~18 km/h), prima la frenata da supercar a 10 m/s2 */
-function _rvArrCap(rem){ const VC=30/3.6, D=100; return rem<=D?Math.max(5,Math.min(VC,Math.sqrt(25+3*Math.max(0,rem)))):Math.sqrt(VC*VC+2*10*(rem-D)); }
+/* velocita' massima (m/s) all'arrivo al parcheggio del fiume, a rem metri dalla fine.
+   19 dic (Giacomo: «ha frenato troppo presto, deve farlo come le altre macchine, lasciando la frenata da supercar perche'
+   e' piu' veloce»): negli ultimi 80 m la stessa curva delle auto NPC (_htRoadStep: 4,2+sqrt(2*1,5*rem), ~70 km/h a 80 m,
+   ~15 km/h alla linea); prima la frenata da supercar a 10 m/s2 che ci porta sopra. Niente piu' 100 m a 30 km/h. */
+function _rvArrCap(rem){ const D=80, vN=r=>4.2+Math.sqrt(2*1.5*Math.max(0,r)); return rem<=D?vN(rem):Math.sqrt(vN(D)*vN(D)+2*10*(rem-D)); }
 function _rvTick(){
   if(!RIVER.on) return;
   if(!AUTO.on || !AUTO.car){ _rvAbort(); return; }
@@ -89454,7 +89515,7 @@ function _rvTick(){
   const dt=Math.min(0.05,engine.getDeltaTime()/1000), tc=AUTO.car.tc, top=_rvTopK(), kmCap=(RIVER.stage==="ramp")?50:top;
   RIVER.t+=dt;
   const ramp=(RIVER.stage==="ramp");
-  const s=RIVER.dir>0?RIVER.p:RIVER.TOT-RIVER.p, kv=ramp?0:Math.abs(_rvK(s+25));
+  const s=RIVER.dir>0?RIVER.p:RIVER.TOT-RIVER.p, kv=ramp?0:Math.abs(_rvK(RIVER.dir>0?s+25:s-25));
   const curve=kv>1e-5?Math.sqrt(9/kv)*3.6:1e9;                 // in curva: a<=9 m/s2
   let target=Math.max(RIVER.MINK,Math.min(RIVER.vt,kmCap));
   const remain=RIVER.TOT-RIVER.p, left=Math.max(6,RIVER.CAPS-RIVER.t), need=remain/left*3.6;     // il tetto dei 6 minuti
@@ -89465,6 +89526,9 @@ function _rvTick(){
   else if(!ramp && need>target) target=Math.min(kmCap,need*1.05);
   /* 18 dic (Giacomo: «nelle piccole curve la macchina rallenta troppo: se sbagli rallenta, se fai giusto accelera sempre»):
      niente piu' tetto in curva (a<=9 m/s2), la velocita' la decidono solo le risposte (e il tetto dei 6 minuti) */
+  /* 19 dic (Giacomo: «nelle piccole curve rallenta di 15 km/h cosi' e' piu' verosimile»): nelle curve dell'autostrada
+     (raggio sotto i 500 m, tutto dai 300 m in giu') si va 15 km/h sotto la velocita' delle risposte, poi si riprende */
+  if(!ramp && kv>1e-5){ const f=Math.max(0,Math.min(1,(500-1/kv)/200)); if(f>0) target=Math.max(RIVER.MINK,target-15*f); }
   if(!ramp){ const pc=_rvPeerStep(s,target); if(pc<target) target=Math.max(RIVER.MINK,pc); }          // v660: compagni davanti
   if(!ramp){ const hc=_htPlayerStep(s,target); if(hc<target) target=Math.max(0,hc); }                 // v665: auto del traffico davanti (si puo' anche fermare in coda)
   if(!ramp && RIVER.dir>0 && RIVER.p<RIVER.SW+60) RIVER.laneT=8/3.5;                               // v660d: fuori dalla galleria si resta in corsia, poi a sinistra
@@ -89479,7 +89543,7 @@ function _rvTick(){
      parcheggiando: fai una frenata da supercar come in citta' in beast mode»): a 300 km/h la frenata partiva a 260 m e non
      bastava (si arrivava a 75 km/h e si entrava nel parcheggio addosso a chi parcheggiava). Ora: frenata da supercar
      (10 m/s2, gomme che stridono) fino a 30 km/h a 100 m dall'ingresso, poi si entra piano (~18 km/h alla linea).
-     Da 300 km/h parte a ~440 m, da 200 km/h a ~250 m. Se nel parcheggio qualcuno sta entrando, ci si ferma alla linea
+     (19 dic: la parte finale ora e' come le auto NPC, vedi _rvArrCap.) Se nel parcheggio qualcuno sta entrando, ci si ferma alla linea
      (_htPlayerStep). */
   const remA=RIVER.TOT-RIVER.p, arrB=(!ramp && RIVER.dir>0 && remA<700);
   if(arrB) target=Math.min(target,3.6*_rvArrCap(remA));
@@ -89671,7 +89735,7 @@ const HT_GNAMES=["Sam","Maya","Leo","Nina","Ben","Ella","Tom","Ruby","Alex","Iri
 function _htGuestGo(c){
   try{ if(HT.guests.length>=3 || !adultVisible() || Math.random()>0.4 || typeof spawnNPC!=="function") return;
     const Z=HT.Z, as=_htA(c.st), sd=as<0?-1:1, X=(a,b)=>{ const q=Z.W(a,b); return [q.x,q.z]; }, a0=as+sd*1.3, ax=sd*43.5, ap=sd*30+_htR(-5,5), pe=_htR(-6,6);
-    const pts=[X(a0,16.2),X(a0,12.8),X(ax,12.8),X(ax,39.5),X(sd*30,41.8),X(sd*30,61),X(sd*30+pe,64.2)], P=_pedPath(pts), nm=HT_GNAMES[Math.floor(Math.random()*HT_GNAMES.length)], model=HT_GMODELS[Math.floor(Math.random()*HT_GMODELS.length)];
+    const pts=[X(a0,16.2),X(a0,12.8),X(ax,12.8),X(ax,39.5),X(sd*30,39.5),X(sd*30,61),X(sd*30+pe,64.2)], P=_pedPath(pts), nm=HT_GNAMES[Math.floor(Math.random()*HT_GNAMES.length)], model=HT_GMODELS[Math.floor(Math.random()*HT_GMODELS.length)];
     const cfg={ id:"rvg_"+(_sgN++), name:nm, sub:"Visitor", icon:"\u{1F6B6}", topics:["u0","u1","u3"], en:"Hi! I'm "+nm+". We came by car to enjoy the river!", it:"Ciao! Sono "+nm+". Siamo venuti in macchina a goderci il fiume!" };
     let w=null, npc=(HT.gPool&&HT.gPool.length)?HT.gPool.pop():null;      // riuso: creare un NPC costa ~110 ms (scatto), quindi si ricicla
     if(npc){ npc.holder.setEnabled(true); npc.carrier.position.set(pts[0][0],0.12,pts[0][1]); cfg.id=npc.__cfg.id; cfg.name=npc.__cfg.name; cfg.en=npc.__cfg.en; cfg.it=npc.__cfg.it; }
@@ -89679,7 +89743,7 @@ function _htGuestGo(c){
       prompt:'Press <b>P</b> to talk to <b>'+nm+'</b>', interact:()=>{ if(npc.__w) talkToPed(npc.__w); } });
     if(!npc) return; npc.__ped=true; npc.__cfg=npc.__cfg||cfg;
     const walk=npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":"Idle");
-    w={ cfg, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(q=>0.12), apex:pts.length-1, s:0, v:1.25, cv:0, pi:-1, pause:0.8, x:pts[0][0], z:pts[0][1], vis:true, anim:null, wn:walk, car:c, dw:false };
+    w={ cfg, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(q=>0.12), apex:pts.length-1, s:0, v:1.25, cv:0, pi:-1, pause:0.8, x:pts[0][0], z:pts[0][1], vis:true, anim:null, wn:walk, car:c, dw:false, gf:true };
     npc.carrier.position.y=0.12; npc.__w=w; PEDS.push(w); HT.guests.push(w); c.guest=w;
   }catch(e){ console.warn("[ht] ospite",e); } }
 function _htGuestEnd(w,toPool){ const k=PEDS.indexOf(w); if(k>=0) PEDS.splice(k,1); const j=HT.guests.indexOf(w); if(j>=0) HT.guests.splice(j,1);
@@ -90518,7 +90582,7 @@ function busTick(){
   /* ---------- ferma alla fermata della High Street ---------- */
   else if(BUS.st==="town-stop"){
     tc.ovLat=0; const D=busStopDisp("town"); if(D) D.set("now"); BUS.dwell+=dt;
-    if(!BUS.go && !BUS.pst){ if(atTownStop() && riverOpen() && !BUS.ride && open && BUS.dwell>1.0 && busSayDone()) busBoard("town"); else if(!BUS.ride && BUS.dwell>9) BUS.go=true; }
+    if(!BUS.go && !BUS.pst){ if(atTownStop() && riverOpen() && !BUS.ride && open && BUS.dwell>1.0 && busSayDone()) busBoard("town"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>9) BUS.go=true; }
     if(BUS.go) busLeaveStop(); }
   else if(BUS.st==="town-leaving"){ tc.ovLat=0; BUS.dwell+=dt; if(BUS.dwell>1.4){ tc.stopS=null; tc.arrived=false; BUS.st="loop"; BUS.pass={ d:0 }; } }
   /* ---------- sulla rampa (andata: dalla rotonda alla galleria; ritorno: dalla galleria alla rotonda) ---------- */
@@ -90568,13 +90632,14 @@ function busTick(){
   else if(BUS.st==="bay"){
     const D=busStopDisp("river"); if(D) D.set("now");
     BUS.dwell+=dt;
-    if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0 && busSayDone()) busBoard("river"); else if(!BUS.ride && BUS.dwell>55) BUS.go=true; }
+    if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0 && busSayDone()) busBoard("river"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>55) BUS.go=true; }
     if(BUS.go){ BUS.goT=(BUS.goT||0)+dt; if(BUS.doors.tf||BUS.doors.tm){ busDoors("f",false); busDoors("m",false); }
       if(BUS.goT>1.6 && _htBusTry()){ BUS.go=false; BUS.goT=0; BUS.st="lot"; BUS.path=busDepPath(); BUS.path.end="road"; BUS.v=0; } } }
   /* ---------- in citta' quando il bus e' altrove ---------- */
   /* il bus non e' al fiume e qualcuno aspetta la': arriva dall'autostrada */
   if(atRiverStop() && !BUS.ride && (BUS.st==="loop"||BUS.st==="away"||BUS.st==="town-stop") && !BUS.pst){ busFromTown(); }
   { const D=BUS.disp.river; if(D && BUS.st!=="bay"){ const eta=BUS.st==="lot"&&BUS.path&&BUS.path.end==="bay"?0:BUS.st==="road"&&BUS.dir>0?(RIVER.TOT-BUS.p)/18+20:null; D.set(eta==null?"--":eta<25?"now":Math.ceil(eta/60)+" min"); } }
+  busLeaveWatch();
   if(BUS.inter) BUS.inter.enabled=!!busCanBoard();
   /* ---------- il passeggero ---------- */
   if(BUS.ride) busRideTick(dt);
@@ -90706,7 +90771,15 @@ function busPay(){
 function busGetOffNow(leave){
   /* si scende dalla porta davanti (il bus e' ancora fermo) */
   BUS.pst="out"; BUS.snap=true; try{ DialogueBox.close(); }catch(e){}
-  busWalk([{ x:-0.85,z:3.98,y:BUS.FLOOR,ry:-Math.PI/2 },{ x:-1.75,z:3.98,y:null },{ x:-2.5,z:3.6,y:null }],()=>{ busRideEnd(); if(leave){ BUS.go=true; BUS.goT=0; } }); }
+  busWalk([{ x:-0.85,z:3.98,y:BUS.FLOOR,ry:-Math.PI/2 },{ x:-1.75,z:3.98,y:null },{ x:-2.5,z:3.6,y:null }],()=>{ busRideEnd();
+    /* 19 dic (Giacomo: «puoi decidere di nuovo di salire e rifare la sequenza; se non lo fai parte e ti lascia»): la porta
+       resta aperta BUS_REBOARD_S secondi, con P si risale e il lettore chiede di nuovo la carta; poi il bus parte */
+    if(leave){ BUS.leaveAt=performance.now()+BUS_REBOARD_S*1000;
+      toast("\u{1F68C} Changed your mind? Press P to get back on and pay · Hai "+BUS_REBOARD_S+" secondi per risalire (P), poi il bus parte.",5200); } }); }
+const BUS_REBOARD_S=10;
+/* dopo «no ticket, no ride»: finito il tempo per risalire, il bus parte (chi risale lo annulla: e' di nuovo a bordo) */
+function busLeaveWatch(){ if(!BUS.leaveAt) return; if(BUS.ride || BUS.pst){ BUS.leaveAt=0; return; }
+  if(performance.now()>=BUS.leaveAt){ BUS.leaveAt=0; if(BUS.st==="bay"||BUS.st==="town-stop"){ BUS.go=true; BUS.goT=0; } } }
 /* 18 dic (Giacomo: «se non paghi il biglietto nel bus entro 30 secondi ti viene ripetuto di pagare; dopo altri 30 secondi
    scendi e il bus va via»). Il tempo corre solo davanti al lettore (pst "pay"), non mentre il POS e' aperto. */
 function busPayWatch(){
@@ -91504,7 +91577,7 @@ function trBuild(){
   TRN.inter=addInteract({ id:"trn_door", label:"Train", area:"town", radius:2.3, prio:3, enabled:true,
     pos:()=>trDoorOut(0.65),
     prompt:()=>{ if(TRN.ride || TRN.st!=="idle") return ""; const ok=TRN.ticket && TRN.ticket.from===TRN.at;
-      return ok?'\u{1F686} Press <b>P</b>: the green <b>door button</b> (to '+(TRN.at==="town"?"Riverside":"the Town Centre")+')':'\u{1F3AB} You need a <b>ticket</b> first: use the ticket machine on the platform'; },
+      return ok?'\u{1F686} Press <b>P</b>: the green <b>door button</b> (to '+(TRN.at==="town"?"Riverside":"the Town Centre")+')':'\u{1F3AB} No <b>ticket</b>? Buy one at the machine, or press <b>P</b> to get on anyway (the conductor fines you <b>£20</b>!)'; },
     interact:()=>trDoorPress() });
   const cv=document.getElementById("rc")||document.querySelector("canvas");
   if(cv){ cv.addEventListener("pointerdown",e=>{ if(!TRN.ride) return; TRN.ptr={ on:true, x:e.clientX, y:e.clientY }; });
@@ -91581,11 +91654,13 @@ function trDoorPress(){
   try{ if((typeof AUTO!=="undefined" && AUTO.on) || BUS.ride) return; }catch(e){}
   if(TRN.at==="town" && !riverOpen()){ toast("\u{1F686} The trains to Riverside aren't running yet. · Per ora il treno per il fiume non c'e'.",3600); return; }
   if(!townOpen() && TRN.at!=="river"){ toast("\u{1F319} No trains now: they run from 06:00 to 22:00.",3200); return; }
-  if(!TRN.ticket || TRN.ticket.from!==TRN.at){ try{ SFX.wrong(); }catch(e){} toast("\u{1F3AB} You need a ticket! Use the ticket machine on the platform. · Ti serve il biglietto.",3800); return; }
+  /* 19 dic (Giacomo): si puo' salire anche senza biglietto, ma il controllore ti fa la multa di £20 */
+  if(!TRN.ticket || TRN.ticket.from!==TRN.at){ toast("\u{1F3AB} No ticket! The conductor will ask for it: no ticket = a £20 fine. · Senza biglietto: il controllore ti multa di £20!",5200); }
   if(scooterGate("on the train","sul treno","on the platform",()=>trDoorPress())) return;
   trBoardTrain(); }
 function trBoardTrain(){
   TRN.ride=true; TRN.pst="in"; TRN.dest=TRN.at==="town"?"river":"town"; TRN.saidNext=false; TRN.ctrl=0; TRN.q=null; TRN.qT=12; TRN.clack=0;
+  TRN.tkOk=!!(TRN.ticket && TRN.ticket.from===TRN.at); TRN.ctrlAt=0; TRN.ctrlSt=0;
   try{ benchStand(true); }catch(e){} try{ povSet(false,true); }catch(e){} try{ DialogueBox.close(); }catch(e){}
   moveTarget=null; pendingInteract=null;
   try{ setLabelsVisible("__auto__"); }catch(e){} try{ promptEl.style.display="none"; }catch(e){}
@@ -91689,6 +91764,7 @@ function trRun(dt){
   else if(TRN.seg==="town" && TRN.dir<0 && TRN.pos<0.01 && TRN.v<0.3) trArrive("town"); }
 function trInTunnel(){ return TRN.seg==="town"?TRN.pos>TRN.TUN0-14:TRN.pos<134; }
 function trArrive(where){
+  if(TRN.ride && TRN.ctrl===1) trFine(true);
   TRN.v=0; TRN.st="arr"; TRN.dwell=0; TRN.at=where; TRN.arrAt=where; TRN.signKey=null;
   trDoors(true);
   trAnnounce(where==="river"?"Riverside. This train terminates here. Please take all your belongings with you, and mind the gap.":"Town Centre, Central Station. This train terminates here. Please mind the gap.",
@@ -91775,6 +91851,7 @@ function trRideTick(dt){
     const L=trLine(), done=TRN.dest==="river"?(TRN.seg==="line"?TRN.pos:0):(TRN.seg==="line"?L.uEnd-TRN.pos:L.uEnd);
     /* il controllore, dopo 500 m */
     if(!TRN.ctrl && done>500 && !TRN.q && !_dlgOpen()){ TRN.ctrl=1; trConductor(); }
+    if(TRN.ctrl===1||TRN.ctrl===3) trCondTimer();
     if(TRN.ctrl===2 && !TRN.q && TRN.v>2 && !_dlgOpen() && !_vehQuiet("trn")){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }
     const rem=TRN.dest==="river"?(TRN.seg==="line"?L.uEnd-TRN.pos:1e9):(TRN.seg==="town"?TRN.pos:1e9);
     if(!TRN.saidNext && rem<500){ TRN.saidNext=true; trAnnounce("Next stop: "+(TRN.dest==="river"?"Riverside":"Central Station")+".","Prossima fermata: il capolinea.",true); }
@@ -91837,16 +91914,52 @@ function trConductor(){
   if(!C){ trCondTalk(); return; }
   const s=TRN.seat; C.on=true; C.x=0; C.z=-3.3; C.ry=0; C.n.carrier.setEnabled(true);
   trPanelDraw("\u{1F9D1}‍✈️ Here comes the conductor: have your ticket ready!");
-  trCondWalk([{ x:0, z:-2.7 },{ x:0, z:s.z+0.62 }],()=>{ C.ry=Math.atan2(s.x,-0.62); trCondTalk(); });
-  setTimeout(()=>{ if(TRN.ctrl===1 && !_dlgOpen()){ TRN.ctrl=2; TRN.qT=6; trCondLeave(); } },45000); }
+  trCondWalk([{ x:0, z:-2.7 },{ x:0, z:s.z+0.62 }],()=>{ C.ry=Math.atan2(s.x,-0.62); trCondTalk(); }); }
+/* 19 dic (Giacomo): il controllore aspetta il biglietto. 30 s: te lo richiede e ti dice di sbrigarti; 1 min: ti avvisa
+   che ti sta facendo la multa; 2 min: multa di £20 (se arrivi prima, la multa scatta all'arrivo) */
+const TRN_FINE=2000, TRN_CD={ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail" };
+function trCondSay(text,it,buttons){ DialogueBox.open(Object.assign({ autoSpeak:true, ttsOpts:{ gender:"m" }, text, italian:it, buttons },TRN_CD)); }
+function trCondBtns(){
+  const b=[];
+  if(TRN.tkOk) b.push({ label:"\u{1F3AB} Here you are.", cls:"primary", act:trShowTicket });
+  else b.push({ label:"\u{1F614} Sorry, I haven't got a ticket.", cls:"primary", act:()=>trFine(false) });
+  b.push({ label:"\u{23F3} Just a moment, please…", cls:"ghost", act:()=>{ trPanelDraw("\u{1F9D1}‍✈️ The conductor is waiting for your ticket!"); } });
+  return b; }
 function trCondTalk(){
+  if(!TRN.ctrlAt){ TRN.ctrlAt=Date.now(); TRN.ctrlSt=0; }
+  const t=TRN.ctrlSt;
+  if(t===0) DialogueBox.open(Object.assign({ autoSpeak:false, text:"Good "+(new Date().getHours()<12?"morning":"afternoon")+"! Tickets, please. Can I see your ticket?", italian:"Biglietti, prego! Posso vedere il biglietto?", buttons:trCondBtns() },TRN_CD));
+  else if(t===1) trCondSay("Can I see your ticket, please? Hurry up, please!","Mi fai vedere il biglietto? Sbrigati, per favore!",trCondBtns());
+  else trCondSay("You haven't shown me your ticket, so I'm writing you a fine of twenty pounds.","Non mi hai mostrato il biglietto: ti sto facendo una multa di 20 sterline.",trCondBtns()); }
+function trShowTicket(){
+  if(TRN.ctrl!==1) return;
   const tk=TRN.ticket||{}, ok=tk.back?"The return half. That's fine, thank you!":tk.ret?"A return ticket. Keep it safe: you need it for the way back! Enjoy your journey!":"Thank you. That's fine. Enjoy your journey!";
   const okIt=tk.back?"Il ritorno: tutto a posto, grazie!":tk.ret?"Andata e ritorno: tienilo, ti serve per tornare! Buon viaggio!":"Grazie, e' tutto a posto. Buon viaggio!";
-  DialogueBox.open({ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail", autoSpeak:false,
-    text:"Good "+(new Date().getHours()<12?"morning":"afternoon")+"! Tickets, please. Can I see your ticket?", italian:"Biglietti, prego! Posso vedere il biglietto?",
-    buttons:[{ label:"\u{1F3AB} Here you are.", cls:"primary", act:()=>{
-      DialogueBox.open({ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail", autoSpeak:true, ttsOpts:{ gender:"m" }, text:ok, italian:okIt,
-        buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ TRN.ctrl=2; TRN.qT=6; trCondLeave(); } }] }); } }] }); }
+  TRN.ctrl=3;   // controllato: in attesa del «Thank you!»
+  trCondSay(ok,okIt,[{ label:"Thank you!", cls:"primary", act:trCondDone }]);
+  setTimeout(()=>{ if(TRN.ctrl===3 && !_dlgOpen()) trCondDone(); },400); }
+function trCondDone(){ if(TRN.ctrl===2) return; TRN.ctrl=2; TRN.qT=6; trCondLeave(); trPanelDraw("\u{1F686} Next station: "+(TRN.dest==="river"?"Riverside":"Town Centre")+"."); }
+/* la multa: £20 (o quello che hai, se hai meno) */
+function trFine(arriving){
+  if(TRN.ctrl!==1) return; TRN.ctrl=3;
+  let p=0; try{ if(!moneyOff()){ p=Math.min(TRN_FINE,Wallet.balance()); if(p>0) Wallet.spend(p,"Train · fine (no ticket)"); } }catch(e){ console.warn("[train] multa",e); }
+  try{ SFX.wrong(); }catch(e){}
+  const txt=(arriving?"We're arriving and you haven't shown me your ticket. ":"")+"That's a twenty-pound fine for travelling without a ticket. Next time, please buy a ticket at the machine before you get on.";
+  const it="Multa di 20 sterline per viaggio senza biglietto"+(p<TRN_FINE&&!moneyOff()?" (ti ha preso tutto quello che avevi: "+gbp(p)+")":"")+". La prossima volta compra il biglietto alla macchinetta prima di salire.";
+  if(arriving){ try{ DialogueBox.close(); }catch(e){} toast("\u{1F9FE} Fine: "+gbp(p||TRN_FINE)+" · no ticket! · Multa per viaggio senza biglietto",5200); try{ TTS.say(txt,{ gender:"m" }); }catch(e){} TRN.ctrl=2; trCondLeave(); return; }
+  trCondSay(txt,it,[{ label:"\u{1F614} OK. Sorry.", cls:"primary", act:trCondDone }]);
+  toast("\u{1F9FE} −"+gbp(p||TRN_FINE)+" · fine: no ticket · multa",4800);
+  trPanelDraw("\u{1F9FE} You got a £20 fine: no ticket!");
+  setTimeout(()=>{ if(TRN.ctrl===3 && !_dlgOpen()) trCondDone(); },400); }
+/* nel giro del treno: i solleciti (anche se il dialogo e' chiuso) */
+function trCondTimer(){
+  if(TRN.ctrl===3){ if(!_dlgOpen()) trCondDone(); return; }   // dialogo chiuso senza «Thank you»
+  if(TRN.ctrl!==1 || !TRN.ctrlAt) return;
+  const el=Date.now()-TRN.ctrlAt;
+  if(el>=120000){ try{ DialogueBox.close(); }catch(e){} trFine(false); return; }
+  const want=el>=60000?2:el>=30000?1:0;
+  if(want>TRN.ctrlSt){ TRN.ctrlSt=want; try{ DialogueBox.close(); }catch(e){} trCondTalk();
+    trPanelDraw(want===1?"\u{1F9D1}‍✈️ Show your ticket: hurry up!":"\u{1F9FE} The conductor is writing you a fine!"); } }
 function trPanel(on){
   if(on){ if(!TRN.panel){ const d=document.createElement("div"); d.id="trn-panel";
       d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
@@ -91867,12 +91980,14 @@ function trPanelDraw(msg){
   if(Q){ h+='<div class="vehq" style="margin-top:6px;padding-top:6px;border-top:1px solid #e2dccd"><b>'+(Q.err?'\u{1F4DD} From your test — ':'')+'\u{1F5A5}️ The train screen asks:</b> '+(Q.cons?'<i>'+_escHtml(Q.cons)+'</i> ':'')+_escHtml(Q.q)
       +'<div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">'+Q.o.map((w,i)=>'<button type="button" class="qm-btn trn-opt" data-i="'+i+'" style="padding:5px 14px;font-weight:700">'+_escHtml(w)+'</button>').join("")
       +'</div><div id="trn-qfb" style="margin-top:4px;min-height:16px;font-weight:600"></div></div>'; }
+  if(TRN.pst==="seated" && TRN.ctrl===1 && TRN.ctrlAt) h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-tk" style="padding:5px 14px;font-weight:700">\u{1F3AB} '+(TRN.tkOk?'Show my ticket':'Talk to the conductor')+'</button></div>';
   if(TRN.pst==="seated" && TRN.st==="wait") h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-off" style="padding:5px 14px;font-weight:700">\u{1F6AA} Get off the train</button></div>';
   if(TRN.pst==="seated"){ const pb=paxBtnHtml("trn-pax"); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(TRN.pst==="seated" && comicOwned()) h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-comic" style="padding:5px 14px;font-weight:700">\u{1F4D6} Read my comic</button>'
     +(COMIC_ST.held?' <button type="button" class="qm-btn trn-comic-off" style="padding:5px 14px;font-weight:700">\u{1F4D5} Put it away</button>':'')+'</div>';
   d.innerHTML=h; _pmHandle(d); d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".trn-off").forEach(b=>{ b.onclick=()=>trGetOff(); });
+  d.querySelectorAll(".trn-tk").forEach(b=>{ b.onclick=()=>{ if(TRN.ctrl!==1) return; if(TRN.tkOk) trShowTicket(); else trCondTalk(); }; });
   d.querySelectorAll(".trn-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
   d.querySelectorAll(".trn-comic").forEach(b=>{ b.onclick=()=>comicRead(COMIC_ST.idx); });
   d.querySelectorAll(".trn-comic-off").forEach(b=>{ b.onclick=()=>comicPutAway(); }); trPanelKmh(); }
@@ -105449,6 +105564,7 @@ const Presenza=(function(){
     { const r=_garaCampo(); if(r && (q+r).length<=48) q+=r; }           // 🏁 16 dic: la gara verso il fiume
     { const g=_gtCampo(); if(g) q+=g; }                                   // 🌿 v625: i tavoli del suo gruppo
     { const sq=_salonCodaCampo(); if(sq && (q+sq).length<=48) q+=sq; }    // 16 dic: sono in fila alla poltrona dello Style Salon
+    { const fw=_fitCampo(); if(fw && (q+fw).length<=48) q+=fw; }          // 🏃 19 dic: sono su un air walker del fiume
     q=(iv && (q+iv).length<=48)?q+iv:q;
     { const tc=_turnoCampo(); if(tc && (q+tc).length<=48) q+=tc; }       // 13 dic: sono di turno
     return q;
@@ -105456,6 +105572,11 @@ const Presenza=(function(){
   /* 13 dic (Giacomo: «far servire gli alunni da compagni in ogni lavoro»): chi e' di turno
      lo dice ai compagni con «,u<lavoro>» in coda a `p` (d = diner). I client vecchi lo ignorano. */
   function _turnoCampo(){ return mioTurno?(",u"+mioTurno):""; }
+  /* 🏃 19 dic (Giacomo: «se c'e' un compagno sull'air walker non puoi usarlo finche' non finisce»): «,f1»/«,f2» =
+     sono sul primo/secondo air walker della palestra del fiume. I client vecchi lo ignorano. */
+  function _fitCampo(){ try{ if(typeof RV_FIT==="undefined" || !RV_FIT.on || !RV_FIT.cur) return ""; const i=RV_FIT.walkers.indexOf(RV_FIT.cur); return i>=0?(",f"+(i+1)):""; }catch(e){ return ""; } }
+  function airWalker(){ const o=[]; for(const k in peers){ const e=peers[k]; if(!e || !e.fit || _zv(e)!==area) continue; const q=dove(e);
+    o.push({ key:k, i:e.fit, x:q.x, z:q.z, name:_nomeDi(k), body:(e.corpo && e.vista)?e.corpo:null }); } return o; }
   /* 16 dic (Giacomo: «una vera fila: chi arriva prima si siede prima»): chi aspetta la poltrona dello
      Style Salon manda «,q» + il suo numero d'arrivo (secondi, base 36). L'ordine e' quello dei numeri
      (a parita': la chiave del compagno), uguale su tutti gli schermi. I client vecchi lo ignorano. */
@@ -105501,7 +105622,7 @@ const Presenza=(function(){
     if(!isFinite(x)||!isFinite(z)) return null;
     const m=/^s(-?\d{1,4})_(-?\d{1,4})([db]?)(c?)$/.exec(p[4]||"");
     /* dal sesto campo in poi: il cameriere (w...) e il tavolo (o... / c..., v309) */
-    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg=""; let tu=""; let rc=null; let sq=0;
+    let w=null, ta=null, iv=0, rv=0; let ij=0; let rk=null; let au=0; let gg=""; let tu=""; let rc=null; let sq=0; let fw=0;
     for(let i=4;i<p.length;i++){ const f=p[i]||""; let mm;
       if(!iv && (mm=/^i([0-9a-z]{1,8})$/.exec(f))){ iv=parseInt(mm[1],36)*SK_CYCLE; continue; }   // v309e: l'invito alla crew
       if(!ij && (mm=/^j([0-9a-z]{1,8})$/.exec(f))){ ij=parseInt(mm[1],36)*SK_CYCLE; continue; }   // 🛹 l'invito allo skate
@@ -105511,14 +105632,15 @@ const Presenza=(function(){
       if(!au && (mm=/^a([12])$/.exec(f))){ au=+mm[1]; continue; }                                  // 🚗 v616: nella sua auto
       if(!gg && (mm=/^g([0-7]{1,4})$/.exec(f))){ gg=mm[1]; continue; }                             // 🌿 v625: i tavoli del suo gruppo
       if(!sq && (mm=/^q([0-9a-z]{5,8})$/.exec(f))){ sq=parseInt(mm[1],36)||0; continue; }            // 16 dic: in fila al salone
-      if(!tu && (mm=/^u([a-zA-Z])$/.exec(f))){ tu=mm[1]; continue; }                                  // 13 dic: di turno al lavoro (d = diner)
+      if(!tu && (mm=/^u([a-zA-Z])$/.exec(f))){ tu=mm[1]; continue; }
+      if(!fw && (mm=/^f([12])$/.exec(f))){ fw=+mm[1]; continue; }                                     // 🏃 19 dic: sull'air walker 1/2                                  // 13 dic: di turno al lavoro (d = diner)
       if(i<5) continue;
       if(!w && (mm=/^w(-?\d{1,4}(?:\.\d)?):(-?\d{1,4}(?:\.\d)?)$/.exec(f))) w=mm;
       else if(!ta && (mm=/^o([0-9a-u]{4})([0-3-])$/.exec(f))) ta={ k:"o", c:mm[1], cur:mm[2] };
       else if(!ta && (mm=/^c([0-7])([0-4])([0-4])([0-4])([01-])$/.exec(f))) ta={ k:"c", c:mm[1]+mm[2]+mm[3]+mm[4], cur:mm[5] }; }
     const d=/^d(\d{1,3})$/.exec(p[4]||"");            // v304: balla (fase in centesimi di battito)
     const mz=/^m([hbmsStar])(\d{1,3})(?:@(\d{2,3}))?$/.exec(p[4]||""); // v309: i passi (mossa, battiti x10, @bpm dello schiocco)
-    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), turno:tu, ride:rv, rack:rk, auto:au, gt:gg, race:rc, sq:sq,
+    return { x:x, z:z, y:(isFinite(y)?y:0), r:(isFinite(r)?r:0), invito:(isFinite(iv)?iv:0), invitoSk:(isFinite(ij)?ij:0), turno:tu, ride:rv, rack:rk, auto:au, gt:gg, race:rc, sq:sq, fit:fw,
              balla:d?{ ph:+d[1]/100 }:null,
              mossa:mz?{ mv:_MOSSA_DA[mz[1]], sdir:(mz[1]==="S"?-1:1), b:+mz[2]/10, bpm:mz[3]?+mz[3]:0 }:null,
              siede:m?{ seat:+m[1]/100, gy:+m[2]/100, eat:m[3]||"", c:!!m[4], ta:ta }:null,
@@ -105604,6 +105726,7 @@ const Presenza=(function(){
     e.race=p.race||null; if(e.race) e.raceT=ora;       // 🏁 16 dic: la gara verso il fiume
     e.rack=p.rack||null;                               // 🅿️ il suo monopattino nella rastrelliera
     e.sq=p.sq||0;                                      // 16 dic: numero d'arrivo in fila al salone
+    e.fit=p.fit||0;                                    // 🏃 19 dic: sull'air walker (1/2) del fiume
     e.gt=p.gt||"";                                     // 🌿 v625: i tavoli del suo gruppo al Green Table
     /* v309: i passi; t = quando e' arrivato il campione, per far avanzare i battiti */
     e.mossa=p.mossa?Object.assign(p.mossa,{ t:ora }):null;
@@ -106177,6 +106300,10 @@ const Presenza=(function(){
       if(b.sk) _fermaPassi(b);
       if(e.balla && ((ora-e.t0)>=e.dur || e.vel<=0.35)){ _balla(b,q,e.balla); continue; }
       if(b.ballo) _fermaBallo(b);
+      /* 🏃 19 dic: sull'air walker corre sul posto, sopra le pedane (come il giocatore: +0,24), girato come l'attrezzo;
+         i pendoli e i piedi li muove rvFitTick (rvFitWho -> airWalker) */
+      if(e.fit && !e.ride){ b.carrier.position.set(q.x, q.y+0.24, q.z); b.carrier.rotation.y=q.r;
+        const ra=b.anims.Run?"Run":"Walk"; if(b.anim!==ra){ b.anim=ra; b.noPin=true; b.play(ra); } continue; }
       b.carrier.position.set(q.x, q.y, q.z);
       /* ⚠️ SI GIRA VERSO DI TE quando sei vicino, come fanno gli NPC
          (Giacomo, 2 set). Vale solo da fermo: se cammina deve guardare dove
@@ -106886,7 +107013,7 @@ const Presenza=(function(){
       kB_al_minuto:Math.round(byteRic/1024/min*10)/10 };
   }
   return { avvia:avvia, avviaTutte:avviaTutte, spegni:spegni, chiudi:chiudi, tick:tick, pin:pin, stato:stato,
-           vicini:vicini, codaSalone:codaSalone, gruppiGT:gruppiGT, camerieri:camerieri, get io(){ return mio; },
+           vicini:vicini, codaSalone:codaSalone, airWalker:airWalker, gruppiGT:gruppiGT, camerieri:camerieri, get io(){ return mio; },
            hz:hz, dove:dove,
            /* porte aperte per il collaudo: sono funzioni pure o quasi, e
               provarle dal di fuori evita di riprodurre l'algoritmo nel test
