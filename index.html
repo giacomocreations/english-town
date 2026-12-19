@@ -11971,6 +11971,12 @@ function trafficBlocked(x,z){
       if(!C || !tc || (A.on && A.car===C) || !C.root.isEnabled() || _trafficCars.indexOf(tc)>=0) continue;
       if(Math.abs(x-C.root.position.x)<5 && Math.abs(z-C.root.position.z)<5
          && _inCarBox(tc,x,z) && !_inCarBox(tc,player.position.x,player.position.z)) return true; } }catch(e){}
+  /* 19 dic (Giacomo: «sceso dal pullman senza pagare, il bus diventa attraversabile»): fuori dal giro della citta' (capolinea
+     del fiume, parcheggio, rampa, autostrada) il bus non e' in _trafficCars e non aveva un solido. Ora lo si urta come
+     un'auto ferma, senza clacson; anche di notte, quando il traffico della citta' non conta. Chi e' gia' dentro esce. */
+  try{ if(typeof BUS!=="undefined" && BUS.built && BUS.tc && !BUS.ride && BUS.root.isEnabled() && (_trafficCars.indexOf(BUS.tc)<0 || !townOpen())){
+      const tc=BUS.tc; if(Math.abs(x-tc.root.position.x)<7 && Math.abs(z-tc.root.position.z)<7
+        && _inCarBox(tc,x,z) && !_inCarBox(tc,player.position.x,player.position.z)) return true; } }catch(e){}
   /* \u26a0\ufe0f DOPO LE 22 LE AUTO NON CI SONO PIU'. Erano solo NASCOSTE
      (setEnabled(false)) e il loro giro di aggiornamento usciva subito, ma
      `_trafficCars` restava pieno e le posizioni restavano CONGELATE dov'erano
@@ -90526,7 +90532,7 @@ function busTick(){
   /* ---------- ferma alla fermata della High Street ---------- */
   else if(BUS.st==="town-stop"){
     tc.ovLat=0; const D=busStopDisp("town"); if(D) D.set("now"); BUS.dwell+=dt;
-    if(!BUS.go && !BUS.pst){ if(atTownStop() && riverOpen() && !BUS.ride && open && BUS.dwell>1.0 && busSayDone()) busBoard("town"); else if(!BUS.ride && BUS.dwell>9) BUS.go=true; }
+    if(!BUS.go && !BUS.pst){ if(atTownStop() && riverOpen() && !BUS.ride && open && BUS.dwell>1.0 && busSayDone()) busBoard("town"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>9) BUS.go=true; }
     if(BUS.go) busLeaveStop(); }
   else if(BUS.st==="town-leaving"){ tc.ovLat=0; BUS.dwell+=dt; if(BUS.dwell>1.4){ tc.stopS=null; tc.arrived=false; BUS.st="loop"; BUS.pass={ d:0 }; } }
   /* ---------- sulla rampa (andata: dalla rotonda alla galleria; ritorno: dalla galleria alla rotonda) ---------- */
@@ -90576,13 +90582,14 @@ function busTick(){
   else if(BUS.st==="bay"){
     const D=busStopDisp("river"); if(D) D.set("now");
     BUS.dwell+=dt;
-    if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0 && busSayDone()) busBoard("river"); else if(!BUS.ride && BUS.dwell>55) BUS.go=true; }
+    if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0 && busSayDone()) busBoard("river"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>55) BUS.go=true; }
     if(BUS.go){ BUS.goT=(BUS.goT||0)+dt; if(BUS.doors.tf||BUS.doors.tm){ busDoors("f",false); busDoors("m",false); }
       if(BUS.goT>1.6 && _htBusTry()){ BUS.go=false; BUS.goT=0; BUS.st="lot"; BUS.path=busDepPath(); BUS.path.end="road"; BUS.v=0; } } }
   /* ---------- in citta' quando il bus e' altrove ---------- */
   /* il bus non e' al fiume e qualcuno aspetta la': arriva dall'autostrada */
   if(atRiverStop() && !BUS.ride && (BUS.st==="loop"||BUS.st==="away"||BUS.st==="town-stop") && !BUS.pst){ busFromTown(); }
   { const D=BUS.disp.river; if(D && BUS.st!=="bay"){ const eta=BUS.st==="lot"&&BUS.path&&BUS.path.end==="bay"?0:BUS.st==="road"&&BUS.dir>0?(RIVER.TOT-BUS.p)/18+20:null; D.set(eta==null?"--":eta<25?"now":Math.ceil(eta/60)+" min"); } }
+  busLeaveWatch();
   if(BUS.inter) BUS.inter.enabled=!!busCanBoard();
   /* ---------- il passeggero ---------- */
   if(BUS.ride) busRideTick(dt);
@@ -90714,7 +90721,15 @@ function busPay(){
 function busGetOffNow(leave){
   /* si scende dalla porta davanti (il bus e' ancora fermo) */
   BUS.pst="out"; BUS.snap=true; try{ DialogueBox.close(); }catch(e){}
-  busWalk([{ x:-0.85,z:3.98,y:BUS.FLOOR,ry:-Math.PI/2 },{ x:-1.75,z:3.98,y:null },{ x:-2.5,z:3.6,y:null }],()=>{ busRideEnd(); if(leave){ BUS.go=true; BUS.goT=0; } }); }
+  busWalk([{ x:-0.85,z:3.98,y:BUS.FLOOR,ry:-Math.PI/2 },{ x:-1.75,z:3.98,y:null },{ x:-2.5,z:3.6,y:null }],()=>{ busRideEnd();
+    /* 19 dic (Giacomo: «puoi decidere di nuovo di salire e rifare la sequenza; se non lo fai parte e ti lascia»): la porta
+       resta aperta BUS_REBOARD_S secondi, con P si risale e il lettore chiede di nuovo la carta; poi il bus parte */
+    if(leave){ BUS.leaveAt=performance.now()+BUS_REBOARD_S*1000;
+      toast("\u{1F68C} Changed your mind? Press P to get back on and pay · Hai "+BUS_REBOARD_S+" secondi per risalire (P), poi il bus parte.",5200); } }); }
+const BUS_REBOARD_S=10;
+/* dopo «no ticket, no ride»: finito il tempo per risalire, il bus parte (chi risale lo annulla: e' di nuovo a bordo) */
+function busLeaveWatch(){ if(!BUS.leaveAt) return; if(BUS.ride || BUS.pst){ BUS.leaveAt=0; return; }
+  if(performance.now()>=BUS.leaveAt){ BUS.leaveAt=0; if(BUS.st==="bay"||BUS.st==="town-stop"){ BUS.go=true; BUS.goT=0; } } }
 /* 18 dic (Giacomo: «se non paghi il biglietto nel bus entro 30 secondi ti viene ripetuto di pagare; dopo altri 30 secondi
    scendi e il bus va via»). Il tempo corre solo davanti al lettore (pst "pay"), non mentre il POS e' aperto. */
 function busPayWatch(){
