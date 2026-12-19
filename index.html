@@ -81568,7 +81568,7 @@ const DW_MAXP=3;                          // gruppi (in arrivo o seduti) fuori t
 const DW_START=[{ x:-15, z:21.2 },{ x:15, z:21.2 },{ x:-9, z:21.2 },{ x:9, z:21.2 }];
 const DW_DOOR={ x:0, z:22.4 }, DW_HOST={ x:0, z:25.3 }, DW_WALK_Z=21.2;   // DW_WALK_Z: il marciapiede davanti al diner (dove si arriva e da dove si va via)
 const DW_CLOCK={ x:-6.7, z:33.6 }, DW_PASS={ x:-0.9, z:34.5 };
-const DW={ parties:[], nextT:0, on:false, clock:null, pass:null, fillT:0, reserved:0 };
+const DW={ parties:[], nextT:0, on:false, clock:null, pass:null, fillT:0, reserved:0, eatq:[] };
 function dwC(){ return { x:DINER.x, z:0 }; }
 function dwV(P){ return new BABYLON.Vector3(DINER.x+P.x,0,P.z); }
 function dwHere(){ return typeof area!=="undefined" && area==="town" && DINER.built && Math.hypot(player.position.x-DINER.x,player.position.z-30)<22; }
@@ -81974,7 +81974,8 @@ function dwSign(full){ try{ const t=scene.getTextureByName("dn_seatT"); if(!t ||
   t.update(); }catch(e){} }
 /* ---------- in turno: i tuoi clienti ---------- */
 function dwShiftSeated(p){
-  if(!_dwOn() || !SHIFT.on || SHIFT.cust){ p.st="eating"; return; }
+  if(!_dwOn() || !SHIFT.on){ p.st="eating"; return; }
+  if(SHIFT.cust){ p.st="wait"; p.shift=false; p.filler=false; return; }   // 19 dic: sei occupato: il tavolo aspetta te (lo prendi appena sei libero)
   const cust={ dnr:true, p, n:p.lead, def:p.def, st:"wait", t0:0, errs:0, idle:0, cash:p.cash, y:_jobYear(), tw:{}, price:0, byePre:"", atPos:true, size:p.size };
   if(window.__jobCash!=null) cust.cash=!!window.__jobCash;
   SHIFT.cust=cust; p.st="wait";
@@ -82094,7 +82095,7 @@ function dwKitchen(){
   toast("\u{1F4DD} Order taken! The kitchen is preparing it: wait at the kitchen counter. · Ordine preso: la cucina lo prepara, vai al bancone della cucina.",5200);
   _jobNav(DW_PASS2.x,DW_PASS2.z,"The kitchen counter");
   setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="dwait") return;
-    const keep=DINER.o;
+    const keep=DINER.o; if(!svcPassReady()) dwCounterClear();      // 19 dic: un piatto rimasto da prima non resta sotto quello nuovo
     try{ DINER.o={ slip:{ drink:cust.sd||cust.d, main:cust.sm||cust.m }, __srv:{} }; const tr=dinerCounterTray(); tr.setEnabled(true);
       const ld=_dinerFoodSet(["drink","main"],tr,0,0.01,0); if(ld){ ld.scaling.set(0.82,0.82,0.82); DW.counterLoad=ld; } }catch(e){ console.warn("[diner vassoio]",e); }
     finally{ DINER.o=keep; }
@@ -82145,11 +82146,28 @@ function dwServeTable(){
     onErr:_jobE, next:()=>{
       try{ DialogueBox.close(); }catch(e){}                                  // 12 dic: la finestra restava aperta e non si andava avanti
       if(SHIFT.cust!==cust || cust.st!=="dserve") return;
-      cust.st="deat"; dwTrayOff(); dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); jobHud(); NAV.target=null; NAV.label="";
+      cust.st="deat"; dwTrayOff(); dwFood(cust.p,cust.d,cust.m); dwCall(cust.n,"Thank you! It looks delicious!"); NAV.target=null; NAV.label="";
+      /* 19 dic (Giacomo: «non e' venuto piu' nessuno, eppure e' ora di pranzo»): mentre il tavolo mangia (5-6 minuti) non sei piu'
+         bloccato su di lui: resta "parcheggiato" (DW.eatq) e intanto arrivano altri clienti. Quando chiedono il conto tornano tuoi. */
+      dwPark(cust); jobHud();
       cust.eatT=Date.now(); const ms=window.__dwEatMs!=null?window.__dwEatMs:(5*60000+Math.random()*60000);   // 12 dic: il conto dopo almeno 5 minuti
-      setTimeout(()=>{ if(SHIFT.cust!==cust || cust.st!=="deat") return; cust.st="dbill";
-        dwCall(cust.n,cust.p.size>1?"Excuse me! Can we have the bill, please?":"Excuse me! Can I have the bill, please?"); jobHud();
-        toast("\u{1F9FE} The table wants the bill! · Il tavolo chiede il conto: vai da loro (P).",4800); },ms); } }); }
+      setTimeout(()=>{ if(cust.st!=="deat" || DW.eatq.indexOf(cust)<0) return; cust.billReady=true; dwUnparkTick(); },ms); } }); }
+/* 19 dic: il tavolo che mangia esce da SHIFT.cust (cosi' arriva un altro gruppo) e ci rientra al conto */
+function dwPark(cust){ if(!cust || !cust.p) return; if(DW.eatq.indexOf(cust)<0) DW.eatq.push(cust); cust.p.parked=true;
+  if(SHIFT.cust===cust) SHIFT.cust=null; SHIFT.asked=[]; SHIFT.people=[];
+  toast("\u{1F374} Table "+(dwTabNo(cust)||"")+" is eating: you're free for other customers! · Il tavolo mangia: intanto puoi servire altri clienti.",4800); }
+function dwUnparkTick(){
+  if(!DW.eatq.length) return;
+  DW.eatq=DW.eatq.filter(c=>c && c.p && c.p.members && c.p.members.length && DW.parties.indexOf(c.p)>=0);
+  if(SHIFT.cust || !(_dwOn() && SHIFT.on)) return;
+  const c=DW.eatq.find(x=>x.billReady); if(!c) return;
+  DW.eatq.splice(DW.eatq.indexOf(c),1); c.p.parked=false; c.billReady=false;
+  SHIFT.cust=c; c.st="dbill";
+  dwCall(c.n,c.p.size>1?"Excuse me! Can we have the bill, please?":"Excuse me! Can I have the bill, please?"); jobHud();
+  const t=c.p.tables&&c.p.tables[0]; if(t) try{ _jobNav(t.x-DINER.x,t.z,"Table "+(dwTabNo(c)||"")); }catch(e){}
+  toast("\u{1F9FE} Table "+(dwTabNo(c)||"")+" wants the bill! · Il tavolo "+(dwTabNo(c)||"")+" chiede il conto: vai da loro (P).",4800); }
+/* fine turno: chi stava mangiando lo finisce di servire Lucy (conto compreso) */
+function dwEatqRelease(){ (DW.eatq||[]).forEach(c=>{ try{ const p=c.p; if(!p) return; p.parked=false; p.st="eating"; p.served=true; p.filler=true; p.shift=false; }catch(e){} }); DW.eatq=[]; }
 /* 5 · il conto */
 function dwBillAsk(){
   const cust=SHIFT.cust; cust.st="dtotal";
@@ -82166,13 +82184,14 @@ function dwPaid(cust){ cust.byePre="It was delicious! "; jobCustBye(); }
 function dwExit(cust){
   const p=cust.p; if(SHIFT.cust===cust) SHIFT.cust=null; _jobNavOff(); jobHud();
   p.billed=true; p.billT=Date.now(); p.st="eating"; p.filler=true; p.served=true; }          // ha pagato: resta seduto finche' non passano i 10 minuti, poi va via
-function dwCustEnd(){ const c=SHIFT.cust; SHIFT.cust=null; if(c && c.p && c.st!=="out"){ c.p.filler=true; c.p.st=c.p.st==="host"||c.full?"host":"eating"; if(c.full) dwLeave(c.p); } SHIFT.asked=[]; SHIFT.people=[]; }
+function dwCustEnd(){ const c=SHIFT.cust; SHIFT.cust=null; dwCounterClear(); dwEatqRelease(); if(c && c.p && c.st!=="out"){ c.p.filler=true; c.p.st=c.p.st==="host"||c.full?"host":"eating"; if(c.full) dwLeave(c.p); } SHIFT.asked=[]; SHIFT.people=[]; }
 function dwTabNo(cu){ try{ const t=cu&&cu.p&&cu.p.tables&&cu.p.tables[0]; return t&&t.i!=null?t.i+1:0; }catch(e){ return 0; } }
 function dwHudLine(){
   const cu=SHIFT.cust;
   const tn=dwTabNo(cu), TN=tn?"<b>Table "+tn+"</b>":"the table";
   const who=cu&&cu.p?(" · "+(tn?"<b>Table "+tn+"</b>, ":"table ")+"of "+cu.p.size):"";
-  const what=!cu ? " · wait for the customers (they arrive in groups of 1 to 4)"
+  const eq=(DW.eatq||[]).filter(c=>c&&c.p), eat=eq.length?" · \u{1F374} eating: "+eq.map(c=>"<b>Table "+(dwTabNo(c)||"?")+"</b>").join(", "):"";
+  const what=!cu ? (eq.length?eat+" · new customers are coming":" · wait for the customers (they arrive in groups of 1 to 4)")
     : cu.st==="wait" ? (cu.full?" · \u{1F6AA} customers at the door: go and talk to them":" · \u{1F64B} a table is waiting"+who+": go and welcome them")
     : cu.st==="dpick" ? " · \u{1F3A7} "+TN+": <b>listen</b> and write the order"
     : cu.st==="dkit"||cu.st==="dwait" ? " · \u{1F373} go to the <b>kitchen counter</b> for the tray"
@@ -82276,15 +82295,19 @@ setInterval(()=>{ try{
      compagno seduto e' vero per tutti. Se sul tuo schermo un gruppo NPC occupa la sedia dove un compagno si siede, e' il gruppo NPC a cedere
      il posto (se ne va): il compagno ha la precedenza. Non si tocca il gruppo che stai servendo. */
   try{ if(Presenza.acceso) DW.parties.forEach(q=>{ if(!q || q.st==="leave" || !q.seats || !q.members || !q.members.length) return;
-    if(SHIFT.cust && SHIFT.cust.p===q) return;
+    if((SHIFT.cust && SHIFT.cust.p===q) || q.parked) return;
     if(q.seats.some(se=>se && classmateSeatedAt(se.x,se.z,0.6))) dwLeave(q); }); }catch(e){}
   try{ dwIdleWatch(); dwFaceMeTick(); }catch(e){}
+  /* 19 dic (Giacomo: «il piatto era li' per nessuno»): sul bancone resta un piatto solo se qualcuno lo deve davvero prendere */
+  try{ if(DW.counterLoad && !(SHIFT.cust && SHIFT.cust.st==="dkit") && !svcPassReady()) dwCounterClear(); }catch(e){}
+  try{ dwUnparkTick(); }catch(e){}
   const now=Date.now(), shift=_dwOn();
   /* i gruppi gia' seduti: dopo il tempo minimo se ne vanno; fuori turno li serve Ray */
   DW.parties.slice().forEach(p=>{
     if(p.st==="seated"||p.st==="wait"||p.st==="eating"||p.st==="serving"||p.st==="billing"){
       const stay=p.stayMs, since=now-(p.seatedAt||now);
       if(!p.members.length || p.members.some(n=>!n.carrier || n.carrier.isDisposed())){ dwDrop(p); return; }
+      if(p.parked) return;                                                            // 19 dic: mangia ed e' ancora tuo (il conto lo porti tu)
       if(p.st==="wait" && SHIFT.cust && SHIFT.cust.p===p) return;                      // lo sta servendo il giocatore
       if(since>=stay && p.st==="eating" && !(SHIFT.cust && SHIFT.cust.p===p)){ dwLeave(p); return; }
       /* 13 dic (Giacomo: «al diner, dopo che chiedono il conto, dopo 30 secondi vanno via, cosi' si snellisce la fila»):
@@ -82316,7 +82339,7 @@ setInterval(()=>{ try{
   try{ dwInitLeave(now); }catch(e){ console.warn("[diner ospiti]",e); }
   /* niente cinque minuti di coda di arrivi: si arriva solo se ci sono pochi gruppi in giro */
   const nP=DW.parties.filter(p=>!p.full && p.st!=="leave").length, nWalk=DW.parties.filter(p=>p.st==="walk"||p.st==="host").length;
-  if(now>=DW.nextT && !(shift && SHIFT.card) && nWalk<2 && (shift ? !SHIFT.cust && SHIFT.served<JOB_CLIENTI_ORA && !DW.parties.some(p=>p.st==="walk") : nP<DW_MAXP+1)){
+  if(now>=DW.nextT && !(shift && SHIFT.card) && nWalk<2 && (shift ? !SHIFT.cust && SHIFT.served+DW.eatq.length<JOB_CLIENTI_ORA && !DW.parties.some(p=>p.st==="walk") && !DW.parties.some(p=>p.st==="wait" && !p.parked && !p.filler) : nP<DW_MAXP+1)){
     if(shift){
       /* a volte e' sera piena: i tavoli si riempiono e chi arriva non trova posto */
       if(!DW.fillT && Math.random()<0.34 && dwFreeTables().length>0){ DW.fillT=1; let k=0; const fill=()=>{ if(!_dwOn() || k++>4 || !dwFreeTables().length){ DW.fillT=0; DW.nextT=Date.now()+4000; DW.wantFull=true; return; }
