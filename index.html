@@ -12100,13 +12100,21 @@ function _pedPath(pts){
 /* quota del suolo per waypoint: i marciapiedi non sono tutti alla stessa Y
    (0.043 / 0.046 / 0.05 / 0.125 agli incroci): con una Y sola i piedi
    affondano o galleggiano. Stesso raycast __ground dello snap di spawnNPC. */
+/* 19 dic (S22 lento all'avvio): _pedGroundY si chiama migliaia di volte di fila all'avvio (un campione al metro lungo
+   ogni giro del traffico, i waypoint dei pedoni) e ogni volta scorreva TUTTE le ~7.400 mesh della scena per trovare le
+   poche centinaia di pavimenti. La lista dei pavimenti ora si tiene mezzo secondo (e si rifa' se cambia il numero di
+   mesh): stesso filtro, stesso raggio, stesso risultato. */
+const _pedGroundOk=m=>m.__ground===true || m.name.indexOf("nbApron")===0;
+let _pedGN=-1, _pedGT=0, _pedGL=null;
+function _pedGroundList(){ const now=performance.now();
+  if(!_pedGL || scene.meshes.length!==_pedGN || now-_pedGT>500){ _pedGN=scene.meshes.length; _pedGT=now; _pedGL=scene.meshes.filter(_pedGroundOk); }
+  return _pedGL; }
 function _pedGroundY(x,z){
   _gTmp.set(x,8,z);
   /* il piazzale del New District (nbApron) NON e' marcato __ground come il
      resto delle pavimentazioni: senza aggiungerlo a mano il raycast non lo
      vede e Doctor Ross camminerebbe a y=0, 5 cm DENTRO il piazzale. */
-  const hits=pickVeloce(new BABYLON.Ray(_gTmp,DOWN,18),
-    m=>m.__ground===true || m.name.indexOf("nbApron")===0,true);
+  const hits=_pvCerca(new BABYLON.Ray(_gTmp,DOWN,18),_pedGroundList(),_pedGroundOk,true);
   let y=0,f=false;
   if(hits) for(const h of hits){ const hy=h.pickedPoint.y;
     if(hy<=1.1 && (!f||hy>y)){ y=hy; f=true; } }
@@ -88950,6 +88958,24 @@ function _rvPortalListBack(V){ const P=RV_PORTAL, out=[], XM=-130.2, ZC=RAMP.z, 
     if(Math.abs(qz-ZC)<7+mg && qy>-mg && qy<6.4+mg) out.push(m); });
   if(skyDome) out.push(skyDome);
   P.rtt.renderList=[...new Set(out)].filter(m=>m && (m instanceof BABYLON.AbstractMesh) && !m.isDisposed()); }
+const RV_PRE_D=150;
+/* 19 dic: i pezzi d'autostrada restano in scena solo finche' servono. Tornati in citta' a piedi, lontano dalla bocca
+   (>350 m dalla camera e dal giocatore: casa e' a 170 m), senza viaggi in corso e senza traffico al fiume, si buttano via: se no, dopo
+   una gita al fiume, la citta' si portava dietro per sempre centinaia di oggetti da disegnare. Controllo ogni 2 s. */
+function _rvTownDrop(){
+  if(!RIVER.ch.size || RIVER.on) return;
+  const now=performance.now(); if(now<(RV_PORTAL.dropT||0)) return; RV_PORTAL.dropT=now+2000;
+  try{
+    if(typeof area!=="undefined" && area!=="town") return;
+    if(typeof BUS!=="undefined" && (BUS.ride || BUS.st==="ramp" || BUS.st==="road")) return;
+    if(typeof TRN!=="undefined" && (TRN.ride || TRN.st!=="idle")) return;
+    if(typeof HT!=="undefined" && HT.on) return;
+    if(typeof AUTO!=="undefined" && AUTO.on) return;
+    const g=player.position; if(RIVER.zone(g.x,g.z)) return;
+    const K=scene.activeCamera||camera, c=K.globalPosition||K.position;
+    if(Math.hypot(-130-g.x,RAMP.z-g.z)<350 || Math.hypot(-130-c.x,RAMP.z-c.z)<350) return;
+    RIVER.ch.forEach((e,i)=>_rvDrop(i)); RIVER.preDir=0;
+  }catch(e){ console.warn("[river] pezzi lontani",e); } }
 function rvPortalTick(){
   const P=RV_PORTAL; if(!P.end) return;
   let mode=null;
@@ -88971,9 +88997,15 @@ function rvPortalTick(){
   if(!mode && !(S && !S.ramp)){ const K=scene.activeCamera||camera, g=K.globalPosition||K.position, dx=-130-g.x, dz=RAMP.z-g.z, dd=Math.hypot(dx,dz);
     if(g.x>-131 && dd<450 && (typeof area==="undefined" || area==="town")){
       let look=1; try{ const fw=K.getForwardRay(1).direction; look=(fw.x*dx+fw.z*dz)/Math.max(1,dd); }catch(e){}
-      if(!RIVER.ch.has(0) && !RIVER.on && !(typeof BUS!=="undefined" && BUS.ride) && !(typeof TRN!=="undefined" && TRN.ride) && performance.now()>(P.preT||0)){
+      /* 19 dic (Giacomo: «sul mio S22 il gioco e' diventato molto lento, l'apertura soprattutto»): casa e' a 170 m dalla bocca,
+         quindi i pezzi d'autostrada (~1.800 oggetti, ~170 disegnati a ogni fotogramma anche da casa, a 1-2 km) si costruivano
+         SEMPRE appena finito il caricamento: 1,6 s di blocco sul PC, molto di piu' sul cellulare, e poi il 25% di fotogrammi
+         in meno per tutta la partita. Ora si costruiscono a piedi solo se la camera e' entro RV_PRE_D (la rotonda J3 e' a 58 m)
+         e guarda la bocca; in auto, bus e treno li costruisce gia' la partenza. Allontanandosi si buttano via (sotto). */
+      if(!RIVER.ch.has(0) && !RIVER.on && dd<RV_PRE_D && look>0.15 && !(typeof BUS!=="undefined" && BUS.ride) && !(typeof TRN!=="undefined" && TRN.ride) && performance.now()>(P.preT||0)){
         P.preT=performance.now()+60000; try{ _rvPrebuild(1); }catch(e){ console.warn("[river] pezzi per la galleria",e); } }
       if(look>0.15 && RIVER.ch.has(0)) mode="out"; } }
+  if(!mode && !S && !P.on) _rvTownDrop();
   if(mode && !P.rtt){ try{ _rvPortalBuild(); }catch(e){ console.warn("[river] finestra galleria",e); P.end=null; return; } }
   if(mode!==P.on){
     if(P.on){ const i=scene.customRenderTargets.indexOf(P.rtt); if(i>=0) scene.customRenderTargets.splice(i,1);
