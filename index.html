@@ -12211,6 +12211,14 @@ function setNPCPopVisible(npc,vis){
   if(npc.inter) npc.inter.enabled=vis;
   if(npc.label){ npc.label.hidden=!vis; if(!vis && npc.label.ctrl) npc.label.ctrl.isVisible=false; }
 }
+/* 19 dic (Giacomo: «NPC come Ben al riverside hanno i piedi affondati sulla passerella»): i pedoni del fiume avevano una
+   quota fissa (0,105 / 0,12), ma gli ospiti scesi dall'auto attraversano il parcheggio (0,08), il marciapiede rialzato
+   della pensilina (0,16: 4 cm DENTRO), i vialetti (0,12) e la passeggiata (0,10). Con w.gf la quota segue il suolo vero
+   sotto i piedi: un raycast __ground ogni 15 cm percorsi, e un gradino si sale/scende in ~0,1 s. */
+function _pedFollowY(w,dt){
+  if(w.gx==null || Math.abs(w.x-w.gx)+Math.abs(w.z-w.gz)>0.15){ w.gx=w.x; w.gz=w.z; w.gt=_pedGroundY(w.x,w.z); }
+  w.gy=(w.gy==null)?w.gt:w.gy+(w.gt-w.gy)*Math.min(1,14*dt);
+  return w.gy+0.004; }
 function updateWalkers(){
   if(!PEDS.length) return;
   const dt=Math.min(0.05,(engine.getDeltaTime()||16)/1000);
@@ -12251,7 +12259,7 @@ function updateWalkers(){
     const A=w.loop[j], B=w.loop[(j+1)%w.loop.length], t=(w.s-w.L[j])/w.seg[j];
     w.x=A[0]+(B[0]-A[0])*t; w.z=A[1]+(B[1]-A[1])*t;
     n.carrier.position.x=w.x; n.carrier.position.z=w.z;
-    n.carrier.position.y=w.ys[j]+(w.ys[(j+1)%w.loop.length]-w.ys[j])*t;
+    n.carrier.position.y=w.gf?_pedFollowY(w,dt):w.ys[j]+(w.ys[(j+1)%w.loop.length]-w.ys[j])*t;
     // yaw: verso il giocatore se e' fermo e vicino, altrimenti direzione di marcia
     const tgt=(w.cv<0.2 && dist<7) ? Math.atan2(px-w.x,pz-w.z)+NPC_FACE_OFFSET
                                    : Math.atan2(B[0]-A[0],B[1]-A[1])+NPC_FACE_OFFSET;
@@ -88035,7 +88043,7 @@ function _rvBuyStep0(dt){
   /* il giocatore al banco: il cliente aspetta il suo turno a due passi */
   if(B.st==="in" && W.k>=1){ const s=B.K.hand.spot; if(Math.hypot(P.x-s.x,P.z-s.z)<1.6 && Math.hypot(c.position.x-s.x,c.position.z-s.z)<3.2){ if(!W.hold){ W.hold=true; _vbPlay(n,"Idle"); } return; } }
   if(W.hold){ W.hold=false; _vbPlay(n,"Walk"); }
-  const done=_vbStep(W,dt); c.position.set(W.x,W.y,W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;
+  const done=_vbStep(W,dt); c.position.set(W.x,_pedFollowY(W,dt),W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;   // 19 dic: la quota del suolo vero (passeggiata 0,10, prato 0)
   if(!done) return;
   if(B.st==="in"){ B.st="pay"; c.rotation.y=B.fy; n.baseYaw=B.fy; _vbPlay(n,"Idle");
     const s=B.K.hand.spot, near=new BABYLON.Vector3(s.x,1.0,s.z);
@@ -88809,7 +88817,7 @@ function rvCoachTick(dt,first){
   const W=RV_COACH.W_;
   if(talking){ if(!W.stop){ W.stop=true; _vbPlay(n,"Idle"); } const f=Math.atan2(P.x-c.position.x,P.z-c.position.z); c.rotation.y=f; n.baseYaw=f; return; }
   if(W.stop){ W.stop=false; _vbPlay(n,"Walk"); }
-  const done=_vbStep(W,dt); c.position.set(W.x,W.y,W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;
+  const done=_vbStep(W,dt); c.position.set(W.x,Math.max(W.y,_pedFollowY(W,dt)),W.z); c.rotation.y=W.ry; n.baseYaw=W.ry;   // 19 dic: sulla passeggiata (0,10) camminava a 0
   if(!done) return;
   if(RV_COACH.st==="in"){ _rvCoachSet("train"); return; }
   /* in fondo alla passeggiata: se la stai seguendo prosegue ancora un po', se no esce di scena */
@@ -88925,7 +88933,7 @@ function _rvWalkers(W){
     const walk=npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":"Idle");
     w={ cfg:c, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(()=>0.105), apex:pts.length-1,
         s:(c.ph||0)*P.tot, v:c.v, cv:0, pi:-1, pause:0, x:pts[0][0], z:pts[0][1], vis:true, anim:null,
-        wn:(c.run && npc.anims["Run"])?"Run":walk };
+        wn:(c.run && npc.anims["Run"])?"Run":walk, gf:true };
     npc.carrier.position.y=0.105; PEDS.push(w); }); }
 
 /* ---- LO SVINCOLO DA J3 (v660b): braccio ovest della rotonda lato stazione
@@ -89685,7 +89693,7 @@ const HT_GNAMES=["Sam","Maya","Leo","Nina","Ben","Ella","Tom","Ruby","Alex","Iri
 function _htGuestGo(c){
   try{ if(HT.guests.length>=3 || !adultVisible() || Math.random()>0.4 || typeof spawnNPC!=="function") return;
     const Z=HT.Z, as=_htA(c.st), sd=as<0?-1:1, X=(a,b)=>{ const q=Z.W(a,b); return [q.x,q.z]; }, a0=as+sd*1.3, ax=sd*43.5, ap=sd*30+_htR(-5,5), pe=_htR(-6,6);
-    const pts=[X(a0,16.2),X(a0,12.8),X(ax,12.8),X(ax,39.5),X(sd*30,41.8),X(sd*30,61),X(sd*30+pe,64.2)], P=_pedPath(pts), nm=HT_GNAMES[Math.floor(Math.random()*HT_GNAMES.length)], model=HT_GMODELS[Math.floor(Math.random()*HT_GMODELS.length)];
+    const pts=[X(a0,16.2),X(a0,12.8),X(ax,12.8),X(ax,39.5),X(sd*30,39.5),X(sd*30,61),X(sd*30+pe,64.2)], P=_pedPath(pts), nm=HT_GNAMES[Math.floor(Math.random()*HT_GNAMES.length)], model=HT_GMODELS[Math.floor(Math.random()*HT_GMODELS.length)];
     const cfg={ id:"rvg_"+(_sgN++), name:nm, sub:"Visitor", icon:"\u{1F6B6}", topics:["u0","u1","u3"], en:"Hi! I'm "+nm+". We came by car to enjoy the river!", it:"Ciao! Sono "+nm+". Siamo venuti in macchina a goderci il fiume!" };
     let w=null, npc=(HT.gPool&&HT.gPool.length)?HT.gPool.pop():null;      // riuso: creare un NPC costa ~110 ms (scatto), quindi si ricicla
     if(npc){ npc.holder.setEnabled(true); npc.carrier.position.set(pts[0][0],0.12,pts[0][1]); cfg.id=npc.__cfg.id; cfg.name=npc.__cfg.name; cfg.en=npc.__cfg.en; cfg.it=npc.__cfg.it; }
@@ -89693,7 +89701,7 @@ function _htGuestGo(c){
       prompt:'Press <b>P</b> to talk to <b>'+nm+'</b>', interact:()=>{ if(npc.__w) talkToPed(npc.__w); } });
     if(!npc) return; npc.__ped=true; npc.__cfg=npc.__cfg||cfg;
     const walk=npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":"Idle");
-    w={ cfg, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(q=>0.12), apex:pts.length-1, s:0, v:1.25, cv:0, pi:-1, pause:0.8, x:pts[0][0], z:pts[0][1], vis:true, anim:null, wn:walk, car:c, dw:false };
+    w={ cfg, npc, loop:P.loop, seg:P.seg, L:P.L, tot:P.tot, ys:P.loop.map(q=>0.12), apex:pts.length-1, s:0, v:1.25, cv:0, pi:-1, pause:0.8, x:pts[0][0], z:pts[0][1], vis:true, anim:null, wn:walk, car:c, dw:false, gf:true };
     npc.carrier.position.y=0.12; npc.__w=w; PEDS.push(w); HT.guests.push(w); c.guest=w;
   }catch(e){ console.warn("[ht] ospite",e); } }
 function _htGuestEnd(w,toPool){ const k=PEDS.indexOf(w); if(k>=0) PEDS.splice(k,1); const j=HT.guests.indexOf(w); if(j>=0) HT.guests.splice(j,1);
