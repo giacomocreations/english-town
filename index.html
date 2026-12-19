@@ -91512,7 +91512,7 @@ function trBuild(){
   TRN.inter=addInteract({ id:"trn_door", label:"Train", area:"town", radius:2.3, prio:3, enabled:true,
     pos:()=>trDoorOut(0.65),
     prompt:()=>{ if(TRN.ride || TRN.st!=="idle") return ""; const ok=TRN.ticket && TRN.ticket.from===TRN.at;
-      return ok?'\u{1F686} Press <b>P</b>: the green <b>door button</b> (to '+(TRN.at==="town"?"Riverside":"the Town Centre")+')':'\u{1F3AB} You need a <b>ticket</b> first: use the ticket machine on the platform'; },
+      return ok?'\u{1F686} Press <b>P</b>: the green <b>door button</b> (to '+(TRN.at==="town"?"Riverside":"the Town Centre")+')':'\u{1F3AB} No <b>ticket</b>? Buy one at the machine, or press <b>P</b> to get on anyway (the conductor fines you <b>£20</b>!)'; },
     interact:()=>trDoorPress() });
   const cv=document.getElementById("rc")||document.querySelector("canvas");
   if(cv){ cv.addEventListener("pointerdown",e=>{ if(!TRN.ride) return; TRN.ptr={ on:true, x:e.clientX, y:e.clientY }; });
@@ -91589,11 +91589,13 @@ function trDoorPress(){
   try{ if((typeof AUTO!=="undefined" && AUTO.on) || BUS.ride) return; }catch(e){}
   if(TRN.at==="town" && !riverOpen()){ toast("\u{1F686} The trains to Riverside aren't running yet. · Per ora il treno per il fiume non c'e'.",3600); return; }
   if(!townOpen() && TRN.at!=="river"){ toast("\u{1F319} No trains now: they run from 06:00 to 22:00.",3200); return; }
-  if(!TRN.ticket || TRN.ticket.from!==TRN.at){ try{ SFX.wrong(); }catch(e){} toast("\u{1F3AB} You need a ticket! Use the ticket machine on the platform. · Ti serve il biglietto.",3800); return; }
+  /* 19 dic (Giacomo): si puo' salire anche senza biglietto, ma il controllore ti fa la multa di £20 */
+  if(!TRN.ticket || TRN.ticket.from!==TRN.at){ toast("\u{1F3AB} No ticket! The conductor will ask for it: no ticket = a £20 fine. · Senza biglietto: il controllore ti multa di £20!",5200); }
   if(scooterGate("on the train","sul treno","on the platform",()=>trDoorPress())) return;
   trBoardTrain(); }
 function trBoardTrain(){
   TRN.ride=true; TRN.pst="in"; TRN.dest=TRN.at==="town"?"river":"town"; TRN.saidNext=false; TRN.ctrl=0; TRN.q=null; TRN.qT=12; TRN.clack=0;
+  TRN.tkOk=!!(TRN.ticket && TRN.ticket.from===TRN.at); TRN.ctrlAt=0; TRN.ctrlSt=0;
   try{ benchStand(true); }catch(e){} try{ povSet(false,true); }catch(e){} try{ DialogueBox.close(); }catch(e){}
   moveTarget=null; pendingInteract=null;
   try{ setLabelsVisible("__auto__"); }catch(e){} try{ promptEl.style.display="none"; }catch(e){}
@@ -91697,6 +91699,7 @@ function trRun(dt){
   else if(TRN.seg==="town" && TRN.dir<0 && TRN.pos<0.01 && TRN.v<0.3) trArrive("town"); }
 function trInTunnel(){ return TRN.seg==="town"?TRN.pos>TRN.TUN0-14:TRN.pos<134; }
 function trArrive(where){
+  if(TRN.ride && TRN.ctrl===1) trFine(true);
   TRN.v=0; TRN.st="arr"; TRN.dwell=0; TRN.at=where; TRN.arrAt=where; TRN.signKey=null;
   trDoors(true);
   trAnnounce(where==="river"?"Riverside. This train terminates here. Please take all your belongings with you, and mind the gap.":"Town Centre, Central Station. This train terminates here. Please mind the gap.",
@@ -91783,6 +91786,7 @@ function trRideTick(dt){
     const L=trLine(), done=TRN.dest==="river"?(TRN.seg==="line"?TRN.pos:0):(TRN.seg==="line"?L.uEnd-TRN.pos:L.uEnd);
     /* il controllore, dopo 500 m */
     if(!TRN.ctrl && done>500 && !TRN.q && !_dlgOpen()){ TRN.ctrl=1; trConductor(); }
+    if(TRN.ctrl===1||TRN.ctrl===3) trCondTimer();
     if(TRN.ctrl===2 && !TRN.q && TRN.v>2 && !_dlgOpen() && !_vehQuiet("trn")){ TRN.qT-=dt; if(TRN.qT<=0) trQuiz(); }
     const rem=TRN.dest==="river"?(TRN.seg==="line"?L.uEnd-TRN.pos:1e9):(TRN.seg==="town"?TRN.pos:1e9);
     if(!TRN.saidNext && rem<500){ TRN.saidNext=true; trAnnounce("Next stop: "+(TRN.dest==="river"?"Riverside":"Central Station")+".","Prossima fermata: il capolinea.",true); }
@@ -91845,16 +91849,52 @@ function trConductor(){
   if(!C){ trCondTalk(); return; }
   const s=TRN.seat; C.on=true; C.x=0; C.z=-3.3; C.ry=0; C.n.carrier.setEnabled(true);
   trPanelDraw("\u{1F9D1}‍✈️ Here comes the conductor: have your ticket ready!");
-  trCondWalk([{ x:0, z:-2.7 },{ x:0, z:s.z+0.62 }],()=>{ C.ry=Math.atan2(s.x,-0.62); trCondTalk(); });
-  setTimeout(()=>{ if(TRN.ctrl===1 && !_dlgOpen()){ TRN.ctrl=2; TRN.qT=6; trCondLeave(); } },45000); }
+  trCondWalk([{ x:0, z:-2.7 },{ x:0, z:s.z+0.62 }],()=>{ C.ry=Math.atan2(s.x,-0.62); trCondTalk(); }); }
+/* 19 dic (Giacomo): il controllore aspetta il biglietto. 30 s: te lo richiede e ti dice di sbrigarti; 1 min: ti avvisa
+   che ti sta facendo la multa; 2 min: multa di £20 (se arrivi prima, la multa scatta all'arrivo) */
+const TRN_FINE=2000, TRN_CD={ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail" };
+function trCondSay(text,it,buttons){ DialogueBox.open(Object.assign({ autoSpeak:true, ttsOpts:{ gender:"m" }, text, italian:it, buttons },TRN_CD)); }
+function trCondBtns(){
+  const b=[];
+  if(TRN.tkOk) b.push({ label:"\u{1F3AB} Here you are.", cls:"primary", act:trShowTicket });
+  else b.push({ label:"\u{1F614} Sorry, I haven't got a ticket.", cls:"primary", act:()=>trFine(false) });
+  b.push({ label:"\u{23F3} Just a moment, please…", cls:"ghost", act:()=>{ trPanelDraw("\u{1F9D1}‍✈️ The conductor is waiting for your ticket!"); } });
+  return b; }
 function trCondTalk(){
+  if(!TRN.ctrlAt){ TRN.ctrlAt=Date.now(); TRN.ctrlSt=0; }
+  const t=TRN.ctrlSt;
+  if(t===0) DialogueBox.open(Object.assign({ autoSpeak:false, text:"Good "+(new Date().getHours()<12?"morning":"afternoon")+"! Tickets, please. Can I see your ticket?", italian:"Biglietti, prego! Posso vedere il biglietto?", buttons:trCondBtns() },TRN_CD));
+  else if(t===1) trCondSay("Can I see your ticket, please? Hurry up, please!","Mi fai vedere il biglietto? Sbrigati, per favore!",trCondBtns());
+  else trCondSay("You haven't shown me your ticket, so I'm writing you a fine of twenty pounds.","Non mi hai mostrato il biglietto: ti sto facendo una multa di 20 sterline.",trCondBtns()); }
+function trShowTicket(){
+  if(TRN.ctrl!==1) return;
   const tk=TRN.ticket||{}, ok=tk.back?"The return half. That's fine, thank you!":tk.ret?"A return ticket. Keep it safe: you need it for the way back! Enjoy your journey!":"Thank you. That's fine. Enjoy your journey!";
   const okIt=tk.back?"Il ritorno: tutto a posto, grazie!":tk.ret?"Andata e ritorno: tienilo, ti serve per tornare! Buon viaggio!":"Grazie, e' tutto a posto. Buon viaggio!";
-  DialogueBox.open({ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail", autoSpeak:false,
-    text:"Good "+(new Date().getHours()<12?"morning":"afternoon")+"! Tickets, please. Can I see your ticket?", italian:"Biglietti, prego! Posso vedere il biglietto?",
-    buttons:[{ label:"\u{1F3AB} Here you are.", cls:"primary", act:()=>{
-      DialogueBox.open({ name:"\u{1F9D1}‍✈️ Mr. Davies", sub:"Conductor · QuestTown Rail", autoSpeak:true, ttsOpts:{ gender:"m" }, text:ok, italian:okIt,
-        buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ TRN.ctrl=2; TRN.qT=6; trCondLeave(); } }] }); } }] }); }
+  TRN.ctrl=3;   // controllato: in attesa del «Thank you!»
+  trCondSay(ok,okIt,[{ label:"Thank you!", cls:"primary", act:trCondDone }]);
+  setTimeout(()=>{ if(TRN.ctrl===3 && !_dlgOpen()) trCondDone(); },400); }
+function trCondDone(){ if(TRN.ctrl===2) return; TRN.ctrl=2; TRN.qT=6; trCondLeave(); trPanelDraw("\u{1F686} Next station: "+(TRN.dest==="river"?"Riverside":"Town Centre")+"."); }
+/* la multa: £20 (o quello che hai, se hai meno) */
+function trFine(arriving){
+  if(TRN.ctrl!==1) return; TRN.ctrl=3;
+  let p=0; try{ if(!moneyOff()){ p=Math.min(TRN_FINE,Wallet.balance()); if(p>0) Wallet.spend(p,"Train · fine (no ticket)"); } }catch(e){ console.warn("[train] multa",e); }
+  try{ SFX.wrong(); }catch(e){}
+  const txt=(arriving?"We're arriving and you haven't shown me your ticket. ":"")+"That's a twenty-pound fine for travelling without a ticket. Next time, please buy a ticket at the machine before you get on.";
+  const it="Multa di 20 sterline per viaggio senza biglietto"+(p<TRN_FINE&&!moneyOff()?" (ti ha preso tutto quello che avevi: "+gbp(p)+")":"")+". La prossima volta compra il biglietto alla macchinetta prima di salire.";
+  if(arriving){ try{ DialogueBox.close(); }catch(e){} toast("\u{1F9FE} Fine: "+gbp(p||TRN_FINE)+" · no ticket! · Multa per viaggio senza biglietto",5200); try{ TTS.say(txt,{ gender:"m" }); }catch(e){} TRN.ctrl=2; trCondLeave(); return; }
+  trCondSay(txt,it,[{ label:"\u{1F614} OK. Sorry.", cls:"primary", act:trCondDone }]);
+  toast("\u{1F9FE} −"+gbp(p||TRN_FINE)+" · fine: no ticket · multa",4800);
+  trPanelDraw("\u{1F9FE} You got a £20 fine: no ticket!");
+  setTimeout(()=>{ if(TRN.ctrl===3 && !_dlgOpen()) trCondDone(); },400); }
+/* nel giro del treno: i solleciti (anche se il dialogo e' chiuso) */
+function trCondTimer(){
+  if(TRN.ctrl===3){ if(!_dlgOpen()) trCondDone(); return; }   // dialogo chiuso senza «Thank you»
+  if(TRN.ctrl!==1 || !TRN.ctrlAt) return;
+  const el=Date.now()-TRN.ctrlAt;
+  if(el>=120000){ try{ DialogueBox.close(); }catch(e){} trFine(false); return; }
+  const want=el>=60000?2:el>=30000?1:0;
+  if(want>TRN.ctrlSt){ TRN.ctrlSt=want; try{ DialogueBox.close(); }catch(e){} trCondTalk();
+    trPanelDraw(want===1?"\u{1F9D1}‍✈️ Show your ticket: hurry up!":"\u{1F9FE} The conductor is writing you a fine!"); } }
 function trPanel(on){
   if(on){ if(!TRN.panel){ const d=document.createElement("div"); d.id="trn-panel";
       d.style.cssText="position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:31;background:rgba(251,247,236,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);"
@@ -91875,12 +91915,14 @@ function trPanelDraw(msg){
   if(Q){ h+='<div class="vehq" style="margin-top:6px;padding-top:6px;border-top:1px solid #e2dccd"><b>'+(Q.err?'\u{1F4DD} From your test — ':'')+'\u{1F5A5}️ The train screen asks:</b> '+(Q.cons?'<i>'+_escHtml(Q.cons)+'</i> ':'')+_escHtml(Q.q)
       +'<div style="margin-top:5px;display:flex;gap:6px;flex-wrap:wrap">'+Q.o.map((w,i)=>'<button type="button" class="qm-btn trn-opt" data-i="'+i+'" style="padding:5px 14px;font-weight:700">'+_escHtml(w)+'</button>').join("")
       +'</div><div id="trn-qfb" style="margin-top:4px;min-height:16px;font-weight:600"></div></div>'; }
+  if(TRN.pst==="seated" && TRN.ctrl===1 && TRN.ctrlAt) h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-tk" style="padding:5px 14px;font-weight:700">\u{1F3AB} '+(TRN.tkOk?'Show my ticket':'Talk to the conductor')+'</button></div>';
   if(TRN.pst==="seated" && TRN.st==="wait") h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-off" style="padding:5px 14px;font-weight:700">\u{1F6AA} Get off the train</button></div>';
   if(TRN.pst==="seated"){ const pb=paxBtnHtml("trn-pax"); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(TRN.pst==="seated" && comicOwned()) h+='<div style="margin-top:6px"><button type="button" class="qm-btn trn-comic" style="padding:5px 14px;font-weight:700">\u{1F4D6} Read my comic</button>'
     +(COMIC_ST.held?' <button type="button" class="qm-btn trn-comic-off" style="padding:5px 14px;font-weight:700">\u{1F4D5} Put it away</button>':'')+'</div>';
   d.innerHTML=h; _pmHandle(d); d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".trn-off").forEach(b=>{ b.onclick=()=>trGetOff(); });
+  d.querySelectorAll(".trn-tk").forEach(b=>{ b.onclick=()=>{ if(TRN.ctrl!==1) return; if(TRN.tkOk) trShowTicket(); else trCondTalk(); }; });
   d.querySelectorAll(".trn-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
   d.querySelectorAll(".trn-comic").forEach(b=>{ b.onclick=()=>comicRead(COMIC_ST.idx); });
   d.querySelectorAll(".trn-comic-off").forEach(b=>{ b.onclick=()=>comicPutAway(); }); trPanelKmh(); }
