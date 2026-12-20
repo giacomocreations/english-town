@@ -86765,7 +86765,7 @@ function tlAutoTick(){
   } else {
     const O=tlAutoOrbit();
     if(keys["arrowleft"]){ O.a+=1.4*dt; O.t=performance.now(); } if(keys["arrowright"]){ O.a-=1.4*dt; O.t=performance.now(); }
-    const wa=tlSkyCamAlpha(h)+(AUTO.phase==="drive"?0:0.7)+O.a, f=1-Math.exp(-dt*2.4);
+    const wa=tlSkyCamAlpha(h)+((AUTO.phase==="drive"||AUTO.rvPark)?0:0.7)+O.a, f=1-Math.exp(-dt*2.4);
     const fa=AUTO_PTR.on?1-Math.exp(-dt*14):f;           // mentre trascini la camera ti segue subito
     const wa2=tlAngTo(camera.alpha,wa); camera.alpha+=(wa2-camera.alpha)*fa;
     camera.beta+=(O.b-camera.beta)*fa; camera.radius+=(O.r-camera.radius)*f;
@@ -89384,6 +89384,7 @@ function RIVER_go(P){
   if(!back && P && P.river && !riverOpen()){ try{ tlAutoPanelDraw("The road to the river is closed for now."); }catch(e){} toast("\u{1F6A7} The road to the river is closed for now.",3200); tlAutoAsk(); return true; }
   if(back && P && P.river){ try{ tlAutoPanelDraw("We're already at the river!"); }catch(e){} toast("\u{1F30A} You're already at the river!"); tlAutoAsk(); return; }
   if(!back && !(P&&P.river)) return false;
+  if(back && AUTO.phase==="drive"){ try{ tlAutoPanelDraw("We're already on our way to "+(RIVER.P_&&RIVER.P_.name||"town")+"!"); }catch(e){} return true; }   // 20 dic: gia' pagato e in partenza, niente seconda corsa
   if(tlAutoFree()){ _rvDepart(P,back); return true; }
   const c=RIVER_fare(), nm=tlAutoName(), dove=back?P.name:"the river";
   const box=(t,it,btns)=>DialogueBox.open({ name:(tlAutoF().id==="turbo"?"\u{1F3CE}️ ":"\u{1F697} ")+nm, sub:"The fare", autoSpeak:true, ttsOpts:{ gender:"f" }, text:t, italian:it, buttons:btns });
@@ -89403,7 +89404,15 @@ const RV_EXIT={ x:-72, z:-65.5 };
 function _rvDepart(P,back){
   if(!back){ _rvDepartTown(P); return; }
   /* v665: se il parcheggio e' occupato si aspetta qualche secondo: nel frattempo l'auto e' gia' «in viaggio» (niente dialogo che riparte e richiede la destinazione) */
-  if(HT.on && (HT.own!=null || _htPlayerBusy())){ AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.merging=true; AUTO.tour=null; try{ tlAutoPanel(true); }catch(e){} }
+  /* 20 dic (Giacomo: «ho preso la Lambo al ritorno, mi ha chiesto due volte dove volevo andare anche dopo che avevo gia'
+     pagato, facendomi pagare due volte; e' scomparsa la macchina e si e' visto solo l'avatar seduto che volava»): l'attesa
+     del parcheggio (_htLotWait, fino a 14 s) lasciava AUTO.phase="ask" quando c'era solo un'auto NPC in manovra, e dopo
+     1,6 s tlAutoTick riapriva la domanda; la seconda risposta faceva pagare di nuovo e partire una seconda manovra
+     sopra la prima (due curve sulla stessa auto: l'avatar seguiva una, l'auto l'altra). Ora, pagato, si e' SEMPRE gia'
+     in viaggio, e una seconda partenza non parte. */
+  if(RIVER.depT && performance.now()-RIVER.depT<60000 && AUTO.phase==="drive") return;
+  RIVER.depT=performance.now(); RIVER.P_=P;
+  AUTO.phase="drive"; AUTO.place=P; AUTO.route=null; AUTO.merging=true; AUTO.tour=null; try{ tlAutoPanel(true); }catch(e){}
   _htLotWait(()=>_rvDepartRiver(P)); }
 /* i primi pezzi si costruiscono subito (lontano, non si vedono): all'imbocco non c'e' nessuno scatto */
 function _rvPrebuild(dir){
@@ -89570,7 +89579,8 @@ function _rvJoinTown(){
       const d=Math.hypot(A[0]+68,A[1]+59.6); if(d<bd){ bd=d; bi=i; } }
     if(bi<0 || bd>3) return;
     const R=tlAutoRoute(at,{ loop:L, i:bi }); if(R && (!best || R.score<best.R.score)) best={ R, L, i:bi }; });
-  if(!best){ AUTO.phase="ask"; try{ tlAutoAsk(); }catch(e){} return; }
+  /* 20 dic: la corsa e' gia' pagata: se il giro buono non c'e' si va lo stesso (strada piu' corta da qui), mai una seconda domanda */
+  if(!best){ try{ _tlAutoGoNow(P); }catch(e){ console.warn("[river] ritorno",e); tlAutoEnd(null,false,true); } return; }
   AUTO.pickupFrom={ loop:best.L, i:best.i };
   try{ _tlAutoGoNow(P,best.R); }catch(e){ console.warn("[river] ritorno",e); tlAutoEnd(null,false,true); } }
 /* posiziona l'auto: progresso p dalla partenza, corsia RIVER.laneO */
@@ -89654,13 +89664,48 @@ function _rvArrive(){
   rvRaceFinish(); _rvStop(); const C=AUTO.car, tc=C.tc, F=tlAutoF(); AUTO.phase="arrive"; tc.cv=0;
   if(RIVER.dir>0){
     const Z=_rvZone(), st=RIVER.stalls[F.id]||RIVER.stalls.auto1, root=C.root, A=new BABYLON.Vector3(root.position.x,0,root.position.z), P3=new BABYLON.Vector3(st.x,0,st.z), f=new BABYLON.Vector3(Math.sin(Z.hE),0,Math.cos(Z.hE));
-    _rvCurve(A, A.add(f.scale(16)), P3.subtract(f.scale(16)), P3, 5200, false, ()=>{
-      root.rotation.y=Z.hE+TRAFFIC_YAW; root.position.x=st.x; root.position.z=st.z; tc.cv=0;
+    _rvParkIn(Z,st,()=>{
+      root.rotation.y=Z.hE+TRAFFIC_YAW; root.position.x=st.x; root.position.z=st.z; tc.cv=0; AUTO.rvPark=false;
       F.spot={ x:st.x, z:st.z };
       try{ tlAutoPanelDraw("You have arrived!"); }catch(e){}
       toast("\u{1F30A} The river! Take a walk along the promenade · Premi P sull'auto per tornare in città",5200);
       setTimeout(()=>{ if(AUTO.car) tlAutoGetOut(); },600); });
   } else _rvArriveTown(); }
+/* 20 dic (Giacomo: «all'andata parcheggiando la macchina scatta, sembra non avere una manovra unica e cambia all'ultimo
+   momento»). Prima: una Bezier a tempo fisso (5,2 s) che ripartiva da ferma (si arrivava a ~15 km/h e di colpo quasi 0),
+   con maniglie da 16 m su 16,75 m di strada (l'auto andava oltre la fila e tornava indietro), il muso che inseguiva la
+   direzione (0,35 a fotogramma) e alla fine l'auto girata di scatto dritta nello stallo; in piu' la camera, finito il
+   «drive», girava di 40 gradi. Ora una manovra sola, come le auto NPC (_htLotStep): si parte dal punto e dalla velocita'
+   in cui si e', una S di due archi (raggio 7 m) dalla corsia allo stallo e un tratto dritto per entrarci, il muso e' quello
+   della curva (niente correzioni alla fine), si rallenta in curva e ci si ferma piano sulla linea. */
+function _rvParkPath(a0,b0,as,bs){
+  const R=7, dx=as-a0, ad=Math.abs(dx), sg=dx>=0?1:-1, L=Math.max(0,bs-b0), P=_htPB(a0,b0,0);
+  if(ad<0.05) P.line(L,false);
+  else if(ad<=2*R){ const th=Math.acos(1-ad/(2*R)), fw=2*R*Math.sin(th), pre=Math.max(0,L-fw-4.5);
+    if(pre>0.01) P.line(pre,false); P.turn(sg*th,R,false); P.turn(-sg*th,R,false); if(L-fw-pre>0.01) P.line(L-fw-pre,false); }
+  else { P.turn(sg*Math.PI/2,R,false); P.line(ad-2*R,false); P.turn(-sg*Math.PI/2,R,false); if(L-2*R>0.01) P.line(L-2*R,false); }
+  return _htPathFin(P); }
+function _rvParkIn(Z,st,done){
+  const C=AUTO.car, tc=C.tc, root=C.root, dx=root.position.x-Z.E[0], dz=root.position.z-Z.E[1];
+  const a0=dx*Math.cos(Z.hE)-dz*Math.sin(Z.hE), b0=dx*Math.sin(Z.hE)+dz*Math.cos(Z.hE);
+  const sx=st.x-Z.E[0], sz=st.z-Z.E[1], as=sx*Math.cos(Z.hE)-sz*Math.sin(Z.hE), bs=sx*Math.sin(Z.hE)+sz*Math.cos(Z.hE);
+  const c={ path:_rvParkPath(a0,b0,as,bs), u:0 }, P=c.path; let v=Math.max(2,Math.min(6,RIVER.v||4));
+  AUTO.rvPark=true;
+  const ob=scene.onBeforeRenderObservable.add(()=>{
+    if(!AUTO.car || AUTO.car!==C){ scene.onBeforeRenderObservable.remove(ob); AUTO.rvPark=false; return; }
+    const dt=Math.min(0.05,Math.max(0.001,engine.getDeltaTime()/1000)), rem=P.tot-c.u;
+    let vt=5.5, Rm=1e9; for(let k=P.i;k<P.pts.length && P.cum[k]-c.u<9;k++){ const r=P.pts[k][4]; if(r>0 && r<Rm) Rm=r; }
+    if(Rm<1e8) vt=Math.min(vt,Math.sqrt(3.4*Rm)+0.5);
+    vt=Math.min(vt,Math.sqrt(2*1.7*Math.max(0,rem))+0.22);
+    v+=Math.max(-3.4*dt,Math.min(2.2*dt,vt-v));
+    const du=Math.min(Math.max(0,rem),v*dt); c.u+=du;
+    const A=_htPathAt(c), p=Z.W(A.a,A.b); root.position.x=p.x; root.position.z=p.z;
+    let d=Z.hE+A.psi+TRAFFIC_YAW-root.rotation.y; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI;
+    root.rotation.y+=d*Math.min(1,dt*12);                                  // dalla strada al percorso senza scatti, poi lo segue
+    tc.cv=v/TRAFFIC_SPEED;
+    if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,du/W.wheels[0].r)*W.sgn;
+      for(let q=0;q<W.wheels.length;q++) W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/W.wheels[q].r)); }
+    if(c.u>=P.tot-0.02){ scene.onBeforeRenderObservable.remove(ob); if(done) done(); } }); }
 function _rvArriveTown(){
   _rvStop(); const C=AUTO.car, tc=C.tc, F=tlAutoF(); AUTO.phase="arrive"; tc.cv=0;
   /* di nuovo in citta': l'auto torna al suo stallo, e parte il giro normale verso la meta */
