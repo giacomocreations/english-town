@@ -11086,6 +11086,30 @@ function buildRoundabout(cx,cz,rApr,rIsl,withTree){
    metro dal cordolo. Il raycast si rifa' ogni 120 ms, non a ogni auto. */
 const _PED_ROAD={ t:0, x:1e9, z:1e9, on:false };
 const _PED_ROAD_RE=/^(roadm|lnm|cwm)/;
+/* 21 dic (Giacomo: «si', fai frenare le cars anche per NPC»): chi, fra gli NPC, e' sulla carreggiata (strisce comprese) o
+   ci sta per scendere (dove sara' fra un secondo). Ogni 100 ms, una lista sola per tutte le auto. Fuori chi e' spento,
+   seduto o a bordo di bus e treno (i pavimenti sono piu' alti di 35 cm). */
+const NPC_ROAD={ t:0, L:[] };
+function npcOnRoad(){
+  const now=performance.now(), el=(now-NPC_ROAD.t)/1000; if(el<0.1) return NPC_ROAD.L; NPC_ROAD.t=now; const out=[];
+  for(let k=0;k<NPCS.length;k++){ const n=NPCS[k], c=n.carrier; if(n.area!=="town" || !c || n.__seated) continue; const p=c.position, o=n.__rdP;
+    if(p.y>0.35 || p.y<-1 || !c.isEnabled() || (n.holder && !n.holder.isEnabled())){ n.__rdP=null; continue; }
+    let vx=0, vz=0; if(o){ vx=(p.x-o.x)/el; vz=(p.z-o.z)/el; if(el>1 || Math.hypot(vx,vz)>5){ vx=0; vz=0; } o.x=p.x; o.z=p.z; } else n.__rdP={ x:p.x, z:p.z };
+    const fx=p.x+vx, fz=p.z+vz; if(voRoad(p.x,p.z,true) || ((vx||vz) && voRoad(fx,fz,true))) out.push({ x:p.x, z:p.z, fx, fz }); }
+  return (NPC_ROAD.L=out); }
+/* c'e' un NPC sui prossimi metri del percorso di quest'auto (da davanti al muso fino allo spazio di frenata)? */
+function _tcNpcAhead(c,i){
+  const L=npcOnRoad(); if(!L.length) return false; const H=c.HL||2.2, look=H+3+c.cv*TRAFFIC_SPEED*0.45, q0=c.root.position, n=c.loop.length;
+  for(let k=0;k<L.length;k++){ const o=L[k]; if(Math.abs(o.x-q0.x)>look+3 || Math.abs(o.z-q0.z)>look+3) continue;
+    for(let q=1;q<120;q++){ const ix=(i+q)%n, g=(c.L[ix]-c.s+c.tot)%c.tot; if(g>look) break; if(g<H-0.2) continue; const P=c.loop[ix];
+      if((o.x-P[0])**2+(o.z-P[1])**2<2.9 || (o.fx-P[0])**2+(o.fz-P[1])**2<2.0) return true; } }
+  return false; }
+/* chi cammina non entra nella fiancata di un'auto: il punto (x,z) e' dentro (o a un passo da) una di loro? */
+function carAtPoint(x,z){
+  for(let k=0;k<_trafficCars.length;k++){ const c=_trafficCars[k], r=c.root; if(!r || !r.isEnabled()) continue; const dx=x-r.position.x, dz=z-r.position.z, H=(c.HL||2.2);
+    if(Math.abs(dx)>H+1 || Math.abs(dz)>H+1) continue; const h=r.rotation.y-TRAFFIC_YAW, fw=dx*Math.sin(h)+dz*Math.cos(h), lt=dx*Math.cos(h)-dz*Math.sin(h);
+    if(Math.abs(fw)<H+0.35 && Math.abs(lt)<(c.HW||0.95)+0.35) return true; }
+  return false; }
 function pedOnCarriageway(){
   if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride))))) return false;   // v500: in un veicolo non si e' pedoni
   const px=player.position.x, pz=player.position.z, now=performance.now();
@@ -11617,13 +11641,15 @@ function buildTraffic(){
       let vw=pedStop?0:c.v;
       if(rgP){ const gx=rgP.x-c.root.position.x, gz=rgP.z-c.root.position.z, ga=gx*ux+gz*uz, gl=Math.abs(gx*uz-gz*ux);
         if((ga>-0.5 && ga<Math.max(6,c.cv*0.85) && gl<2.1) || (Math.hypot(gx,gz)<3.4 && ga>-1.5)) vw=0; }   // v614: il Ranger in strada
+      /* 21 dic: gli NPC che attraversano. Niente clacson; se qualcuno resta piantato li' davanti, dopo 10 s l'auto riparte (3 s) */
+      let npcStop=false; if(c.npGo>0) c.npGo-=dt; else if(_tcNpcAhead(c,i)){ npcStop=true; vw=0; if(c.cv<0.15 && (c.npT=(c.npT||0)+dt)>10){ c.npT=0; c.npGo=3; } } else c.npT=0;
       { const VL=(c.auto&&c.fast)?_loopSpeedLimitFast(c.loop):c.vlim; if(VL) vw=Math.min(vw,VL[i]); }   // v549: piano in curva, frenando prima (v505: TURBO-1 di fretta coi freni da supercar)
       // CODA: distanza (lungo il percorso) dall'auto piu' vicina DAVANTI
       // sullo stesso loop; auto lunghe ~4.4 m, quindi gap centri 7 m ~=
       // 2.6 m tra paraurti. <14 rallenta, <8.5 target 0, <7 stop netto.
       /* v553: «davanti» = sui prossimi 14 m del MIO percorso, qualunque
          giro stia facendo l'altra (le corsie sono condivise) */
-      let gap=1e9, held=false, gapO=null;               // held: ferma per il semaforo o per la precedenza (v554); gapO: chi c'e' davanti (v503)
+      let gap=1e9, held=npcStop, gapO=null;               // held: ferma per il semaforo o per la precedenza (v554); gapO: chi c'e' davanti (v503)
       /* v502: AUTO-1/TURBO-1 a 90-130 km/h fanno 25-36 m al secondo: a 14 m
          di sguardo non farebbero in tempo a frenare dietro a una coda */
       const look=(c.auto?Math.max(14,c.cv*TRAFFIC_SPEED*1.1):14)+6.4, slowAt=c.auto?Math.max(13,7.5+c.cv*TRAFFIC_SPEED*0.6):13;
@@ -37987,6 +38013,9 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
       if(w0) npc.__pwClr=0;
       if(d===0){ scene.onBeforeRenderObservable.remove(obs); npc.__pwT=0; npc.__noPin=false; npc.play("Idle"); onDone(); return; }
     }
+    /* 21 dic: un'auto sta passando (o e' ferma) proprio li' davanti: si aspetta che passi, al massimo 6 s */
+    if(outdoor && opts.people && !pWait){ const dd=Math.hypot(ddx,ddz)||1, ax=p.x+ddx/dd*0.6, az=p.z+ddz/dd*0.6;
+      if(carAtPoint(ax,az) && !carAtPoint(p.x,p.z)){ const nw=performance.now(); if(!npc.__carT) npc.__carT=nw; if(nw-npc.__carT<6000) pWait=true; } else npc.__carT=0; }
     if(!pWait) npc.__awT=0;
     if(pWait){ stuckFrames=0; try{ if(!npc.__pwIdle){ npc.__pwIdle=true; npc.__noPin=false; npc.play("Idle"); } }catch(e){} return; }
     if(npc.__pwIdle){ npc.__pwIdle=false; try{ if(wn){ npc.__noPin=true; npc.play(wn); } }catch(e){} }
@@ -91374,11 +91403,11 @@ function voSees(x,y,z,r){ const F=scene.frustumPlanes; if(!F || !F.length) retur
   for(const f of F) if(f.dotCoordinate(p)<-r) return false; return true; }
 /* la carreggiata (x,z), strisce escluse: riquadri dei manti stradali, delle rotonde e degli attraversamenti (una volta sola) */
 let _voRd=null;
-function voRoad(x,z){
+function voRoad(x,z,all){                                                   // all: strisce comprese
   if(!_voRd){ const R=[], X=[], bb=(m,L,e)=>{ const b=m.getBoundingInfo().boundingBox; L.push([b.minimumWorld.x-e,b.maximumWorld.x+e,b.minimumWorld.z-e,b.maximumWorld.z+e]); };
     scene.meshes.forEach(m=>{ const n=m.material&&m.material.name||""; if(!/^(roadm|cwm)/.test(n)) return; const p=m.getAbsolutePosition(); if(RIVER.zone(p.x,p.z)) return; m.computeWorldMatrix(true); if(n.indexOf("cwm")===0) bb(m,X,0.6); else bb(m,R,0); });
     ROUNDABOUTS.forEach(q=>R.push([q.cx-q.rApr,q.cx+q.rApr,q.cz-q.rApr,q.cz+q.rApr])); _voRd={ R, X }; }
-  const inn=q=>x>q[0] && x<q[1] && z>q[2] && z<q[3]; return _voRd.R.some(inn) && !_voRd.X.some(inn); }
+  const inn=q=>x>q[0] && x<q[1] && z>q[2] && z<q[3]; return _voRd.R.some(inn) && (!!all || !_voRd.X.some(inn)); }
 /* dove va: tappe nel mondo */
 function voRoute(v){
   const c=v.n.carrier.position, V=(x,z)=>new BABYLON.Vector3(x,0,z);
