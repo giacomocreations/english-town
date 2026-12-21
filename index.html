@@ -90909,6 +90909,7 @@ function busModel(){
     bx("bell",x-0.03,x+0.03,1.35,1.42,z-0.03,z+0.03); });
   [[-0.34,-2.9],[0.34,-2.9],[-0.34,-0.6],[-0.34,1.7],[0.34,-0.6],[-0.34,3.8]].forEach(([x,z])=>{ const c=MB.CreateCylinder("busPole",{height:YT+0.25-BUS.UP,diameter:0.04,tessellation:8},scene); c.position.set(x,(YT+0.25+BUS.UP)/2,z); add("pole",c); });
   [-0.34,0.34].forEach(x=>{ const r=MB.CreateCylinder("busRail",{height:9.2,diameter:0.035,tessellation:6},scene); r.rotation.x=Math.PI/2; r.position.set(x,YD-0.12,-0.2); add("pole",r); });
+  vnFrames(VN_BUS,bx);                                                                // gli schermi delle notizie, di sopra
   /* il lettore delle carte, sul fianco della cabina, verso chi entra */
   bx("pole",0.24,0.3,BUS.FLOOR,BUS.FLOOR+1.05,4.25,4.35); bx("nose",0.12,0.3,BUS.FLOOR+0.92,BUS.FLOOR+1.12,4.17,4.43);
   /* fondi in una mesh per materiale */
@@ -90959,6 +90960,7 @@ function busModel(){
   const wh={ wheels, axis:ax, ang:0, sgn:top.z>0?1:-1 };
   meshes.forEach(m=>{ m.isPickable=false; m.alwaysSelectAsActiveMesh=true; m.__dyn=true; try{ if(typeof shadowGen!=="undefined" && shadowGen && m.material!==M.glass) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   BUS.meshes=meshes; BUS.M=M;
+  try{ vnScreens("bus",inner,VN_BUS); }catch(e){ console.warn("[notizie] bus",e); }
   return { root, inner, wh }; }
 /* ---- il tabellone della pensilina: «R1 Riverside  2 min» ---- */
 function busStopDisp(key){
@@ -91848,6 +91850,84 @@ var TRN={ built:false, FARE:1400, HL:6.2, HW:1.4, FL:0.6, RY:0.3, TX:-85.25, TUN
   CAR:6.3, DOORZ:-3.8, SEATZ:1.25, at:"town", seg:"town", pos:0, dir:1, v:0, st:"idle", ride:false, pst:null, ticket:null, dwell:0,
   doors:{ u:0, t:0 }, pl:{ x:0, y:0, z:0, ry:0, out:true }, walk:null, cam:null, orb:{ a:0.9, b:1.15, r:18 }, pov:false, look:{ y:0, p:0 }, ptr:{ on:false, x:0, y:0 },
   q:null, qT:9, qi:0, say:"", kmh:0, clack:0, solid:null, disp:{}, eye:1.0, snap:false, cars:[], ctrl:0, depT:{}, PER:300000, MARGIN:20000, RET:2400, SEATH:0.48, HIPB:0.07 };
+/* =====================================================================
+   GLI SCHERMI DELLE NOTIZIE (21 dic, Giacomo: «nel treno o bus, degli schermi con le notizie che passano in
+   sottoschermo prese in diretta dalla CNN, se si puo' fare senza rallentare il gioco»).
+   Costo: due texture in tutto (condivise da bus e treno) e due mesh, accese solo mentre si viaggia. La striscia in
+   basso NON si ridisegna a ogni fotogramma: il testo e' scritto una volta su una texture lunga e scorre spostando
+   uOffset; si riscrive ogni mezzo minuto circa, quando la finestra e' vuota. Il titolo grande cambia ogni VN_HOLD s.
+   I titoli si scaricano solo quando si sale (vnLoad), in sottofondo; senza rete restano gli ultimi, o quelli della citta'.
+   ===================================================================== */
+const VN_TK=0.21, VN_HOLD=9, VN_SPEED=85, VN_TW=512;     // VN_TK: quanta altezza prende la striscia
+/* x,y,z = centro della faccia; ry 0 = si guarda verso +z, PI = verso -z; w = larghezza (16:9).
+   Treno: sopra gli schienali fra un tavolino e l'altro (dal posto, i poggiatesta coprono le pareti in fondo), a
+   doppia faccia, piu' le pareti alle due estremita'. Il corridoio (|x| < 0,33) resta libero. */
+const VN_TRN=(()=>{ const o=[]; [-1,1].forEach(sd=>{ [-1.05,0.85,2.75].forEach(z=>[0,Math.PI].forEach(ry=>o.push({ x:sd*0.63, y:2.17, z:z+(ry?0.018:-0.018), ry, w:0.58, rod:ry?0:2.62 })));
+  o.push({ x:sd*0.83, y:2.17, z:4.82, ry:0, w:0.58, rod:0 },{ x:sd*0.83, y:2.17, z:-2.93, ry:Math.PI, w:0.58, rod:0 }); }); return o; })();
+const VN_BUS=[[-0.74,4.1],[0.74,4.1],[-0.74,0.05]].map(q=>({ x:q[0], y:3.95, z:q[1], ry:0, w:0.8, rod:4.2 }));   // di sopra; in mezzo solo a sinistra: a destra si sbuca dalle scale
+/* la cassa e i tondini che la reggono, nella mesh scura del veicolo (bx = la scatola del modello) */
+function vnFrames(list,bx){ list.forEach(q=>{ const s=q.ry?-1:1, h=q.w*9/16, X=q.w/2+0.015, Y=h/2+0.015; bx("dark",q.x-X,q.x+X,q.y-Y,q.y+Y,q.z,q.z+s*0.025);
+  if(q.rod) [-0.3,0.3].forEach(k=>bx("dark",q.x+k*q.w-0.01,q.x+k*q.w+0.01,q.y+h/2,q.rod,q.z+0.008,q.z+0.028)); }); }
+const VNEWS={ main:null, tick:null, mM:null, tM:null, scr:{}, items:null, src:"", at:0, i:0, hold:0, x:0, end:0, k:0, ride:false, busy:false, triedAt:0 };
+/* al posto delle notizie, finche' non arrivano */
+const VN_LOCAL=["Welcome aboard! Please keep your ticket until the end of the journey","Riverside: the beach, the pier and the ice cream shop are open today","Look out of the window: the river is beautiful","Please offer your seat to people who need it","Mind the gap when you get off"];
+function vnMats(){ const S=VNEWS; if(S.main) return;
+  const mt=(name,dt)=>{ const m=new BABYLON.StandardMaterial(name,scene); m.disableLighting=true; m.diffuseColor=BABYLON.Color3.Black(); m.specularColor=BABYLON.Color3.Black(); m.emissiveColor=BABYLON.Color3.Black(); m.emissiveTexture=dt; return m; };
+  S.TL=Math.min(4096,engine.getCaps().maxTextureSize||2048);
+  S.main=new BABYLON.DynamicTexture("vnMainT",{width:VN_TW,height:228},scene,true); S.main.anisotropicFilteringLevel=4;
+  S.tick=new BABYLON.DynamicTexture("vnTickT",{width:S.TL,height:64},scene,true); S.tick.anisotropicFilteringLevel=4;
+  S.mM=mt("vnMainM",S.main); S.tM=mt("vnTickM",S.tick); }
+function vnScreens(key,parent,list){
+  vnMats(); const S=VNEWS, MB=BABYLON.MeshBuilder, A=[], B=[];
+  list.forEach(q=>{ const z=q.z+(q.ry?0.004:-0.004), H=q.w*9/16, th=H*VN_TK;
+    const mk=(h,y,uv)=>{ const p=MB.CreatePlane("vnP",{ width:q.w, height:h },scene); if(uv<1) p.setVerticesData("uv",p.getVerticesData("uv").map((v,i)=>i%2?v:v*uv)); p.position.set(q.x,y,z); p.rotation.y=q.ry; return p; };
+    A.push(mk(H-th,q.y+th/2,1)); B.push(mk(th,q.y-(H-th)/2,VN_TW/S.TL)); });
+  S.scr[key]=[[A,S.mM,"vnMain_"],[B,S.tM,"vnTick_"]].map(([L,m,n])=>{ const o=BABYLON.Mesh.MergeMeshes(L,true,true); o.name=n+key; o.material=m; o.parent=parent; o.isPickable=false; o.alwaysSelectAsActiveMesh=true; o.__dyn=true; o.setEnabled(false); return o; });
+  if(!S.obs) S.obs=scene.onBeforeRenderObservable.add(vnTick); }
+function vnList(){ return (VNEWS.items && VNEWS.items.length)?VNEWS.items:VN_LOCAL; }
+/* il titolo grande */
+function vnDrawMain(){ const S=VNEWS, L=vnList(), c=S.main.getContext(), W=VN_TW, H=228, live=L!==VN_LOCAL, t=L[S.i%L.length];
+  const g=c.createLinearGradient(0,0,W,H); g.addColorStop(0,"#0c2350"); g.addColorStop(1,"#071226"); c.fillStyle=g; c.fillRect(0,0,W,H);
+  c.fillStyle="rgba(255,255,255,.05)"; for(let k=0;k<6;k++) c.fillRect(300+k*38,0,16,H);
+  c.fillStyle="#b3121d"; c.fillRect(0,0,W,44); c.fillStyle="#fff"; c.textBaseline="middle"; c.textAlign="left"; c.font="bold 27px Arial"; c.fillText(live?"WORLD NEWS":"QUESTTOWN NEWS",16,24);
+  const d=new Date(); c.textAlign="right"; c.fillText(String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"),W-16,24);
+  let fs=38, rows; c.textAlign="left";
+  for(;;){ c.font="bold "+fs+"px Arial"; rows=[]; let r=""; t.split(" ").forEach(w=>{ const n=r?r+" "+w:w; if(r && c.measureText(n).width>W-36){ rows.push(r); r=w; } else r=n; }); rows.push(r);
+    if(rows.length*fs*1.16<=142 || fs<=20) break; fs-=2; }
+  const y0=44+76-(rows.length-1)*fs*0.58; rows.forEach((r,k)=>c.fillText(r,18,y0+k*fs*1.16));
+  c.font="20px Arial"; c.fillStyle="#9fb6dc"; c.fillText(live?"Source: "+S.src:"QuestTown Transport",18,H-16);
+  S.main.update(); }
+/* la striscia: i titoli che ci stanno, dopo una finestra vuota; S.end = dove finisce il testo */
+function vnDrawTick(){ const S=VNEWS, L=vnList(), c=S.tick.getContext(); c.fillStyle="#f4f4f0"; c.fillRect(0,0,S.TL,64); c.fillStyle="#b3121d"; c.fillRect(0,0,S.TL,4);
+  c.font="bold 38px Arial"; c.textBaseline="middle"; c.textAlign="left"; let x=VN_TW+10; const max=S.TL-VN_TW-10;
+  for(let n=0;n<L.length;n++){ const t=L[S.k%L.length], w=c.measureText(t).width; if(n && x+w>max) break;
+    if(n){ c.fillStyle="#b3121d"; c.fillRect(x-46,26,16,16); }
+    c.fillStyle="#10131a"; c.fillText(t,x,35); x+=w+76; S.k++; }
+  S.end=Math.min(S.TL-VN_TW,x-50); S.x=0; S.tick.uOffset=0; S.tick.update(); }
+function vnTick(){ const S=VNEWS, on=!!(BUS.ride||TRN.ride);
+  if(!on && !S.ride) return;
+  if(on!==S.ride){ S.ride=on; if(S.scr.bus) S.scr.bus.forEach(m=>m.setEnabled(on && !!BUS.ride)); if(S.scr.trn) S.scr.trn.forEach(m=>m.setEnabled(on && !!TRN.ride)); if(!on) return;
+    vnLoad(); vnDrawMain(); vnDrawTick(); S.hold=0; }
+  const dt=Math.min(0.1,engine.getDeltaTime()/1000);
+  S.hold+=dt; if(S.hold>VN_HOLD){ S.hold=0; S.i++; vnLoad(); vnDrawMain(); }
+  S.x+=VN_SPEED*dt; if(S.x>=S.end) vnDrawTick(); else S.tick.uOffset=S.x/S.TL; }
+/* i titoli, dal vivo: lite.cnn.com (la CNN di solo testo, ~33 KB compressi) si lascia leggere da altri siti (CORS *), il vecchio RSS
+   della CNN invece e' fermo dal 2024. Si scarica quando si sale e poi al massimo ogni 5 minuti di viaggio, mai fuori dai
+   veicoli. Il gioco lo usano dei ragazzi: i titoli con violenza, sesso o droga si saltano (VN_SKIP). */
+const VN_URL="https://lite.cnn.com/", VN_EVERY=300000;
+const VN_SKIP=/\b(kill\w*|murder\w*|manslaughter|homicid\w*|dead(ly)?|death\w*|dies|died|dying|bod(y|ies)|corpse\w*|shoot\w*|shot|gun\w*|stab\w*|bomb\w*|blast\w*|massacre\w*|genocid\w*|execut(ed|ion|ions)|assassin\w*|terror\w*|tortur\w*|hostage\w*|kidnap\w*|abduct\w*|suicid\w*|self-harm|rap(e|es|ed|ist|ists)|sex\w*|porn\w*|nude\w*|naked|prostitut\w*|molest\w*|grooming|pelicot|epstein|abus\w*|assault\w*|consent|abortion\w*|drug\w*|cocaine|fentanyl|heroin|opioid\w*|marijuana|cannabis|weed|overdos\w*|traffick\w*|nazi\w*|extremis\w*|racis\w*|antisemit\w*|hate|victim\w*|attack\w*|violen\w*|wound\w*|injur\w*|crash\w*|behead\w*|slur\w*|betting|gambl\w*)\b/i;
+function vnParse(h){ const T=[], re=/<a[^>]*href="\/20\d\d\/[^"]+"[^>]*>([^<]+)<\/a>/g; let m; while((m=re.exec(h))) T.push(m[1]);
+  const d=new DOMParser().parseFromString(T.join("\n"),"text/html").body.textContent.split("\n").map(t=>t.trim()).filter(t=>t);   // &amp; e simili
+  return d.filter((t,i)=>t.length>=20 && t.length<=120 && !VN_SKIP.test(t) && d.indexOf(t)===i).slice(0,24); }
+function vnLoad(){ const S=VNEWS, now=Date.now();
+  if(!S.items) try{ const o=JSON.parse(localStorage.getItem("et_vnews")||"null"); if(o && Array.isArray(o.t) && o.t.length && now-o.at<86400000){ S.items=o.t; S.at=o.at; S.src="CNN"; } }catch(e){}
+  if(S.busy || now-S.at<VN_EVERY || now-S.triedAt<60000) return;
+  S.busy=true; S.triedAt=now; const ab=new AbortController(), to=setTimeout(()=>ab.abort(),12000);
+  fetch(VN_URL,{ signal:ab.signal, credentials:"omit", referrerPolicy:"no-referrer" }).then(r=>{ if(!r.ok) throw new Error("http "+r.status); return r.text(); }).then(h=>{
+    const t=vnParse(h); if(t.length<3) throw new Error("titoli "+t.length);
+    const first=!S.items; S.items=t; S.src="CNN"; S.at=Date.now(); S.i=0; S.k=0; try{ localStorage.setItem("et_vnews",JSON.stringify({ at:S.at, t })); }catch(e){}
+    if(first && S.ride){ S.hold=0; vnDrawMain(); vnDrawTick(); }
+  }).catch(e=>console.warn("[notizie]",e&&e.message||e)).then(()=>{ clearTimeout(to); S.busy=false; }); }
 /* ---- la linea: il binario a TRN.O dall'asse dell'autostrada, campionato ogni 2,5 m di autostrada; u = metri di binario ---- */
 function trLine(){
   if(TRN.L) return TRN.L;
@@ -92155,6 +92235,7 @@ function trCarModel(lead){
   [-1,1].forEach(sd=>[DZ[0]-0.12,DZ[1]+0.12].forEach(z=>{ bx("grey",sd*(HW-0.07),sd*(HW-0.03),FL+1.0,FL+1.3,z-0.07,z+0.07); bx("btn",sd*(HW-0.075),sd*(HW-0.07),FL+1.1,FL+1.2,z-0.04,z+0.04); }));
   bx("grey",-HW+0.08,-0.5,FL,FL+0.02,-6.0,-4.7); [0.5,1.2,1.9].forEach(y=>bx("grey",-HW+0.08,-0.5,FL+y-0.02,FL+y,-6.0,-4.7)); bx("steel",-0.52,-0.48,FL,FL+1.95,-6.0,-4.7);
   seat(1,-5.35,1); bx("stripe",0.4,HW-0.12,FL+1.35,FL+1.55,-5.66,-5.64);
+  if(lead) vnFrames(VN_TRN,bx);                                                       // le casse degli schermi delle notizie
   /* la cabina: banco di guida e sedile (si vedono dal parabrezza) */
   bx("dark",-HW+0.15,HW-0.15,FL,1.25,5.55,5.9); bx("grey",-0.5,0.5,1.25,1.3,5.3,5.75); bx("seat",-0.25,0.25,FL+0.45,FL+0.55,5.0,5.4); bx("seat",-0.25,0.25,FL+0.55,FL+1.2,4.95,5.02);
   /* i carrelli (le ruote girano: TRN.cars[].wheels) */
@@ -92340,6 +92421,7 @@ function _trRiverside(Z,W,hE,rx,rz,fx,fz,rect,box,solid,PROM_B0){
 function trBuild(){
   if(TRN.built) return; TRN.built=true; const m0=scene.meshes.length;
   trMats(); TRN.cars=[trCarModel(true),trCarModel(false)]; TRN.cars.forEach(trSigns);
+  try{ vnScreens("trn",TRN.cars[0].root,VN_TRN); }catch(e){ console.warn("[notizie] treno",e); }
   trTownStation();
   _rvReg(scene.meshes.slice(m0).filter(m=>!m.__dyn));                 // la galleria e la biglietteria nell'octree (sono nate dopo)
   TRN.solid={ x0:TRN.TX-1.45, x1:TRN.TX+1.45, z0:-12.7, z1:12.7, area:"town" }; solids.push(TRN.solid);
