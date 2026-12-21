@@ -70642,7 +70642,8 @@ function rainBuild(){
   ps.updateFunction=function(parts){ _upd(parts);
     for(let i=0;i<parts.length;i++){ const q=parts[i], p=q.position;
       for(let k=0;k<RAIN_COPERTO.length;k++){ const r=RAIN_COPERTO[k];
-        if(p.x>=r.x0 && p.x<=r.x1 && p.z>=r.z0 && p.z<=r.z1 && p.y<(r.h||12)){ q.age=q.lifeTime; q.color.a=0; break; } } } };
+        if(p.x>=r.x0 && p.x<=r.x1 && p.z>=r.z0 && p.z<=r.z1 && p.y<(r.h||12)){ q.age=q.lifeTime; q.color.a=0; break; } }
+      if(VRAIN.box.length && vehRainInside(p)){ q.age=q.lifeTime; q.color.a=0; } } };   // 21 dic: ne' dentro il bus e il treno
   /* \u26a0\ufe0f Le gocce NON fanno ombra e NON entrano nell'octree: sono contenuto
      dinamico puro, e infilarle fra i mesh selezionabili farebbe ricostruire
      l'albero mentre piove. */
@@ -70662,12 +70663,16 @@ function rainTick(){
   /* Niente pioggia = niente sistema. Come il vento: sotto soglia non esiste
      proprio, non e' "acceso a volume zero". */
   if(!rainPS){ if(f<=0) { rainWasOn=false; return; } rainBuild(); }
-  const vis=(f>0);
+  const inV=BUS.ride?"bus":TRN.ride?"trn":null, tunV=!!inV && _vehInTunnel(inV);   // 21 dic: a bordo, in galleria non piove
+  if(tunV && !rainPS.__tun) rainPS.reset();
+  rainPS.__tun=tunV;
+  const vis=(f>0) && !tunV;
   if(rainPS.isStarted()!==vis){ if(vis) rainPS.start(); else rainPS.stop(); }
   if(vis){
     try{
       if(typeof player!=="undefined" && player)
         rainEmit.position.copyFrom(player.position);
+      if(inV){ rainEmit.position.x+=VRAIN[inV].vx*0.6; rainEmit.position.z+=VRAIN[inV].vz*0.6; }   // in corsa le gocce nascono piu' avanti, se no restano tutte dietro
     }catch(e){}
     if(Math.abs(f-rainLast)>0.02){
       rainLast=f;
@@ -90667,18 +90672,115 @@ function busW2L(p){ const M=BUS.inner.computeWorldMatrix(true).clone(); M.invert
    camera DENTRO il veicolo (dentro il riquadro della mesh dei vetri) il riflesso e' un riflesso morbido calcolato (luce dal
    soffitto, piu' scuro in basso, col Fresnel del materiale) e svanisce fra 1,1 e 2,6 m dalla camera: lo vedi solo sul vetro
    accanto a te. Da fuori resta il riflesso della sonda come prima. */
+/* 21 dic (Giacomo: «se piove si vede la pioggia sopra i vetri del treno o bus»). Tutto nello shader dei vetri: nessuna
+   mesh e nessuna texture in piu', e quando il vetro e' asciutto resta un solo confronto per pixel. Sui soli vetri ESTERNI
+   (fiancate, porte, parabrezza, lunotto: non le paretine di dentro) ci sono gocce ferme che nascono e spariscono e
+   rivoli che scendono a scatti lasciando la scia; piu' il veicolo corre, piu' i rivoli si piegano all'indietro (vgS: la
+   velocita' lungo la +z del pezzo, con il segno: la carrozza di coda e' girata). La goccia fa da lente e mostra il
+   mondo capovolto: chiara in basso (il cielo), scura in alto. Le gocce sono disegnate in metri sul vetro; da lontano si
+   allargano quanto basta a non sfarfallare e quelle piccole diventano un velo. Su «Low» niente goccioline fini.
+   VRAIN: w = quanto e' bagnato il vetro (sale in ~4 s, asciuga in ~20), run = quanta acqua scorre, t = strada fatta
+   dai rivoli (m), age = orologio delle gocce, vx/vz = velocita' nel mondo. In galleria non piove: i rivoli si fermano. */
+const VRAIN={ bus:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, trn:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, on:false, box:[] };
+const VEH_RAIN_GLSL=`#ifdef VEHGLASS
+varying vec3 vgP;varying vec3 vgN;varying vec2 vgS;
+vec2 vgH(vec2 p){ vec3 a=fract(vec3(p.xyx)*vec3(0.1031,0.1030,0.0973)); a+=dot(a,a.yzx+33.33); return fract((a.xx+a.yz)*a.zy); }
+/* una goccia per cella: xy = posizione dentro la goccia (-1..1), z = quanto copre */
+vec3 vgDrop(vec2 p,float cell,float dens,float px,float seed){
+  vec2 q=p/cell; q.y+=vgH(vec2(floor(q.x),seed)).x*7.0; vec2 id=floor(q); vec2 h=vgH(id+seed); vec2 g=vgH(id+seed+57.3);
+  float a=vgRn.w*(0.05+0.09*g.x)+g.y*9.0; float n=floor(a); a=fract(a);
+  vec2 k=vgH(id+seed+n*3.7);
+  float r=cell*(0.11+0.21*h.x*h.x)*smoothstep(0.0,0.06,a)*(1.0-smoothstep(0.93,1.0,a));
+  vec2 d=(fract(q)-(0.32+0.36*k))*cell; d.x*=1.0+0.35*(g.x-0.5); d.y*=0.86+0.2*g.y;
+  float l=length(d); float m=(1.0-smoothstep(r-px*0.5,r+px,l))*step(k.x*0.999+0.001,dens)*step(0.0002,r);
+  return vec3(d/max(r,0.0005),m*min(1.0,r/(px+0.0001))); }
+/* i rivoli: la testa in basso e la scia sopra, che si spezza in goccioline */
+vec3 vgRun(vec2 p,float yp,float W,float L,float dens,float px,float seed){
+  float c=floor(p.x/W); vec2 h=vgH(vec2(c,seed));
+  float y=p.y+vgRn.z*(0.6+0.8*h.x)+0.05*sin(vgRn.z*6.0+h.y*40.0)+h.y*7.0;
+  float row=floor(y/L); vec2 k=vgH(vec2(c+seed*3.1,row));
+  if(k.x>dens) return vec3(0.0);
+  float dx=(fract(p.x/W)-(0.3+0.4*k.y))*W+0.0035*sin(yp*31.0+h.x*20.0)+0.002*sin(yp*83.0+h.y*9.0);
+  float dy=(fract(y/L)-0.1)*L; float R=0.0036+0.0028*h.y;
+  vec2 d=vec2(dx,dy*(dy>0.0?0.55:1.0)); float l=length(d);
+  float m=1.0-smoothstep(R-px*0.5,R+px,l);
+  float u=clamp(dy/(L*0.85),0.0,1.0); float w=R*0.62*(1.0-0.7*u); float bk=mix(1.0,smoothstep(0.25,0.6,vgH(vec2(floor(yp*95.0),c)).x),smoothstep(0.1,0.45,u));
+  float t=(1.0-smoothstep(w-px*0.5,w+px,abs(dx)))*step(0.0,dy)*(1.0-u)*bk*0.75;
+  vec2 n=m>t?d/R:vec2(dx/max(w,0.0005),0.0);
+  return vec3(n,max(m,t)*min(1.0,R/(px*0.6+0.0001))); }
+#endif`;
+const VEH_RAIN_MAIN=`#ifdef VEHGLASS
+if(vgRn.x>0.004){
+  float ax=abs(vgP.x); float side=(ax>1.2||ax<0.05)&&abs(vgN.x)>0.7&&vgN.x*vgP.x>0.0?1.0:0.0;
+  float fr=(vgP.z>4.85||(ax>1.05&&vgP.z>4.64))&&!(ax<0.5&&abs(vgN.x)>0.9)?1.0:0.0;
+  float re=vgP.z<-5.1&&vgN.z<-0.7?1.0:0.0;
+  if(side+fr+re>0.5){
+    float dist=distance(vPositionW,vEyePosition.xyz); float px=dist*0.0011;
+    bool sd=side>0.5&&fr<0.5; vec2 p=sd?vgP.zy:vec2(vgP.x+3.0+sign(vgP.x)*fr*max(0.0,vgS.y-vgP.z),vgP.y);   // sugli spigoli tondi si misura lungo la curva
+    float sh=sd?clamp(vgS.x*0.085,-1.7,1.7):0.0; vec2 q=vec2(p.x-sh*(p.y-1.9),p.y);
+    vec3 a=vgRun(q,p.y,0.055,0.62,vgRn.y*0.75,px,3.0);
+    if(vgSk.w>0.5){ vec3 b=vgRun(q+vec2(0.021,0.0),p.y,0.083,0.94,vgRn.y*0.6,px,11.0); if(b.z>a.z) a=b; }
+    float near=1.0-smoothstep(3.0,7.0,dist);
+    if(near>0.0){
+      vec3 b=vgDrop(p,0.021,vgRn.x*0.62,px,1.0); b.z*=near; if(b.z>a.z) a=b;
+      if(vgSk.w>0.5){ b=vgDrop(p+0.37,0.0095,vgRn.x*0.7,px,5.0); b.z*=near*(1.0-smoothstep(1.2,3.0,dist))*0.85; if(b.z>a.z) a=b; } }
+    float rr=clamp(length(a.xy),0.0,1.0);
+    float lum=mix(0.30,1.12,smoothstep(-0.7,0.75,-a.y))*(1.0-0.35*smoothstep(0.7,1.0,rr));
+    lum+=0.7*(1.0-smoothstep(0.08,0.3,length(a.xy-vec2(-0.32,0.42))));
+    float dA=a.z*(0.42+0.36*rr); float hz=vgRn.x*(0.07+0.07*(1.0-near));
+    vec3 dC=vgSk.rgb*lum;
+    float a1=hz+color.a*(1.0-hz); vec3 c1=(vgSk.rgb*0.85*hz+color.rgb*color.a*(1.0-hz))/max(a1,0.001);
+    float a2=dA+a1*(1.0-dA); color.rgb=(dC*dA+c1*a1*(1.0-dA))/max(a2,0.001); color.a=a2; } }
+#endif`;
+function _vehInTunnel(k){ try{
+    if(k==="trn") return TRN.seg==="town"?TRN.pos>TRN.TUN0:TRN.pos<RIVER.TUN;
+    return BUS.st==="road" && (BUS.dir>0?BUS.p:RIVER.TOT-BUS.p)<RIVER.TUN; }catch(e){ return false; } }
+function vehRainTick(){
+  const dt=Math.min(0.1,(engine.getDeltaTime()||16)/1000), f=RAIN.forza;
+  VRAIN.box.length=0;
+  if(f<=0 && !VRAIN.bus.w && !VRAIN.trn.w){ VRAIN.on=false; return; }
+  VRAIN.on=true;
+  ["bus","trn"].forEach(k=>{ const S=VRAIN[k], V=k==="bus"?BUS:TRN; if(!V.built) return;
+    const r=k==="bus"?V.root:V.cars[0].root, x=r.position.x, z=r.position.z;
+    if(S.p && dt>0){ const vx=(x-S.p[0])/dt, vz=(z-S.p[1])/dt, e=1-Math.exp(-dt*3);
+      if(Math.hypot(vx,vz)<60){ S.vx+=(vx-S.vx)*e; S.vz+=(vz-S.vz)*e; } }   // un salto (cambio di galleria, capolinea) non conta
+    S.p=[x,z];
+    const fu=_vehInTunnel(k)?0:f, tw=fu>0?Math.min(1,0.22+0.85*fu):0;
+    S.w+=(tw-S.w)*(1-Math.exp(-dt/(tw>S.w?4:20))); if(!tw && S.w<0.01) S.w=0;
+    S.run+=(Math.min(1,fu*1.15)-S.run)*(1-Math.exp(-dt/(fu>0?3:7)));
+    S.t=(S.t+dt*(0.05+0.13*S.run+0.016*Math.min(30,Math.hypot(S.vx,S.vz))))%1000;
+    if(fu>0) S.age=(S.age+dt*(0.5+fu))%5000;
+    /* le gocce che cadono (rainBuild) non attraversano il tetto: i riquadri dei veicoli vicini al giocatore */
+    if(f>0 && r.isEnabled() && Math.hypot(x-player.position.x,z-player.position.z)<34)
+      (k==="bus"?[V.inner]:V.cars.map(c=>c.root)).forEach(n=>VRAIN.box.push({ m:n.getWorldMatrix().clone().invert().m, hw:k==="bus"?1.33:1.45, y1:k==="bus"?4.42:3.55, z0:k==="bus"?-5.25:-6.3, z1:k==="bus"?5.25:6.25 })); }); }
+function vehRainInside(p){ const L=VRAIN.box;
+  for(let i=0;i<L.length;i++){ const b=L[i], m=b.m, y=p.x*m[1]+p.y*m[5]+p.z*m[9]+m[13]; if(y>b.y1 || y<0) continue;
+    const x=p.x*m[0]+p.y*m[4]+p.z*m[8]+m[12]; if(x>b.hw || x<-b.hw) continue;
+    const z=p.x*m[2]+p.y*m[6]+p.z*m[10]+m[14]; if(z>b.z0 && z<b.z1) return true; }
+  return false; }
 class VehGlassPlugin extends BABYLON.MaterialPluginBase{
   constructor(material){ super(material,"VehGlass",220,{VEHGLASS:false}); this._enable(true); }
   getClassName(){ return "VehGlassPlugin"; }
   prepareDefines(defines){ defines.VEHGLASS=true; }
-  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"}], fragment:"#ifdef VEHGLASS\nuniform float vgIn;\n#endif" }; }
+  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"},{name:"vgRn",size:4,type:"vec4"},{name:"vgVl",size:4,type:"vec4"},{name:"vgSk",size:4,type:"vec4"}],
+    vertex:"#ifdef VEHGLASS\nuniform vec4 vgVl;\n#endif",
+    fragment:"#ifdef VEHGLASS\nuniform float vgIn;uniform vec4 vgRn;uniform vec4 vgSk;\n#endif" }; }
   bindForSubMesh(ubo,scene,engine,subMesh){ let inside=0;
     try{ const m=subMesh.getMesh(), K=scene.activeCamera, cp=K&&(K.globalPosition||K.position);
       if(m && cp){ const inv=m.getWorldMatrix().clone().invert(), l=BABYLON.Vector3.TransformCoordinates(cp,inv), bb=m.getBoundingInfo().boundingBox, a=bb.minimum, b=bb.maximum, e=0.04;
         if(l.x>a.x+e && l.x<b.x-e && l.y>a.y-0.5 && l.y<b.y+0.3 && l.z>a.z+e && l.z<b.z-e) inside=1; } }catch(err){}
-    ubo.updateFloat("vgIn",inside); }
-  getCustomCode(shaderType){ if(shaderType!=="fragment") return null;
-    return { "!#ifdef REFRACTIONFRESNEL":
+    ubo.updateFloat("vgIn",inside);
+    /* 21 dic: la pioggia sui vetri (VRAIN, sotto) */
+    const R=this._vr||(this._vr=/^trn_/.test(this._material.name)?VRAIN.trn:VRAIN.bus), k=WETFX.skyH;
+    ubo.updateFloat4("vgRn",R.w,R.run,R.t,R.age); ubo.updateFloat4("vgVl",R.vx,0,R.vz,R===VRAIN.trn?5.65:4.9);
+    ubo.updateFloat4("vgSk",Math.max(0.13,k[0]),Math.max(0.15,k[1]),Math.max(0.18,k[2]),(typeof qLevel!=="undefined"&&qLevel==="basso")?0:1); }
+  getCustomCode(shaderType){
+    if(shaderType==="vertex") return {
+CUSTOM_VERTEX_DEFINITIONS:"#ifdef VEHGLASS\nvarying vec3 vgP;varying vec3 vgN;varying vec2 vgS;\n#endif",
+CUSTOM_VERTEX_MAIN_END:"#ifdef VEHGLASS\nvgP=position;\n#ifdef NORMAL\nvgN=normal;\n#else\nvgN=vec3(0.0);\n#endif\nvgS=vec2(dot(normalize((finalWorld*vec4(0.0,0.0,1.0,0.0)).xyz),vgVl.xyz),vgVl.w);\n#endif" };
+    if(shaderType!=="fragment") return null;
+    return { CUSTOM_FRAGMENT_DEFINITIONS:VEH_RAIN_GLSL, CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR:VEH_RAIN_MAIN,
+      "!#ifdef REFRACTIONFRESNEL":
 "#if defined(VEHGLASS) && defined(REFLECTION) && defined(REFLECTIONFRESNEL)\n"+
 "if(vgIn>0.5){ vec3 vgR=reflect(-viewDirectionW,normalW); float vgF=computeFresnelTerm(viewDirectionW,normalW,reflectionRightColor.a,reflectionLeftColor.a);\n"+
 "  vec3 vgC=vec3(0.80,0.81,0.80)*(0.22+0.78*smoothstep(-0.35,0.85,vgR.y));\n"+
@@ -90691,7 +90793,8 @@ function _vehGlass(m){ if(!m) return m;
     if(scene.environmentTexture){ m.reflectionTexture=scene.environmentTexture;
       const fr=new BABYLON.FresnelParameters(); fr.bias=0.07; fr.power=2.4;
       fr.leftColor=new BABYLON.Color3(0.5,0.55,0.58); fr.rightColor=new BABYLON.Color3(0.04,0.045,0.05);
-      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; if(!m.__vg) m.__vg=new VehGlassPlugin(m); } }catch(e){ console.warn("[vetro]",e); }
+      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; if(!m.__vg) m.__vg=new VehGlassPlugin(m); }
+    if(!VRAIN.obs) VRAIN.obs=scene.onBeforeRenderObservable.add(()=>{ try{ vehRainTick(); }catch(e){} }); }catch(e){ console.warn("[vetro]",e); }
   return m; }
 /* ---- il modello ---- */
 function busModel(){
