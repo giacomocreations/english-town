@@ -70646,7 +70646,8 @@ function rainBuild(){
   ps.updateFunction=function(parts){ _upd(parts);
     for(let i=0;i<parts.length;i++){ const q=parts[i], p=q.position;
       for(let k=0;k<RAIN_COPERTO.length;k++){ const r=RAIN_COPERTO[k];
-        if(p.x>=r.x0 && p.x<=r.x1 && p.z>=r.z0 && p.z<=r.z1 && p.y<(r.h||12)){ q.age=q.lifeTime; q.color.a=0; break; } } } };
+        if(p.x>=r.x0 && p.x<=r.x1 && p.z>=r.z0 && p.z<=r.z1 && p.y<(r.h||12)){ q.age=q.lifeTime; q.color.a=0; break; } }
+      if(VRAIN.box.length && vehRainInside(p)){ q.age=q.lifeTime; q.color.a=0; } } };   // 21 dic: ne' dentro il bus e il treno
   /* \u26a0\ufe0f Le gocce NON fanno ombra e NON entrano nell'octree: sono contenuto
      dinamico puro, e infilarle fra i mesh selezionabili farebbe ricostruire
      l'albero mentre piove. */
@@ -70666,14 +70667,18 @@ function rainTick(){
   /* Niente pioggia = niente sistema. Come il vento: sotto soglia non esiste
      proprio, non e' "acceso a volume zero". */
   if(!rainPS){ if(f<=0) { rainWasOn=false; return; } rainBuild(); }
+  const inV=BUS.ride?"bus":TRN.ride?"trn":null, tunV=!!inV && _vehInTunnel(inV);   // 21 dic: a bordo, in galleria non piove
+  if(tunV!==!!rainPS.__tun){ rainPS.__tun=tunV; rainLast=-1; if(tunV) rainPS.reset(); }   // non stop()/start(): dopo uno stop() il sistema risulta ancora acceso e non riparte
   const vis=(f>0);
   if(rainPS.isStarted()!==vis){ if(vis) rainPS.start(); else rainPS.stop(); }
   if(vis){
     try{
       if(typeof player!=="undefined" && player)
         rainEmit.position.copyFrom(player.position);
+      if(inV){ rainEmit.position.x+=VRAIN[inV].vx*0.6; rainEmit.position.z+=VRAIN[inV].vz*0.6; }   // in corsa le gocce nascono piu' avanti, se no restano tutte dietro
     }catch(e){}
-    if(Math.abs(f-rainLast)>0.02){
+    if(tunV) rainPS.emitRate=0;
+    else if(Math.abs(f-rainLast)>0.02){
       rainLast=f;
       const n=rainPS.getCapacity();
       /* v328 (Giacomo, 28 ott: «drizzling e' veramente poca pioggia? vedo
@@ -85096,16 +85101,22 @@ function tlSkyHit(g,set){
    domande in auto tornano ogni 20 s all'infinito: tetto di ⭐60 al giorno
    per i veicoli insieme (come i cristalli), cosi' girare in tondo non
    diventa la miniera di stelle della classe.
+   21 dic 2026 (Giacomo: «le risposte in treno devono dare stelle»): il tetto
+   era uno solo per tutti, e un viaggio in auto (domande ogni secondo o due)
+   lo finiva: poi bus e treno davano zero senza dirlo. Ora bus e treno hanno
+   ognuno il suo tetto di ⭐60 (auto e SKY-1 restano insieme, campo n), e
+   quando e' finito il pannello lo scrive (vehStarTxt).
    ===================================================================== */
 const VEH_STARS_K="et_vehstars", VEH_STARS_CAP=60;
-function vehStars(n,why){
+function vehStars(n,why,k){   // k: "bus" | "trn"; senza = auto e SKY-1
   if(!(n>0)) return 0;
   const d=new Date().toDateString(); let s=null; try{ s=Sync.get(VEH_STARS_K,null); }catch(e){}
   s=(s && typeof s==="object" && s.d===d)?s:{ d, n:0 };
-  const give=Math.max(0,Math.min(n,VEH_STARS_CAP-(s.n||0))); if(!give) return 0;
-  s.n=(s.n||0)+give; try{ Sync.set(VEH_STARS_K,s); }catch(e){}
+  k=k||"n"; const give=Math.max(0,Math.min(n,VEH_STARS_CAP-(s[k]||0))); if(!give) return 0;
+  s[k]=(s[k]||0)+give; try{ Sync.set(VEH_STARS_K,s); }catch(e){}
   try{ return Stars.award(null,give,why)||give; }catch(e){ return 0; }
 }
+function vehStarTxt(st){ return st?"  +"+st+" ⭐":"  ("+VEH_STARS_CAP+" ⭐ today: all done!)"; }
 /* il volo libero */
 function tlSkyFree(){
   SKY.free=true; SKY.flying=false; SKY.qi=0; SKY.solved=false; SKY.qTries=0; SKY.sets=[]; SKY.v=SKY_V_CRUISE; SKY.turn=0;
@@ -87654,26 +87665,26 @@ function tlAutoQuiz(){
     if(!C.length){ AUTO.odSeen=[]; C=OD_AUTO_QS.slice(); }
     const P=C[Math.floor(Math.random()*C.length)]; (AUTO.odSeen=AUTO.odSeen||[]).push(P.q);
     Q={ q:P.q, o:_qqShuffle(P.o), ok:P.ok, it:P.it };
-    AUTO.q=Q; Q.tries=0; tlAutoPanelDraw(); tlAutoSayGap(Q.q); return; }
+    AUTO.q=Q; Q.tries=0; Q.done=false; tlAutoPanelDraw(); tlAutoSayGap(Q.q); return; }
   const tech=AUTO.mode==="finale" || (typeof Quest!=="undefined" && Quest.unit===UNIT_TECH && !!Quest.step);
   if(!tech){ try{ Q=tlAutoErrQ(); }catch(e){ Q=null; } }        // 1 dic: prima gli errori dei test scritti
   if(!Q && !tech && Math.random()<0.75){ try{ Q=tlAutoLexQ(); }catch(e){ Q=null; } }
   if(!Q){ Q=AUTO_QS[AUTO.qi%AUTO_QS.length]; AUTO.qi++; }
-  AUTO.q=Q; Q.tries=0; tlAutoPanelDraw();
+  AUTO.q=Q; Q.tries=0; Q.done=false; tlAutoPanelDraw();
   tlAutoSayGap(AUTO.q.q); }
 /* 14 dic (Giacomo: «aumenta la frequenza delle domande mentre sono in macchina, cosi' posso andare piu' veloce»):
    secondi fra una domanda e l'altra (dopo il riscontro), in autostrada e nel giro della citta' (erano 12 e 20) */
 const AUTO_QGAP={ river:0.8, town:20, okMs:1100, noMs:1800 };   // 16 dic: «ancora piu' ravvicinate» (0,8 s dopo un riscontro di 1,1 s)
 // 14 dic: verso il fiume «ancora piu' ravvicinate» (riscontro piu' corto)   // Giacomo: «in citta' lascia le domande ogni 20 secondi»
 function tlAutoAnswer(i){
-  const Q=AUTO.q; if(!Q) return; const w=Q.o[i], fb=document.getElementById("auto1-qfb");
-  if(w===Q.ok){ const full=Q.q.replace("___",Q.ok);
+  const Q=AUTO.q; if(!Q || Q.done) return; const w=Q.o[i], fb=document.getElementById("auto1-qfb");
+  if(w===Q.ok){ Q.done=true; const full=Q.q.replace("___",Q.ok);
     try{ if(RIVER.on) RIVER_answer(true,Q.tries); }catch(e){}   // v660
     const st=(Q.tries===0)?vehStars(3,tlAutoName()):(Q.tries===1?vehStars(1,tlAutoName()):0);   // v506
-    if(fb){ fb.textContent="✓ Right! “"+full+"”"+(st?"  +"+st+" ⭐":""); fb.style.color="#166534"; }
+    if(fb){ fb.textContent="✓ Right! “"+full+"”"+vehStarTxt(st); fb.style.color="#166534"; }
     try{ SFX.correct(); }catch(e){}                       // v503: la frase giusta resta scritta, non si legge
     setTimeout(()=>{ if(AUTO.q===Q){ AUTO.q=null; AUTO.qT=odOn()?10:(RIVER.on?AUTO_QGAP.river:AUTO_QGAP.town); tlAutoPanelDraw(); } }, RIVER.on?AUTO_QGAP.okMs:2600);
-  } else { Q.tries++;
+  } else { Q.tries++; if(Q.tries>=2) Q.done=true;   // 21 dic: a risposta data i tocchi in piu' non contano
     try{ if(RIVER.on) RIVER_answer(false,Q.tries); }catch(e){}   // v660
     try{ SFX.wrong(); }catch(e){}
     if(fb){ fb.textContent=Q.tries>=2?"❌ It's “"+Q.ok+"” — "+Q.it+".":"❌ Not “"+w+"” — try again!"; fb.style.color="#991b1b"; }
@@ -90671,18 +90682,115 @@ function busW2L(p){ const M=BUS.inner.computeWorldMatrix(true).clone(); M.invert
    camera DENTRO il veicolo (dentro il riquadro della mesh dei vetri) il riflesso e' un riflesso morbido calcolato (luce dal
    soffitto, piu' scuro in basso, col Fresnel del materiale) e svanisce fra 1,1 e 2,6 m dalla camera: lo vedi solo sul vetro
    accanto a te. Da fuori resta il riflesso della sonda come prima. */
+/* 21 dic (Giacomo: «se piove si vede la pioggia sopra i vetri del treno o bus»). Tutto nello shader dei vetri: nessuna
+   mesh e nessuna texture in piu', e quando il vetro e' asciutto resta un solo confronto per pixel. Sui soli vetri ESTERNI
+   (fiancate, porte, parabrezza, lunotto: non le paretine di dentro) ci sono gocce ferme che nascono e spariscono e
+   rivoli che scendono a scatti lasciando la scia; piu' il veicolo corre, piu' i rivoli si piegano all'indietro (vgS: la
+   velocita' lungo la +z del pezzo, con il segno: la carrozza di coda e' girata). La goccia fa da lente e mostra il
+   mondo capovolto: chiara in basso (il cielo), scura in alto. Le gocce sono disegnate in metri sul vetro; da lontano si
+   allargano quanto basta a non sfarfallare e quelle piccole diventano un velo. Su «Low» niente goccioline fini.
+   VRAIN: w = quanto e' bagnato il vetro (sale in ~4 s, asciuga in ~20), run = quanta acqua scorre, t = strada fatta
+   dai rivoli (m), age = orologio delle gocce, vx/vz = velocita' nel mondo. In galleria non piove: i rivoli si fermano. */
+const VRAIN={ bus:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, trn:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, on:false, box:[] };
+const VEH_RAIN_GLSL=`#ifdef VEHGLASS
+varying vec3 vgP;varying vec3 vgN;varying vec2 vgS;
+vec2 vgH(vec2 p){ vec3 a=fract(vec3(p.xyx)*vec3(0.1031,0.1030,0.0973)); a+=dot(a,a.yzx+33.33); return fract((a.xx+a.yz)*a.zy); }
+/* una goccia per cella: xy = posizione dentro la goccia (-1..1), z = quanto copre */
+vec3 vgDrop(vec2 p,float cell,float dens,float px,float seed){
+  vec2 q=p/cell; q.y+=vgH(vec2(floor(q.x),seed)).x*7.0; vec2 id=floor(q); vec2 h=vgH(id+seed); vec2 g=vgH(id+seed+57.3);
+  float a=vgRn.w*(0.05+0.09*g.x)+g.y*9.0; float n=floor(a); a=fract(a);
+  vec2 k=vgH(id+seed+n*3.7);
+  float r=cell*(0.11+0.21*h.x*h.x)*smoothstep(0.0,0.06,a)*(1.0-smoothstep(0.93,1.0,a));
+  vec2 d=(fract(q)-(0.32+0.36*k))*cell; d.x*=1.0+0.35*(g.x-0.5); d.y*=0.86+0.2*g.y;
+  float l=length(d); float m=(1.0-smoothstep(r-px*0.5,r+px,l))*step(k.x*0.999+0.001,dens)*step(0.0002,r);
+  return vec3(d/max(r,0.0005),m*min(1.0,r/(px+0.0001))); }
+/* i rivoli: la testa in basso e la scia sopra, che si spezza in goccioline */
+vec3 vgRun(vec2 p,float yp,float W,float L,float dens,float px,float seed){
+  float c=floor(p.x/W); vec2 h=vgH(vec2(c,seed));
+  float y=p.y+vgRn.z*(0.6+0.8*h.x)+0.05*sin(vgRn.z*6.0+h.y*40.0)+h.y*7.0;
+  float row=floor(y/L); vec2 k=vgH(vec2(c+seed*3.1,row));
+  if(k.x>dens) return vec3(0.0);
+  float dx=(fract(p.x/W)-(0.3+0.4*k.y))*W+0.0035*sin(yp*31.0+h.x*20.0)+0.002*sin(yp*83.0+h.y*9.0);
+  float dy=(fract(y/L)-0.1)*L; float R=0.0036+0.0028*h.y;
+  vec2 d=vec2(dx,dy*(dy>0.0?0.55:1.0)); float l=length(d);
+  float m=1.0-smoothstep(R-px*0.5,R+px,l);
+  float u=clamp(dy/(L*0.85),0.0,1.0); float w=R*0.62*(1.0-0.7*u); float bk=mix(1.0,smoothstep(0.25,0.6,vgH(vec2(floor(yp*95.0),c)).x),smoothstep(0.1,0.45,u));
+  float t=(1.0-smoothstep(w-px*0.5,w+px,abs(dx)))*step(0.0,dy)*(1.0-u)*bk*0.75;
+  vec2 n=m>t?d/R:vec2(dx/max(w,0.0005),0.0);
+  return vec3(n,max(m,t)*min(1.0,R/(px*0.6+0.0001))); }
+#endif`;
+const VEH_RAIN_MAIN=`#ifdef VEHGLASS
+if(vgRn.x>0.004){
+  float ax=abs(vgP.x); float side=(ax>1.2||ax<0.05)&&abs(vgN.x)>0.7&&vgN.x*vgP.x>0.0?1.0:0.0;
+  float fr=(vgP.z>4.85||(ax>1.05&&vgP.z>4.64))&&!(ax<0.5&&abs(vgN.x)>0.9)?1.0:0.0;
+  float re=vgP.z<-5.1&&vgN.z<-0.7?1.0:0.0;
+  if(side+fr+re>0.5){
+    float dist=distance(vPositionW,vEyePosition.xyz); float px=dist*0.0011;
+    bool sd=side>0.5&&fr<0.5; vec2 p=sd?vgP.zy:vec2(vgP.x+3.0+sign(vgP.x)*fr*max(0.0,vgS.y-vgP.z),vgP.y);   // sugli spigoli tondi si misura lungo la curva
+    float sh=sd?clamp(vgS.x*0.085,-1.7,1.7):0.0; vec2 q=vec2(p.x-sh*(p.y-1.9),p.y);
+    vec3 a=vgRun(q,p.y,0.055,0.62,vgRn.y*0.75,px,3.0);
+    if(vgSk.w>0.5){ vec3 b=vgRun(q+vec2(0.021,0.0),p.y,0.083,0.94,vgRn.y*0.6,px,11.0); if(b.z>a.z) a=b; }
+    float near=1.0-smoothstep(3.0,7.0,dist);
+    if(near>0.0){
+      vec3 b=vgDrop(p,0.021,vgRn.x*0.62,px,1.0); b.z*=near; if(b.z>a.z) a=b;
+      if(vgSk.w>0.5){ b=vgDrop(p+0.37,0.0095,vgRn.x*0.7,px,5.0); b.z*=near*(1.0-smoothstep(1.2,3.0,dist))*0.85; if(b.z>a.z) a=b; } }
+    float rr=clamp(length(a.xy),0.0,1.0);
+    float lum=mix(0.30,1.12,smoothstep(-0.7,0.75,-a.y))*(1.0-0.35*smoothstep(0.7,1.0,rr));
+    lum+=0.7*(1.0-smoothstep(0.08,0.3,length(a.xy-vec2(-0.32,0.42))));
+    float dA=a.z*(0.42+0.36*rr); float hz=vgRn.x*(0.07+0.07*(1.0-near));
+    vec3 dC=vgSk.rgb*lum;
+    float a1=hz+color.a*(1.0-hz); vec3 c1=(vgSk.rgb*0.85*hz+color.rgb*color.a*(1.0-hz))/max(a1,0.001);
+    float a2=dA+a1*(1.0-dA); color.rgb=(dC*dA+c1*a1*(1.0-dA))/max(a2,0.001); color.a=a2; } }
+#endif`;
+function _vehInTunnel(k){ try{
+    if(k==="trn") return TRN.seg==="town"?TRN.pos>TRN.TUN0:TRN.pos<RIVER.TUN;
+    return BUS.st==="road" && (BUS.dir>0?BUS.p:RIVER.TOT-BUS.p)<RIVER.TUN; }catch(e){ return false; } }
+function vehRainTick(){
+  const dt=Math.min(0.1,(engine.getDeltaTime()||16)/1000), f=RAIN.forza;
+  VRAIN.box.length=0;
+  if(f<=0 && !VRAIN.bus.w && !VRAIN.trn.w){ VRAIN.on=false; return; }
+  VRAIN.on=true;
+  ["bus","trn"].forEach(k=>{ const S=VRAIN[k], V=k==="bus"?BUS:TRN; if(!V.built) return;
+    const r=k==="bus"?V.root:V.cars[0].root, x=r.position.x, z=r.position.z;
+    if(S.p && dt>0){ const vx=(x-S.p[0])/dt, vz=(z-S.p[1])/dt, e=1-Math.exp(-dt*3);
+      if(Math.hypot(vx,vz)<60){ S.vx+=(vx-S.vx)*e; S.vz+=(vz-S.vz)*e; } }   // un salto (cambio di galleria, capolinea) non conta
+    S.p=[x,z];
+    const fu=_vehInTunnel(k)?0:f, tw=fu>0?Math.min(1,0.22+0.85*fu):0;
+    S.w+=(tw-S.w)*(1-Math.exp(-dt/(tw>S.w?4:20))); if(!tw && S.w<0.01) S.w=0;
+    S.run+=(Math.min(1,fu*1.15)-S.run)*(1-Math.exp(-dt/(fu>0?3:7)));
+    S.t=(S.t+dt*(0.05+0.13*S.run+0.016*Math.min(30,Math.hypot(S.vx,S.vz))))%1000;
+    if(fu>0) S.age=(S.age+dt*(0.5+fu))%5000;
+    /* le gocce che cadono (rainBuild) non attraversano il tetto: i riquadri dei veicoli vicini al giocatore */
+    if(f>0 && r.isEnabled() && Math.hypot(x-player.position.x,z-player.position.z)<34)
+      (k==="bus"?[V.inner]:V.cars.map(c=>c.root)).forEach(n=>VRAIN.box.push({ m:n.getWorldMatrix().clone().invert().m, hw:k==="bus"?1.33:1.45, y1:k==="bus"?4.42:3.55, z0:k==="bus"?-5.25:-6.3, z1:k==="bus"?5.25:6.25 })); }); }
+function vehRainInside(p){ const L=VRAIN.box;
+  for(let i=0;i<L.length;i++){ const b=L[i], m=b.m, y=p.x*m[1]+p.y*m[5]+p.z*m[9]+m[13]; if(y>b.y1 || y<0) continue;
+    const x=p.x*m[0]+p.y*m[4]+p.z*m[8]+m[12]; if(x>b.hw || x<-b.hw) continue;
+    const z=p.x*m[2]+p.y*m[6]+p.z*m[10]+m[14]; if(z>b.z0 && z<b.z1) return true; }
+  return false; }
 class VehGlassPlugin extends BABYLON.MaterialPluginBase{
   constructor(material){ super(material,"VehGlass",220,{VEHGLASS:false}); this._enable(true); }
   getClassName(){ return "VehGlassPlugin"; }
   prepareDefines(defines){ defines.VEHGLASS=true; }
-  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"}], fragment:"#ifdef VEHGLASS\nuniform float vgIn;\n#endif" }; }
+  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"},{name:"vgRn",size:4,type:"vec4"},{name:"vgVl",size:4,type:"vec4"},{name:"vgSk",size:4,type:"vec4"}],
+    vertex:"#ifdef VEHGLASS\nuniform vec4 vgVl;\n#endif",
+    fragment:"#ifdef VEHGLASS\nuniform float vgIn;uniform vec4 vgRn;uniform vec4 vgSk;\n#endif" }; }
   bindForSubMesh(ubo,scene,engine,subMesh){ let inside=0;
     try{ const m=subMesh.getMesh(), K=scene.activeCamera, cp=K&&(K.globalPosition||K.position);
       if(m && cp){ const inv=m.getWorldMatrix().clone().invert(), l=BABYLON.Vector3.TransformCoordinates(cp,inv), bb=m.getBoundingInfo().boundingBox, a=bb.minimum, b=bb.maximum, e=0.04;
         if(l.x>a.x+e && l.x<b.x-e && l.y>a.y-0.5 && l.y<b.y+0.3 && l.z>a.z+e && l.z<b.z-e) inside=1; } }catch(err){}
-    ubo.updateFloat("vgIn",inside); }
-  getCustomCode(shaderType){ if(shaderType!=="fragment") return null;
-    return { "!#ifdef REFRACTIONFRESNEL":
+    ubo.updateFloat("vgIn",inside);
+    /* 21 dic: la pioggia sui vetri (VRAIN, sotto) */
+    const R=this._vr||(this._vr=/^trn_/.test(this._material.name)?VRAIN.trn:VRAIN.bus), k=WETFX.skyH;
+    ubo.updateFloat4("vgRn",R.w,R.run,R.t,R.age); ubo.updateFloat4("vgVl",R.vx,0,R.vz,R===VRAIN.trn?5.65:4.9);
+    ubo.updateFloat4("vgSk",Math.max(0.13,k[0]),Math.max(0.15,k[1]),Math.max(0.18,k[2]),(typeof qLevel!=="undefined"&&qLevel==="basso")?0:1); }
+  getCustomCode(shaderType){
+    if(shaderType==="vertex") return {
+CUSTOM_VERTEX_DEFINITIONS:"#ifdef VEHGLASS\nvarying vec3 vgP;varying vec3 vgN;varying vec2 vgS;\n#endif",
+CUSTOM_VERTEX_MAIN_END:"#ifdef VEHGLASS\nvgP=position;\n#ifdef NORMAL\nvgN=normal;\n#else\nvgN=vec3(0.0);\n#endif\nvgS=vec2(dot(normalize((finalWorld*vec4(0.0,0.0,1.0,0.0)).xyz),vgVl.xyz),vgVl.w);\n#endif" };
+    if(shaderType!=="fragment") return null;
+    return { CUSTOM_FRAGMENT_DEFINITIONS:VEH_RAIN_GLSL, CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR:VEH_RAIN_MAIN,
+      "!#ifdef REFRACTIONFRESNEL":
 "#if defined(VEHGLASS) && defined(REFLECTION) && defined(REFLECTIONFRESNEL)\n"+
 "if(vgIn>0.5){ vec3 vgR=reflect(-viewDirectionW,normalW); float vgF=computeFresnelTerm(viewDirectionW,normalW,reflectionRightColor.a,reflectionLeftColor.a);\n"+
 "  vec3 vgC=vec3(0.80,0.81,0.80)*(0.22+0.78*smoothstep(-0.35,0.85,vgR.y));\n"+
@@ -90695,7 +90803,8 @@ function _vehGlass(m){ if(!m) return m;
     if(scene.environmentTexture){ m.reflectionTexture=scene.environmentTexture;
       const fr=new BABYLON.FresnelParameters(); fr.bias=0.07; fr.power=2.4;
       fr.leftColor=new BABYLON.Color3(0.5,0.55,0.58); fr.rightColor=new BABYLON.Color3(0.04,0.045,0.05);
-      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; if(!m.__vg) m.__vg=new VehGlassPlugin(m); } }catch(e){ console.warn("[vetro]",e); }
+      m.reflectionFresnelParameters=fr; m.useReflectionOverAlpha=true; if(!m.__vg) m.__vg=new VehGlassPlugin(m); }
+    if(!VRAIN.obs) VRAIN.obs=scene.onBeforeRenderObservable.add(()=>{ try{ vehRainTick(); }catch(e){} }); }catch(e){ console.warn("[vetro]",e); }
   return m; }
 /* ---- il modello ---- */
 function busModel(){
@@ -90804,6 +90913,7 @@ function busModel(){
     bx("bell",x-0.03,x+0.03,1.35,1.42,z-0.03,z+0.03); });
   [[-0.34,-2.9],[0.34,-2.9],[-0.34,-0.6],[-0.34,1.7],[0.34,-0.6],[-0.34,3.8]].forEach(([x,z])=>{ const c=MB.CreateCylinder("busPole",{height:YT+0.25-BUS.UP,diameter:0.04,tessellation:8},scene); c.position.set(x,(YT+0.25+BUS.UP)/2,z); add("pole",c); });
   [-0.34,0.34].forEach(x=>{ const r=MB.CreateCylinder("busRail",{height:9.2,diameter:0.035,tessellation:6},scene); r.rotation.x=Math.PI/2; r.position.set(x,YD-0.12,-0.2); add("pole",r); });
+  vnFrames(VN_BUS,bx);                                                                // gli schermi delle notizie, di sopra
   /* il lettore delle carte, sul fianco della cabina, verso chi entra */
   bx("pole",0.24,0.3,BUS.FLOOR,BUS.FLOOR+1.05,4.25,4.35); bx("nose",0.12,0.3,BUS.FLOOR+0.92,BUS.FLOOR+1.12,4.17,4.43);
   /* fondi in una mesh per materiale */
@@ -90854,6 +90964,7 @@ function busModel(){
   const wh={ wheels, axis:ax, ang:0, sgn:top.z>0?1:-1 };
   meshes.forEach(m=>{ m.isPickable=false; m.alwaysSelectAsActiveMesh=true; m.__dyn=true; try{ if(typeof shadowGen!=="undefined" && shadowGen && m.material!==M.glass) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   BUS.meshes=meshes; BUS.M=M;
+  try{ vnScreens("bus",inner,VN_BUS); }catch(e){ console.warn("[notizie] bus",e); }
   return { root, inner, wh }; }
 /* ---- il tabellone della pensilina: «R1 Riverside  2 min» ---- */
 function busStopDisp(key){
@@ -91826,15 +91937,15 @@ function busQuiz(){
   try{ Q=tlAutoErrQ(); }catch(e){ Q=null; }
   if(!Q && Math.random()<0.75){ try{ Q=tlAutoLexQ(); }catch(e){ Q=null; } }
   if(!Q){ const P=AUTO_QS[BUS.qi%AUTO_QS.length]; BUS.qi++; Q=Object.assign({},P,{ o:_qqShuffle(P.o.slice()) }); }
-  BUS.q=Q; Q.tries=0; busPanelDraw();
+  BUS.q=Q; Q.tries=0; Q.done=false; busPanelDraw();
   try{ const parts=String(Q.q).split("___"); TTS.say(parts.join(" … "),{ gender:"m" }); }catch(e){} }
 function busAnswer(i){
-  const Q=BUS.q; if(!Q) return; const w=Q.o[i], fb=document.getElementById("bus-qfb");
-  if(w===Q.ok){ const st=(Q.tries===0)?vehStars(3,"R1 bus"):(Q.tries===1?vehStars(1,"R1 bus"):0);
-    if(fb){ fb.textContent="✓ Right! “"+Q.q.replace("___",Q.ok)+"”"+(st?"  +"+st+" ⭐":""); fb.style.color="#166534"; }
+  const Q=BUS.q; if(!Q || Q.done) return; const w=Q.o[i], fb=document.getElementById("bus-qfb");
+  if(w===Q.ok){ Q.done=true; const st=(Q.tries===0)?vehStars(3,"R1 bus","bus"):(Q.tries===1?vehStars(1,"R1 bus","bus"):0);
+    if(fb){ fb.textContent="✓ Right! “"+Q.q.replace("___",Q.ok)+"”"+vehStarTxt(st); fb.style.color="#166534"; }
     try{ SFX.correct(); }catch(e){}
     setTimeout(()=>{ if(BUS.q===Q){ BUS.q=null; BUS.qT=14; busPanelDraw(); } },2600); }
-  else { Q.tries++; try{ SFX.wrong(); }catch(e){}
+  else { Q.tries++; if(Q.tries>=2) Q.done=true; try{ SFX.wrong(); }catch(e){}
     if(fb){ fb.textContent=Q.tries>=2?"❌ It's “"+Q.ok+"” — "+(Q.it||"")+".":"❌ Not “"+w+"” — try again!"; fb.style.color="#991b1b"; }
     if(Q.tries>=2) setTimeout(()=>{ if(BUS.q===Q){ BUS.q=null; BUS.qT=14; busPanelDraw(); } },3200); } }
 
@@ -91862,6 +91973,84 @@ var TRN={ built:false, FARE:1400, HL:6.2, HW:1.4, FL:0.6, RY:0.3, TX:-85.25, TUN
   CAR:6.3, DOORZ:-3.8, SEATZ:1.25, at:"town", seg:"town", pos:0, dir:1, v:0, st:"idle", ride:false, pst:null, ticket:null, dwell:0,
   doors:{ u:0, t:0 }, pl:{ x:0, y:0, z:0, ry:0, out:true }, walk:null, cam:null, orb:{ a:0.9, b:1.15, r:18 }, pov:false, look:{ y:0, p:0 }, ptr:{ on:false, x:0, y:0 },
   q:null, qT:9, qi:0, say:"", kmh:0, clack:0, solid:null, disp:{}, eye:1.0, snap:false, cars:[], ctrl:0, depT:{}, PER:300000, MARGIN:20000, RET:2400, SEATH:0.48, HIPB:0.07 };
+/* =====================================================================
+   GLI SCHERMI DELLE NOTIZIE (21 dic, Giacomo: «nel treno o bus, degli schermi con le notizie che passano in
+   sottoschermo prese in diretta dalla CNN, se si puo' fare senza rallentare il gioco»).
+   Costo: due texture in tutto (condivise da bus e treno) e due mesh, accese solo mentre si viaggia. La striscia in
+   basso NON si ridisegna a ogni fotogramma: il testo e' scritto una volta su una texture lunga e scorre spostando
+   uOffset; si riscrive ogni mezzo minuto circa, quando la finestra e' vuota. Il titolo grande cambia ogni VN_HOLD s.
+   I titoli si scaricano solo quando si sale (vnLoad), in sottofondo; senza rete restano gli ultimi, o quelli della citta'.
+   ===================================================================== */
+const VN_TK=0.21, VN_HOLD=9, VN_SPEED=85, VN_TW=512;     // VN_TK: quanta altezza prende la striscia
+/* x,y,z = centro della faccia; ry 0 = si guarda verso +z, PI = verso -z; w = larghezza (16:9).
+   Treno: sopra gli schienali fra un tavolino e l'altro (dal posto, i poggiatesta coprono le pareti in fondo), a
+   doppia faccia, piu' le pareti alle due estremita'. Il corridoio (|x| < 0,33) resta libero. */
+const VN_TRN=(()=>{ const o=[]; [-1,1].forEach(sd=>{ [-1.05,0.85,2.75].forEach(z=>[0,Math.PI].forEach(ry=>o.push({ x:sd*0.63, y:2.17, z:z+(ry?0.018:-0.018), ry, w:0.58, rod:ry?0:2.62 })));
+  o.push({ x:sd*0.83, y:2.17, z:4.82, ry:0, w:0.58, rod:0 },{ x:sd*0.83, y:2.17, z:-2.93, ry:Math.PI, w:0.58, rod:0 }); }); return o; })();
+const VN_BUS=[[-0.74,4.1],[0.74,4.1],[-0.74,0.05]].map(q=>({ x:q[0], y:3.95, z:q[1], ry:0, w:0.8, rod:4.2 }));   // di sopra; in mezzo solo a sinistra: a destra si sbuca dalle scale
+/* la cassa e i tondini che la reggono, nella mesh scura del veicolo (bx = la scatola del modello) */
+function vnFrames(list,bx){ list.forEach(q=>{ const s=q.ry?-1:1, h=q.w*9/16, X=q.w/2+0.015, Y=h/2+0.015; bx("dark",q.x-X,q.x+X,q.y-Y,q.y+Y,q.z,q.z+s*0.025);
+  if(q.rod) [-0.3,0.3].forEach(k=>bx("dark",q.x+k*q.w-0.01,q.x+k*q.w+0.01,q.y+h/2,q.rod,q.z+0.008,q.z+0.028)); }); }
+const VNEWS={ main:null, tick:null, mM:null, tM:null, scr:{}, items:null, src:"", at:0, i:0, hold:0, x:0, end:0, k:0, ride:false, busy:false, triedAt:0 };
+/* al posto delle notizie, finche' non arrivano */
+const VN_LOCAL=["Welcome aboard! Please keep your ticket until the end of the journey","Riverside: the beach, the pier and the ice cream shop are open today","Look out of the window: the river is beautiful","Please offer your seat to people who need it","Mind the gap when you get off"];
+function vnMats(){ const S=VNEWS; if(S.main) return;
+  const mt=(name,dt)=>{ const m=new BABYLON.StandardMaterial(name,scene); m.disableLighting=true; m.diffuseColor=BABYLON.Color3.Black(); m.specularColor=BABYLON.Color3.Black(); m.emissiveColor=BABYLON.Color3.Black(); m.emissiveTexture=dt; return m; };
+  S.TL=Math.min(4096,engine.getCaps().maxTextureSize||2048);
+  S.main=new BABYLON.DynamicTexture("vnMainT",{width:VN_TW,height:228},scene,true); S.main.anisotropicFilteringLevel=4;
+  S.tick=new BABYLON.DynamicTexture("vnTickT",{width:S.TL,height:64},scene,true); S.tick.anisotropicFilteringLevel=4;
+  S.mM=mt("vnMainM",S.main); S.tM=mt("vnTickM",S.tick); }
+function vnScreens(key,parent,list){
+  vnMats(); const S=VNEWS, MB=BABYLON.MeshBuilder, A=[], B=[];
+  list.forEach(q=>{ const z=q.z+(q.ry?0.004:-0.004), H=q.w*9/16, th=H*VN_TK;
+    const mk=(h,y,uv)=>{ const p=MB.CreatePlane("vnP",{ width:q.w, height:h },scene); if(uv<1) p.setVerticesData("uv",p.getVerticesData("uv").map((v,i)=>i%2?v:v*uv)); p.position.set(q.x,y,z); p.rotation.y=q.ry; return p; };
+    A.push(mk(H-th,q.y+th/2,1)); B.push(mk(th,q.y-(H-th)/2,VN_TW/S.TL)); });
+  S.scr[key]=[[A,S.mM,"vnMain_"],[B,S.tM,"vnTick_"]].map(([L,m,n])=>{ const o=BABYLON.Mesh.MergeMeshes(L,true,true); o.name=n+key; o.material=m; o.parent=parent; o.isPickable=false; o.alwaysSelectAsActiveMesh=true; o.__dyn=true; o.setEnabled(false); return o; });
+  if(!S.obs) S.obs=scene.onBeforeRenderObservable.add(vnTick); }
+function vnList(){ return (VNEWS.items && VNEWS.items.length)?VNEWS.items:VN_LOCAL; }
+/* il titolo grande */
+function vnDrawMain(){ const S=VNEWS, L=vnList(), c=S.main.getContext(), W=VN_TW, H=228, live=L!==VN_LOCAL, t=L[S.i%L.length];
+  const g=c.createLinearGradient(0,0,W,H); g.addColorStop(0,"#0c2350"); g.addColorStop(1,"#071226"); c.fillStyle=g; c.fillRect(0,0,W,H);
+  c.fillStyle="rgba(255,255,255,.05)"; for(let k=0;k<6;k++) c.fillRect(300+k*38,0,16,H);
+  c.fillStyle="#b3121d"; c.fillRect(0,0,W,44); c.fillStyle="#fff"; c.textBaseline="middle"; c.textAlign="left"; c.font="bold 27px Arial"; c.fillText(live?"WORLD NEWS":"QUESTTOWN NEWS",16,24);
+  const d=new Date(); c.textAlign="right"; c.fillText(String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"),W-16,24);
+  let fs=38, rows; c.textAlign="left";
+  for(;;){ c.font="bold "+fs+"px Arial"; rows=[]; let r=""; t.split(" ").forEach(w=>{ const n=r?r+" "+w:w; if(r && c.measureText(n).width>W-36){ rows.push(r); r=w; } else r=n; }); rows.push(r);
+    if(rows.length*fs*1.16<=142 || fs<=20) break; fs-=2; }
+  const y0=44+76-(rows.length-1)*fs*0.58; rows.forEach((r,k)=>c.fillText(r,18,y0+k*fs*1.16));
+  c.font="20px Arial"; c.fillStyle="#9fb6dc"; c.fillText(live?"Source: "+S.src:"QuestTown Transport",18,H-16);
+  S.main.update(); }
+/* la striscia: i titoli che ci stanno, dopo una finestra vuota; S.end = dove finisce il testo */
+function vnDrawTick(){ const S=VNEWS, L=vnList(), c=S.tick.getContext(); c.fillStyle="#f4f4f0"; c.fillRect(0,0,S.TL,64); c.fillStyle="#b3121d"; c.fillRect(0,0,S.TL,4);
+  c.font="bold 38px Arial"; c.textBaseline="middle"; c.textAlign="left"; let x=VN_TW+10; const max=S.TL-VN_TW-10;
+  for(let n=0;n<L.length;n++){ const t=L[S.k%L.length], w=c.measureText(t).width; if(n && x+w>max) break;
+    if(n){ c.fillStyle="#b3121d"; c.fillRect(x-46,26,16,16); }
+    c.fillStyle="#10131a"; c.fillText(t,x,35); x+=w+76; S.k++; }
+  S.end=Math.min(S.TL-VN_TW,x-50); S.x=0; S.tick.uOffset=0; S.tick.update(); }
+function vnTick(){ const S=VNEWS, on=!!(BUS.ride||TRN.ride);
+  if(!on && !S.ride) return;
+  if(on!==S.ride){ S.ride=on; if(S.scr.bus) S.scr.bus.forEach(m=>m.setEnabled(on && !!BUS.ride)); if(S.scr.trn) S.scr.trn.forEach(m=>m.setEnabled(on && !!TRN.ride)); if(!on) return;
+    vnLoad(); vnDrawMain(); vnDrawTick(); S.hold=0; }
+  const dt=Math.min(0.1,engine.getDeltaTime()/1000);
+  S.hold+=dt; if(S.hold>VN_HOLD){ S.hold=0; S.i++; vnLoad(); vnDrawMain(); }
+  S.x+=VN_SPEED*dt; if(S.x>=S.end) vnDrawTick(); else S.tick.uOffset=S.x/S.TL; }
+/* i titoli, dal vivo: lite.cnn.com (la CNN di solo testo, ~33 KB compressi) si lascia leggere da altri siti (CORS *), il vecchio RSS
+   della CNN invece e' fermo dal 2024. Si scarica quando si sale e poi al massimo ogni 5 minuti di viaggio, mai fuori dai
+   veicoli. Il gioco lo usano dei ragazzi: i titoli con violenza, sesso o droga si saltano (VN_SKIP). */
+const VN_URL="https://lite.cnn.com/", VN_EVERY=300000;
+const VN_SKIP=/\b(kill\w*|murder\w*|manslaughter|homicid\w*|dead(ly)?|death\w*|dies|died|dying|bod(y|ies)|corpse\w*|shoot\w*|shot|gun\w*|stab\w*|bomb\w*|blast\w*|massacre\w*|genocid\w*|execut(ed|ion|ions)|assassin\w*|terror\w*|tortur\w*|hostage\w*|kidnap\w*|abduct\w*|suicid\w*|self-harm|rap(e|es|ed|ist|ists)|sex\w*|porn\w*|nude\w*|naked|prostitut\w*|molest\w*|grooming|pelicot|epstein|abus\w*|assault\w*|consent|abortion\w*|drug\w*|cocaine|fentanyl|heroin|opioid\w*|marijuana|cannabis|weed|overdos\w*|traffick\w*|nazi\w*|extremis\w*|racis\w*|antisemit\w*|hate|victim\w*|attack\w*|violen\w*|wound\w*|injur\w*|crash\w*|behead\w*|slur\w*|betting|gambl\w*)\b/i;
+function vnParse(h){ const T=[], re=/<a[^>]*href="\/20\d\d\/[^"]+"[^>]*>([^<]+)<\/a>/g; let m; while((m=re.exec(h))) T.push(m[1]);
+  const d=new DOMParser().parseFromString(T.join("\n"),"text/html").body.textContent.split("\n").map(t=>t.trim()).filter(t=>t);   // &amp; e simili
+  return d.filter((t,i)=>t.length>=20 && t.length<=120 && !VN_SKIP.test(t) && d.indexOf(t)===i).slice(0,24); }
+function vnLoad(){ const S=VNEWS, now=Date.now();
+  if(!S.items) try{ const o=JSON.parse(localStorage.getItem("et_vnews")||"null"); if(o && Array.isArray(o.t) && o.t.length && now-o.at<86400000){ S.items=o.t; S.at=o.at; S.src="CNN"; } }catch(e){}
+  if(S.busy || now-S.at<VN_EVERY || now-S.triedAt<60000) return;
+  S.busy=true; S.triedAt=now; const ab=new AbortController(), to=setTimeout(()=>ab.abort(),12000);
+  fetch(VN_URL,{ signal:ab.signal, credentials:"omit", referrerPolicy:"no-referrer" }).then(r=>{ if(!r.ok) throw new Error("http "+r.status); return r.text(); }).then(h=>{
+    const t=vnParse(h); if(t.length<3) throw new Error("titoli "+t.length);
+    const first=!S.items; S.items=t; S.src="CNN"; S.at=Date.now(); S.i=0; S.k=0; try{ localStorage.setItem("et_vnews",JSON.stringify({ at:S.at, t })); }catch(e){}
+    if(first && S.ride){ S.hold=0; vnDrawMain(); vnDrawTick(); }
+  }).catch(e=>console.warn("[notizie]",e&&e.message||e)).then(()=>{ clearTimeout(to); S.busy=false; }); }
 /* ---- la linea: il binario a TRN.O dall'asse dell'autostrada, campionato ogni 2,5 m di autostrada; u = metri di binario ---- */
 function trLine(){
   if(TRN.L) return TRN.L;
@@ -92169,6 +92358,7 @@ function trCarModel(lead){
   [-1,1].forEach(sd=>[DZ[0]-0.12,DZ[1]+0.12].forEach(z=>{ bx("grey",sd*(HW-0.07),sd*(HW-0.03),FL+1.0,FL+1.3,z-0.07,z+0.07); bx("btn",sd*(HW-0.075),sd*(HW-0.07),FL+1.1,FL+1.2,z-0.04,z+0.04); }));
   bx("grey",-HW+0.08,-0.5,FL,FL+0.02,-6.0,-4.7); [0.5,1.2,1.9].forEach(y=>bx("grey",-HW+0.08,-0.5,FL+y-0.02,FL+y,-6.0,-4.7)); bx("steel",-0.52,-0.48,FL,FL+1.95,-6.0,-4.7);
   seat(1,-5.35,1); bx("stripe",0.4,HW-0.12,FL+1.35,FL+1.55,-5.66,-5.64);
+  if(lead) vnFrames(VN_TRN,bx);                                                       // le casse degli schermi delle notizie
   /* la cabina: banco di guida e sedile (si vedono dal parabrezza) */
   bx("dark",-HW+0.15,HW-0.15,FL,1.25,5.55,5.9); bx("grey",-0.5,0.5,1.25,1.3,5.3,5.75); bx("seat",-0.25,0.25,FL+0.45,FL+0.55,5.0,5.4); bx("seat",-0.25,0.25,FL+0.55,FL+1.2,4.95,5.02);
   /* i carrelli (le ruote girano: TRN.cars[].wheels) */
@@ -92354,6 +92544,7 @@ function _trRiverside(Z,W,hE,rx,rz,fx,fz,rect,box,solid,PROM_B0){
 function trBuild(){
   if(TRN.built) return; TRN.built=true; const m0=scene.meshes.length;
   trMats(); TRN.cars=[trCarModel(true),trCarModel(false)]; TRN.cars.forEach(trSigns);
+  try{ vnScreens("trn",TRN.cars[0].root,VN_TRN); }catch(e){ console.warn("[notizie] treno",e); }
   trTownStation();
   _rvReg(scene.meshes.slice(m0).filter(m=>!m.__dyn));                 // la galleria e la biglietteria nell'octree (sono nate dopo)
   TRN.solid={ x0:TRN.TX-1.45, x1:TRN.TX+1.45, z0:-12.7, z1:12.7, area:"town" }; solids.push(TRN.solid);
@@ -92825,15 +93016,15 @@ function trQuiz(){
   try{ Q=tlAutoErrQ(); }catch(e){ Q=null; }
   if(!Q && Math.random()<0.75){ try{ Q=tlAutoLexQ(); }catch(e){ Q=null; } }
   if(!Q){ const P=AUTO_QS[TRN.qi%AUTO_QS.length]; TRN.qi++; Q=Object.assign({},P,{ o:_qqShuffle(P.o.slice()) }); }
-  TRN.q=Q; Q.tries=0; trPanelDraw();
+  TRN.q=Q; Q.tries=0; Q.done=false; trPanelDraw();
   try{ const parts=String(Q.q).split("___"); TTS.say(parts.join(" … "),{ gender:"m" }); }catch(e){} }
 function trAnswer(i){
-  const Q=TRN.q; if(!Q) return; const w=Q.o[i], fb=document.getElementById("trn-qfb");
-  if(w===Q.ok){ const st=(Q.tries===0)?vehStars(3,"train"):(Q.tries===1?vehStars(1,"train"):0);
-    if(fb){ fb.textContent="✓ Right! “"+Q.q.replace("___",Q.ok)+"”"+(st?"  +"+st+" ⭐":""); fb.style.color="#166534"; }
+  const Q=TRN.q; if(!Q || Q.done) return; const w=Q.o[i], fb=document.getElementById("trn-qfb");
+  if(w===Q.ok){ Q.done=true; const st=(Q.tries===0)?vehStars(3,"train","trn"):(Q.tries===1?vehStars(1,"train","trn"):0);
+    if(fb){ fb.textContent="✓ Right! “"+Q.q.replace("___",Q.ok)+"”"+vehStarTxt(st); fb.style.color="#166534"; }
     try{ SFX.correct(); }catch(e){}
     setTimeout(()=>{ if(TRN.q===Q){ TRN.q=null; TRN.qT=14; trPanelDraw(); } },2600); }
-  else { Q.tries++; try{ SFX.wrong(); }catch(e){}
+  else { Q.tries++; if(Q.tries>=2) Q.done=true; try{ SFX.wrong(); }catch(e){}
     if(fb){ fb.textContent=Q.tries>=2?"❌ It's “"+Q.ok+"” — "+(Q.it||"")+".":"❌ Not “"+w+"” — try again!"; fb.style.color="#991b1b"; }
     if(Q.tries>=2) setTimeout(()=>{ if(TRN.q===Q){ TRN.q=null; TRN.qT=14; trPanelDraw(); } },3200); } }
 
