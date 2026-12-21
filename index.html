@@ -37823,6 +37823,8 @@ function npcPathFind(ax,az,bx,bz,opt){
   const W=Math.ceil((x1-x0)/C)+1, H=Math.ceil((z1-z0)/C)+1; if(W*H>260000) return null;
   const S=solids.filter(q=>q.area===area && !q.playerOnly && !(q.x1<x0-1 || q.x0>x1+1 || q.z1<z0-1 || q.z0>z1+1));
   const st=new Uint8Array(W*H);                                     // 0 non visto, 1 libero, 2 pieno
+  const RD=opt.road||null, rd=RD?new Uint8Array(W*H):null;            // 21 dic: carreggiata (fuori dalle strisce): si attraversa solo se non c'e' altro (un passo ne vale 8)
+  const isR=k=>{ if(!RD) return 0; if(!rd[k]) rd[k]=RD(x0+(k%W)*C,z0+((k/W)|0)*C)?2:1; return rd[k]===2?1:0; };
   const AV=opt.avoid||null;                                         // 12 dic: zone vietate a chi cammina (dietro il bancone di Sam)
   const isB=(i,j)=>{ if(i<0||j<0||i>=W||j>=H) return true; const k=j*W+i; if(st[k]) return st[k]===2;
     const x=x0+i*C, z=z0+j*C; let b=false;
@@ -37846,15 +37848,17 @@ function npcPathFind(ax,az,bx,bz,opt){
     const i=k%W, j=(k/W)|0;
     for(let dj=-1;dj<=1;dj++) for(let di=-1;di<=1;di++){ if(!di&&!dj) continue; const ni=i+di, nj=j+dj;
       if(isB(ni,nj)) continue; if(di&&dj && (isB(i+di,j)||isB(i,j+dj))) continue;      // niente angoli tagliati
-      const nk=nj*W+ni; if(shut[nk]) continue; const g=G[k]+((di&&dj)?1.4142:1);
+      const nk=nj*W+ni; if(shut[nk]) continue; const g=G[k]+((di&&dj)?1.4142:1)*(isR(nk)?8:1);
       if(g<G[nk]){ G[nk]=g; from[nk]=k; push(nk,g+hx(ni,nj)); } } }
   if(!found) return null;
   const cells=[]; for(let k=gk;k>=0;k=from[k]){ cells.push(k); if(k===sk) break; } cells.reverse();
   /* via le celle in linea d'aria: dal punto attuale si salta al piu' lontano visibile */
-  const los=(a,b)=>{ const ai=a%W, aj=(a/W)|0, bi=b%W, bj=(b/W)|0, n=Math.ceil(Math.hypot(bi-ai,bj-aj)*2);
-    for(let t=1;t<n;t++){ const u=t/n; if(isB(Math.round(ai+(bi-ai)*u),Math.round(aj+(bj-aj)*u))) return false; } return true; };
+  const los=(a,b,ca,cb)=>{ const ai=a%W, aj=(a/W)|0, bi=b%W, bj=(b/W)|0, n=Math.ceil(Math.hypot(bi-ai,bj-aj)*2);
+    for(let t=1;t<n;t++){ const u=t/n; if(isB(Math.round(ai+(bi-ai)*u),Math.round(aj+(bj-aj)*u))) return false; }
+    if(RD){ let q=0; for(let c=ca;c<=cb;c++) q+=isR(cells[c]); let w=0; for(let t=1;t<n;t++){ const u=t/n; w+=isR(Math.round(aj+(bj-aj)*u)*W+Math.round(ai+(bi-ai)*u)); } if(w>2*q) return false; }   // niente scorciatoie in mezzo alla strada
+    return true; };
   const out=[]; let a=0;
-  while(a<cells.length-1){ let bst=a+1; for(let c=cells.length-1;c>a+1;c--){ if(los(cells[a],cells[c])){ bst=c; break; } }
+  while(a<cells.length-1){ let bst=a+1; for(let c=cells.length-1;c>a+1;c--){ if(los(cells[a],cells[c],a,c)){ bst=c; break; } }
     const k=cells[bst]; out.push(new BABYLON.Vector3(x0+(k%W)*C,0,z0+((k/W)|0)*C)); a=bst; }
   return out; }
 /* 🙋 12 dic (Giacomo: «se sono in mezzo e non faccio passare le persone col
@@ -90962,7 +90966,7 @@ function busPax(){
   BUS_PAX.forEach((c,i)=>{ try{
     const deck=c.d==="U"?BUS.UP:BUS.FLOOR, S=busL2W(c.x,deck,c.z), h=busH();
     const n=spawnNPC({ id:"bus_pax"+i, name:c.name, sub:"Passenger", area:"town", model:c.model, tint:c.tint, height:c.h, kid:c.kid, x:S.x, z:S.z, face:h, watch:false, snap:false, radius:1.4,
-      interact:npc=>{ if(BUS.ride) return; DialogueBox.open({ npc, icon:"\u{1F68C}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
+      interact:npc=>{ if(npc.__vo) return voTalk(npc); if(BUS.ride) return; DialogueBox.open({ npc, icon:"\u{1F68C}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
     if(!n) return; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){}   /* niente cartellino col nome: si vedrebbe attraverso il pavimento */
     n.carrier.position.y=S.y; n.carrier.computeWorldMatrix(true);
     n.__standPins=n.pins; n.__holderY=n.holder.position.y;                          // v664e: per cambiare posto (busPaxNeighbour)
@@ -91024,6 +91028,7 @@ function vehPaxHook(){ if(window.__vehPaxHook) return; window.__vehPaxHook=true;
   scene.onBeforeCameraRenderObservable.add(cam=>{ if(cam!==scene.activeCamera) return;
     try{ if(typeof BUS!=="undefined" && BUS.pax) busPaxTick(); }catch(e){}
     try{ if(typeof TRN!=="undefined" && TRN.pax) trPaxTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){}
+    try{ voTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){ console.warn("[scendono]",e); }
     try{ if(typeof BUS!=="undefined" && BUS.board) busBoardTick(Math.min(0.05,engine.getDeltaTime()/1000)); }catch(e){}
     try{ paxLookTick(); }catch(e){ console.warn("[bus] sguardo",e); } }); }   // v664d: chi sale e paga prima di te
 /* v664d (Giacomo: «puoi parlare se vuoi con gli NPC del treno o del bus, come per gli altri NPC»). Seduti in bus o
@@ -91041,7 +91046,7 @@ function paxNear(){
   /* 16 dic (Giacomo, in treno: «non parla con la persona piu' vicina»): chi sta DIETRO di te (oltre lo schienale)
      non lo vedi e non si puo' girare fino a te; vale come se fosse 1,2 m piu' lontano, cosi' vince chi hai davanti */
   const fw=new BABYLON.Vector3(Math.sin(player.rotation.y),0,Math.cos(player.rotation.y));
-  L.forEach(q=>{ if(!q || !q.n || !q.n.carrier || !q.n.carrier.isEnabled()) return; const c=q.n.carrier.position;
+  L.forEach(q=>{ if(!q || q.vo || !q.n || !q.n.carrier || !q.n.carrier.isEnabled()) return; const c=q.n.carrier.position;
     if(Math.abs((c.y||0)-(P.y||0))>1.0) return; const d=Math.hypot(c.x-P.x,c.z-P.z);
     const sc=d+(((c.x-P.x)*fw.x+(c.z-P.z)*fw.z)<-0.25?1.2:0); if(d<PAX_TALK.R && sc<bd){ bd=sc; best=q; } });
   return best; }
@@ -91157,7 +91162,7 @@ const BUS_BOARD_C={ id:"bus_buyer", name:"Mrs. Clarke", model:"npcWomanB", tint:
 function _bbMake(){
   if(BUS.board) return BUS.board; if(typeof containers==="undefined" || !containers.npcMan) return null; const c=BUS_BOARD_C;
   const n=spawnNPC({ id:c.id, name:c.name, sub:"Passenger", area:"town", model:containers[c.model]?c.model:"npcWoman", tint:c.tint, height:c.h, x:player.position.x, z:player.position.z+4, face:0, watch:false, snap:false, radius:1.6,
-    interact:npc=>{ if(BUS.ride) return; paxTalkOn(npc,BUS_BOARD_C,"\u{1F68C}",RIVER.zone(player.position.x,player.position.z)?"town":"river"); } });
+    interact:npc=>{ if(npc.__vo) return voTalk(npc); if(BUS.ride) return; paxTalkOn(npc,BUS_BOARD_C,"\u{1F68C}",RIVER.zone(player.position.x,player.position.z)?"town":"river"); } });
   if(!n) return null; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){} n.carrier.setEnabled(false);
   return BUS.board={ n, st:"off", W:null, seated:false, q:{ n, c, l:null, dry:0 } }; }
 function _bbOff(){ const B=BUS.board; if(!B) return; B.st="off"; B.W=null; B.seated=false; _vbStand(B.n); try{ B.n.carrier.setEnabled(false); }catch(e){} }
@@ -91202,8 +91207,126 @@ let _vehMatteK=0;
 function _vehMatte(n){ try{ const c=n&&n.carrier; if(!c) return;
   c.getChildMeshes(false).forEach(m=>{ const mt=m.material; if(!mt || mt.__matte || mt.metallic===undefined) return;
     mt.metallic=0; mt.roughness=Math.max(mt.roughness==null?1:mt.roughness,0.8); mt.__matte=true; }); }catch(e){} }
+/* =====================================================================
+   21 dic (Giacomo: «quando scendi dal treno o bus, non sei l'unico che scende; chi scende va verso la porta di una casa
+   come gli NPC che tornano dal cafe' o ristorante»). Al capolinea scendono anche i passeggeri: sono proprio quelli che
+   hai visto seduti (nessun NPC nuovo). Si alzano, percorrono il corridoio (dal piano di sopra del bus: le scale), escono
+   dalla tua stessa porta in fila e poi:
+   · in citta': col percorso (npcPathFind) fino alla porta di una casa libera (FILLER_DOORS, una per ciascuno), ed entrano;
+   · al fiume (niente case): il vialetto e la passeggiata, e se ne vanno lontano.
+   Il veicolo aspetta che siano scesi tutti. Il loro posto si riempie di nuovo solo quando non lo stai guardando.
+   q = la voce di BUS.pax / TRN.pax (o Mrs. Clarke, BUS.board.q); q.vo = la discesa in corso.
+   ===================================================================== */
+const VO={ L:[], t:0 };
+/* quanto manca alla porta, in metri (x,y,z nel riferimento del veicolo): decide chi passa prima */
+function voRem(k,x,y,z){
+  if(k==="trn"){ const dz=Math.abs(z-TRN.DOORZ); return dz<0.15?Math.max(0,TRN.HW-x*trPlatSide()):dz+Math.abs(x)+TRN.HW; }
+  if(y<BUS.FLOOR+0.15) return Math.abs(z)<0.15?Math.max(0,x+1.75):Math.abs(z)+Math.abs(x+0.12)+1.63;
+  if(y<BUS.UP-0.05) return 6.2+Math.max(0,3.45-z);
+  return 9.5+Math.abs(z+0.2)+Math.abs(x-0.72); }
+function voPath(k,q){
+  if(k==="trn"){ const ps=trPlatSide(), F=TRN.FL, DZ=TRN.DOORZ, fz=q.c.z+q.c.f*0.32;
+    return [{ x:q.c.x,z:fz,y:F },{ x:0,z:fz,y:F },{ x:0,z:DZ,y:F },{ x:ps*(TRN.HW-0.45),z:DZ,y:F },{ x:ps*(TRN.HW+0.65),z:DZ,y:F }]; }
+  const F=BUS.FLOOR, U=BUS.UP, up=q.l.y>U-0.6, S=q.k?q.k.slice(1).split("_").map(Number):[-0.97,-2.11], sz=S[1]+0.36;
+  const low=[{ x:-0.12,z:0.0,y:F },{ x:-0.85,z:0.0,y:F },{ x:-1.75,z:0.0,y:F }];
+  return up?[{ x:S[0],z:sz,y:U },{ x:-0.02,z:sz,y:U },{ x:-0.02,z:-0.2,y:U },{ x:0.72,z:-0.2,y:U },{ x:0.76,z:0.15,y:U },{ x:0.76,z:3.45,y:F },{ x:-0.1,z:2.9,y:F }].concat(low)
+           :[{ x:S[0],z:sz,y:F },{ x:-0.12,z:sz,y:F }].concat(low); }
+function voL2W(k,x,y,z){ return k==="trn"?trL2W(x,y,z):busL2W(x,y,z); }
+function voHead(k){ return k==="trn"?trHead():busH(); }
+/* qualcuno sta ancora scendendo: porte aperte e veicolo fermo */
+function voInside(k){ return VO.L.some(v=>v.k===k && (v.st==="sit"||v.st==="aisle")); }
+function voStart(k,where){
+  const L=(k==="trn"?TRN.pax:BUS.pax)||[], all=L.slice();
+  if(k==="bus" && BUS.board && BUS.board.st==="seated") all.push(BUS.board.q);
+  all.forEach(q=>{ try{
+    const n=q.n; if(q.vo || !n || !n.carrier || n.carrier.isDisposed() || !n.__standPins || !n.__seated) return;
+    const p0=q.k?q.k.slice(1).split("_").map(Number):[q.c.x!=null?q.c.x:q.l.x,q.c.z!=null?q.c.z:q.l.z], s={ x:p0[0], z:p0[1] };          // q.k e non q.c: Priya cambia posto (busPaxNeighbour)
+    const v={ k, q, n, where, st:"sit", t:0, d:0.4+Math.random()*0.9, side:VO.L.length%2?1:-1, sit:{ pins:n.pins, hy:n.holder.position.y },
+              x:s.x, y:q.l.y, z:s.z, W:null, wait:false, tries:0, board:!!(BUS.board && q===BUS.board.q) };
+    q.vo=v; n.__vo=v; if(v.board){ BUS.board.st="out"; BUS.board.seated=false; }
+    VO.L.push(v); }catch(e){ console.warn("[scendono]",e); } }); }
+function voHome(v){ v.st="home"; v.n.__noPin=false; try{ v.n.play("Idle"); }catch(e){} try{ v.n.carrier.setEnabled(false); }catch(e){} }
+/* di nuovo seduto al suo posto (stessa posa di prima; la posizione la tiene busPaxTick/trPaxTick) */
+function voReseat(v){
+  const n=v.n, q=v.q; q.vo=null; n.__vo=null; const i=VO.L.indexOf(v); if(i>=0) VO.L.splice(i,1);
+  n.__noPin=false; try{ n.play("Idle"); }catch(e){}
+  if(v.board){ _bbOff(); return; }
+  n.pins=v.sit.pins; n.holder.position.y=v.sit.hy; n.__seated=true; try{ _applyPins(n.pins); }catch(e){} }
+function voSees(x,y,z,r){ const F=scene.frustumPlanes; if(!F || !F.length) return true; const p=new BABYLON.Vector3(x,y,z);
+  for(const f of F) if(f.dotCoordinate(p)<-r) return false; return true; }
+/* la carreggiata (x,z), strisce escluse: riquadri dei manti stradali, delle rotonde e degli attraversamenti (una volta sola) */
+let _voRd=null;
+function voRoad(x,z){
+  if(!_voRd){ const R=[], X=[], bb=(m,L,e)=>{ const b=m.getBoundingInfo().boundingBox; L.push([b.minimumWorld.x-e,b.maximumWorld.x+e,b.minimumWorld.z-e,b.maximumWorld.z+e]); };
+    scene.meshes.forEach(m=>{ const n=m.material&&m.material.name||""; if(!/^(roadm|cwm)/.test(n)) return; const p=m.getAbsolutePosition(); if(RIVER.zone(p.x,p.z)) return; m.computeWorldMatrix(true); if(n.indexOf("cwm")===0) bb(m,X,0.6); else bb(m,R,0); });
+    ROUNDABOUTS.forEach(q=>R.push([q.cx-q.rApr,q.cx+q.rApr,q.cz-q.rApr,q.cz+q.rApr])); _voRd={ R, X }; }
+  const inn=q=>x>q[0] && x<q[1] && z>q[2] && z<q[3]; return _voRd.R.some(inn) && !_voRd.X.some(inn); }
+/* dove va: tappe nel mondo */
+function voRoute(v){
+  const c=v.n.carrier.position, V=(x,z)=>new BABYLON.Vector3(x,0,z);
+  if(v.where==="river"){
+    const W=_rvZone().W, sd=v.side, end=W(sd*(95+Math.random()*60),64+Math.random()*3.4);
+    const via=v.k==="trn"?[W(TRN.O+4.65,14.5),W(TRN.O+4.65,60.5)]:[W(sd*30,39.5),W(sd*30,61)];
+    let p=null; try{ p=npcPathFind(c.x,c.z,via[0].x,via[0].z); }catch(e){}
+    return (p||[]).concat(via.concat([end]).map(q=>V(q.x,q.z))); }
+  const now=Date.now(), dd=d=>Math.hypot(d.x-c.x,d.z-c.z)+(v.k==="bus" && d.z*c.z<0?35:0);      // dal bus: prima le case dalla sua parte della strada
+  if(!v.door){ const F=FILLER_DOORS.filter(d=>now-d.used>25000).sort((a,b)=>dd(a)-dd(b)).slice(0,6); if(!F.length) return null;
+    v.door=F[Math.floor(Math.random()*F.length)]; v.door.used=now; }
+  const D=v.door, pre=V(D.x+D.nx*0.9,D.z+D.nz*0.9);
+  let p=null; try{ p=npcPathFind(c.x,c.z,pre.x,pre.z,{ max:120000, road:voRoad }); }catch(e){}
+  return p?p.concat([pre,V(D.x-D.nx*0.45,D.z-D.nz*0.45)]):null; }
+function voGo(v){
+  const n=v.n, my=v.go=(v.go||0)+1, pts=voRoute(v); v.st="walk";
+  const stop=()=>{ if(v.go!==my || v.st!=="walk") return; v.st="stay"; v.t=0; };
+  if(!pts || !pts.length){ _vbPlay(n,"Idle"); stop(); return; }
+  const again=()=>{ if(v.go!==my || v.st!=="walk") return; const D=v.door, c=n.carrier.position; if(D && Math.hypot(c.x-D.x,c.z-D.z)<2.4) return voHome(v);      // a un passo dalla porta (un vaso, il gradino): entra
+    if(++v.tries<4) voGo(v); else stop(); };
+  try{ npcWalkSeq(n,pts.map(p=>()=>p),0.3,stop,"town",()=>{ if(v.go===my && v.st==="walk") voHome(v); },
+        { detour:true, speed:1.25+Math.random()*0.15, people:true, unstick:true, onStuck:again }); }catch(e){ stop(); } }
+function voTick(dt){
+  if(!VO.L.length) return;
+  const mv=[];                                                                   // chi e' in movimento verso la porta, tu compreso
+  const pl=(k,R)=>{ if(R.ride && R.pl && !R.pl.out && (R.pst==="seated"||R.pst==="out")) mv.push({ k, me:null, x:R.pl.x, y:R.pl.y||0, z:R.pl.z, rem:voRem(k,R.pl.x,R.pl.y||0,R.pl.z) }); };
+  pl("trn",TRN); pl("bus",BUS);
+  VO.L.forEach(v=>{ if(v.st==="aisle") mv.push({ k:v.k, me:v, x:v.x, y:v.y, z:v.z, rem:voRem(v.k,v.x,v.y,v.z) }); });
+  VO.L.slice().forEach(v=>{ const n=v.n, c=n.carrier; v.t+=dt;
+    if(!c || c.isDisposed()){ VO.L.splice(VO.L.indexOf(v),1); v.q.vo=null; return; }
+    if(v.st==="sit"){
+      const w=voL2W(v.k,v.q.l.x,v.q.l.y,v.q.l.z); c.position.copyFrom(w); c.rotation.y=voHead(v.k)+v.q.dry;
+      if(v.t<v.d) return;
+      /* ci si alza quando nel corridoio c'e' posto: nessuno (tu per primo) che sta per passare davanti */
+      const P=voPath(v.k,v.q), r=voRem(v.k,P[1].x,v.y,P[1].z);
+      if(mv.some(e=>e.k===v.k && e.rem>r-0.9 && e.rem<r+1.4)) return;
+      _vbStand(n); v.y=P[0].y; v.W={ x:v.x, y:v.y, z:v.z, ry:c.rotation.y-voHead(v.k), k:0, sp:1.2, pts:P }; v.st="aisle"; v.t=0; _vbPlay(n,"Walk");
+      mv.push({ k:v.k, me:v, x:v.x, y:v.y, z:v.z, rem:voRem(v.k,v.x,v.y,v.z) }); return; }
+    if(v.st==="aisle"){
+      const r=voRem(v.k,v.x,v.y,v.z), gap=v.wait?1.05:0.85;
+      const hold=v.t<45 && mv.some(e=>e.k===v.k && e.me!==v && e.rem<r-0.01 && Math.hypot(e.x-v.x,e.y-v.y,e.z-v.z)<gap);
+      if(hold!==v.wait){ v.wait=hold; _vbPlay(n,hold?"Idle":"Walk"); }
+      const end=hold?false:_vbStep(v.W,dt); v.x=v.W.x; v.y=v.W.y; v.z=v.W.z;
+      const w=voL2W(v.k,v.x,v.y,v.z), hw=v.k==="trn"?TRN.HW:BUS.HW;
+      if(Math.abs(v.x)>hw){ const g=_pedGroundY(w.x,w.z); v.gy=v.gy==null?w.y:v.gy+(g-v.gy)*Math.min(1,10*dt); w.y=v.gy; }                    // fuori: il piede sul marciapiede
+      c.position.copyFrom(w); const ry=voHead(v.k)+v.W.ry; c.rotation.y+=(tlAngTo(c.rotation.y,ry)-c.rotation.y)*Math.min(1,9*dt); n.baseYaw=ry;
+      if(end) voGo(v); return; }
+    if(v.st==="walk" || v.st==="stay"){
+      const P=player.position, d=Math.hypot(c.position.x-P.x,c.position.z-P.z), D=v.door;
+      if(D && Math.hypot(c.position.x-D.x,c.position.z-D.z)<1.3) return voHome(v);                    // alla porta: entra (come chi esce dal diner)
+      if(d>110 || (v.where==="river" && d>PED_CULL)) return voHome(v);
+      if(v.st==="stay"){ if(v.t>0.3) _vbPlay(n,"Idle"); if(v.t>240 || (d>12 && !voSees(c.position.x,c.position.y+1,c.position.z,1.2))) voHome(v); }
+      return; } });
+  /* i posti si riempiono di nuovo solo se il veicolo e' lontano o fuori dalla vista, e tu non sei a bordo */
+  VO.t-=dt; if(VO.t>0) return; VO.t=0.5;
+  VO.L.filter(v=>v.st==="home").forEach(v=>{ const R=v.k==="trn"?TRN:BUS; if(v.board) return voReseat(v);
+    if(R.ride) return; const r=v.k==="trn"?TRN.cars[0].root:BUS.root, p=r.position;
+    if(!r.isEnabled() || Math.hypot(p.x-player.position.x,p.z-player.position.z)>60 || !voSees(p.x,p.y+1.5,p.z,8)) voReseat(v); }); }
+/* se gli parli mentre se ne va */
+function voTalk(n){ const v=n.__vo; if(!v || BUS.ride || TRN.ride) return; const town=v.where==="town";
+  DialogueBox.open({ npc:n, icon:v.k==="trn"?"\u{1F686}":"\u{1F68C}", sub:"Passenger", autoSpeak:true,
+    text:town?"That was a nice trip! I'm going home now. See you!":"Here we are! I'm going for a walk by the river. See you!",
+    italian:town?"È stato un bel viaggio! Adesso vado a casa. Ci vediamo!":"Eccoci! Vado a fare una passeggiata lungo il fiume. Ci vediamo!",
+    buttons:[{ label:"\u{1F44B} Bye! Have a nice day!", cls:"primary", act:()=>{} }] }); }
 function busPaxTick(){ if(!BUS.pax) return; const h=busH(), on=BUS.root.isEnabled(); if((_vehMatteK++)%30===0) BUS.pax.forEach(q=>_vehMatte(q.n));
-  for(const q of BUS.pax){ const c=q.n.carrier; if(c.isEnabled()!==on) c.setEnabled(on); if(!on) continue;
+  for(const q of BUS.pax){ if(q.vo) continue; const c=q.n.carrier; if(c.isEnabled()!==on) c.setEnabled(on); if(!on) continue;
     const w=busL2W(q.l.x,q.l.y,q.l.z); c.position.copyFrom(w); c.rotation.y=h+q.dry; } }
 function busTick(){
   if(!BUS.built) return;
@@ -91232,7 +91355,7 @@ function busTick(){
       const want=dd<0.6||dd>tc.tot-3?2.5:2.5*Math.max(0,Math.min(1,(12-dd)/10));
       busPull(want,dt);
       if((dd<0.6||dd>tc.tot-3) && tc.cv<0.3 && (!BUS.pst||BUS.pst==="seated")){ BUS.call=null; BUS.st="town-stop"; BUS.dwell=0; BUS.go=false; tc.arrived=true;
-        if(BUS.ride){ busDoors("m",true); busAnnounce("Town Centre. High Street.","Fermata: centro, High Street. Si scende dalla porta in mezzo."); setTimeout(()=>busAlight("town"),900); }
+        if(BUS.ride){ busDoors("m",true); busAnnounce("Town Centre. High Street.","Fermata: centro, High Street. Si scende dalla porta in mezzo."); voStart("bus","town"); setTimeout(()=>busAlight("town"),900); }
         else { busDoors("f",true); } } }   /* 17 dic (Giacomo: «si interrompe, toglilo e basta»): niente piu' «This is the R1 to...» */
     else if(BUS.pass){ BUS.pass.d+=Math.max(0,tc.cv*TRAFFIC_SPEED*dt); busPull(2.5*Math.max(0,1-BUS.pass.d/14),dt); if(BUS.pass.d>16){ BUS.pass=null; tc.ovo=0; tc.ovR=null; } }
     /* verso il fiume: al lato sud-ovest di J3 si stacca sulla rampa */
@@ -91247,7 +91370,7 @@ function busTick(){
   else if(BUS.st==="town-stop"){
     tc.ovLat=0; const D=busStopDisp("town"); if(D) D.set("now"); BUS.dwell+=dt;
     if(!BUS.go && !BUS.pst){ if(atTownStop() && riverOpen() && !BUS.ride && open && BUS.dwell>1.0 && busSayDone()) busBoard("town"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>9) BUS.go=true; }
-    if(BUS.go) busLeaveStop(); }
+    if(BUS.go && !voInside("bus")) busLeaveStop(); }
   else if(BUS.st==="town-leaving"){ tc.ovLat=0; BUS.dwell+=dt; if(BUS.dwell>1.4){ tc.stopS=null; tc.arrived=false; BUS.st="loop"; BUS.pass={ d:0 }; } }
   /* ---------- sulla rampa (andata: dalla rotonda alla galleria; ritorno: dalla galleria alla rotonda) ---------- */
   else if(BUS.st==="ramp"){
@@ -91289,7 +91412,7 @@ function busTick(){
     const a=busPathAt(P,P.s), b=busPathAt(P,Math.min(P.tot,P.s+1.5)), a0=busPathAt(P,Math.max(0,P.s-1.5));
     busPlace(a.x,a.z,Math.atan2(b.x-a0.x,b.z-a0.z),dt);
     if(P.end==="bay" && left<0.02){ BUS.v=0; BUS.st="bay"; BUS.dwell=0; busBlind("Town Centre");
-      if(BUS.ride){ busDoors("m",true); busAnnounce("Riverside. This bus terminates here. Please take all your belongings with you.","Capolinea: il fiume. Si scende dalla porta in mezzo."); setTimeout(()=>busAlight("river"),1100); }
+      if(BUS.ride){ busDoors("m",true); busAnnounce("Riverside. This bus terminates here. Please take all your belongings with you.","Capolinea: il fiume. Si scende dalla porta in mezzo."); voStart("bus","river"); setTimeout(()=>busAlight("river"),1100); }
       else { busDoors("f",true); } }
     if(P.end==="road" && left<0.02){ BUS.st="road"; BUS.dir=-1; BUS.p=40; BUS.laneO=BUS.laneT=3; } }
   /* ---------- fermo al capolinea del fiume ---------- */
@@ -91297,7 +91420,7 @@ function busTick(){
     const D=busStopDisp("river"); if(D) D.set("now");
     BUS.dwell+=dt;
     if(!BUS.go && !BUS.pst){ if(atRiverStop() && !BUS.ride && BUS.dwell>1.0 && busSayDone()) busBoard("river"); else if(!BUS.ride && !BUS.leaveAt && BUS.dwell>55) BUS.go=true; }
-    if(BUS.go){ BUS.goT=(BUS.goT||0)+dt; if(BUS.doors.tf||BUS.doors.tm){ busDoors("f",false); busDoors("m",false); }
+    if(BUS.go && !voInside("bus")){ BUS.goT=(BUS.goT||0)+dt; if(BUS.doors.tf||BUS.doors.tm){ busDoors("f",false); busDoors("m",false); }
       if(BUS.goT>1.6 && _htBusTry()){ BUS.go=false; BUS.goT=0; BUS.st="lot"; BUS.path=busDepPath(); BUS.path.end="road"; BUS.v=0; } } }
   /* ---------- in citta' quando il bus e' altrove ---------- */
   /* il bus non e' al fiume e qualcuno aspetta la': arriva dall'autostrada */
@@ -91372,7 +91495,7 @@ function busPickSeat(){ const L=[], busy=(BUS.pax||[]).map(q=>q.k);
 /* v664e (Giacomo: «devono essere quelli vicini»): una passeggera di sopra (Priya) si mette vicino al tuo posto, dall'altra
    parte del corridoio o nella fila davanti: mentre sali le scale (non la vedi spostarsi) */
 function busPaxNeighbour(){
-  const q=(BUS.pax||[]).find(x=>x.c && x.c.name==="Priya"); if(!q || !BUS.seat) return;
+  const q=(BUS.pax||[]).find(x=>x.c && x.c.name==="Priya"); if(!q || q.vo || !BUS.seat) return;
   const s=BUS.seat, busy=(BUS.pax||[]).filter(x=>x!==q).map(x=>x.k), rows=[-4.45,-3.67,-2.89,-2.11,1.79,2.57,3.35];
   const cand=[{ x:-s.x, z:s.z },{ x:s.x, z:s.z+0.78 },{ x:-s.x, z:s.z+0.78 },{ x:s.x, z:s.z-0.78 },{ x:-s.x, z:s.z-0.78 }]
     .filter(c=>rows.some(r=>Math.abs(r-c.z)<0.01) && busy.indexOf("U"+c.x.toFixed(2)+"_"+c.z.toFixed(2))<0);
@@ -91477,7 +91600,7 @@ function busAlight(where){
     busRideEnd();
     if(where==="river") toast("\u{1F30A} The river! Walk to the promenade · Per tornare: siediti alla pensilina (P)",5200);
     else toast("\u{1F3D9}️ Back in town! · Sei sceso alla fermata della High Street",4200);
-    setTimeout(()=>{ busDoors("m",false); },1500); }); }
+    const shut=()=>{ if(voInside("bus")) setTimeout(shut,500); else busDoors("m",false); }; setTimeout(shut,1500); }); }   // 21 dic: la porta aspetta chi scende dopo di te
 function busRideEnd(){
   BUS.ride=false; BUS.pst=null; BUS.q=null; BUS.walk=null; BUS.dest=null;
   try{ playAvatarAnim(IDLE_ANIM); }catch(e){}
@@ -92436,6 +92559,7 @@ function trArrive(where){
   trDoors(true);
   trAnnounce(where==="river"?"Riverside. This train terminates here. Please take all your belongings with you, and mind the gap.":"Town Centre, Central Station. This train terminates here. Please mind the gap.",
              where==="river"?"Capolinea: il fiume. Prendi le tue cose e attento al gradino.":"Capolinea: Central Station. Attento al gradino.");
+  voStart("trn",where);
   setTimeout(()=>trAlight(where),1600); }
 function trAlight(where){
   if(!TRN.ride || TRN.pst==="out") return;
@@ -92449,7 +92573,7 @@ function trAlight(where){
     if(off) toast("\u{1F3AB} You got off: your ticket is still valid for the next train. · Sei sceso: il biglietto vale per il prossimo treno.",5200);
     else if(where==="river") toast("\u{1F30A} Riverside! Follow the path to the promenade · Per tornare: biglietto alla macchinetta e pulsante della porta",5600);
     else toast("\u{1F3D9}️ Back at Central Station! · Sei tornato in centro",4200);
-    setTimeout(()=>{ if(TRN.ride) return; trDoors(false); setTimeout(()=>{ if(!TRN.ride && TRN.st==="arr") trPark(where); },3200); },2200); }); }
+    const shut=()=>{ if(TRN.ride) return; if(voInside("trn")){ setTimeout(shut,500); return; } trDoors(false); setTimeout(()=>{ if(!TRN.ride && TRN.st==="arr") trPark(where); },3200); }; setTimeout(shut,2200); }); }
 /* prima della partenza si puo' scendere: il biglietto resta valido per un altro treno */
 function trGetOff(){ if(!TRN.ride || TRN.st!=="wait" || TRN.pst!=="seated") return;
   TRN.keepTk=TRN.ticket; TRN.st="idle"; TRN.q=null; TRN.getOff=true; try{ DialogueBox.close(); }catch(e){}
@@ -92549,9 +92673,10 @@ function trPax(){
   TRN_PAX.forEach((c,i)=>{ try{
     const S=trL2W(c.x,TRN.FL,c.z), face=h+(c.f>0?0:Math.PI);
     const n=spawnNPC({ id:"trn_pax"+i, name:c.name, sub:"Passenger", area:"town", model:containers[c.model]?c.model:"npcMan", tint:c.tint, height:c.h, kid:c.kid, x:S.x, z:S.z, face, watch:false, snap:false, radius:1.4,
-      interact:npc=>{ if(TRN.ride) return; DialogueBox.open({ npc, icon:"\u{1F686}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
+      interact:npc=>{ if(npc.__vo) return voTalk(npc); if(TRN.ride) return; DialogueBox.open({ npc, icon:"\u{1F686}", sub:"Passenger", autoSpeak:true, text:c.en, italian:c.it, buttons:[{ label:"Have a nice trip!", cls:"primary", act:()=>{} }] }); } });
     if(!n) return; n.__paxLook=true; try{ _pkNoLabel(n); }catch(e){}
     n.carrier.position.y=S.y; n.carrier.computeWorldMatrix(true);
+    n.__standPins=n.pins; n.__holderY=n.holder.position.y;                          // per alzarsi e scendere (voStart)
     npcSitAt(n,S.x,S.z,face,S.y+TRN.SEATH,S.y,TRN.HIPB);
     TRN.pax.push({ n, l:trW2L(n.carrier.position), dry:n.carrier.rotation.y-h, c });
   }catch(e){ console.warn("[train] passeggero",e); } }); }
@@ -92592,7 +92717,7 @@ function trPeerOk(t){
 function trPeerW(x,z){ const W=trL2W(x,TRN.FL,z); return { x:W.x, y:W.y, z:W.z, h:trHead() }; }
 function trPaxTick(dt){ if(!TRN.pax) return; const h=trHead(), on=TRN.cars[0].root.isEnabled();
   if((_vehMatteK++)%30===0){ TRN.pax.forEach(q=>_vehMatte(q.n)); if(TRN.cond) _vehMatte(TRN.cond.n); }
-  for(const q of TRN.pax){ const c=q.n.carrier; if(c.isEnabled()!==on) c.setEnabled(on); if(!on) continue;
+  for(const q of TRN.pax){ if(q.vo) continue; const c=q.n.carrier; if(c.isEnabled()!==on) c.setEnabled(on); if(!on) continue;
     c.position.copyFrom(trL2W(q.l.x,q.l.y,q.l.z)); c.rotation.y=h+q.dry; }
   trCondTick(dt,h); }
 /* il controllore: entra dal vestibolo, cammina nel corridoio fino al tuo tavolo, si gira verso di te, controlla il
