@@ -339,10 +339,22 @@
   P.docente = function(){
     try{ return typeof Student !== "undefined" && !!Student.teacher; }catch(e){ return false; }
   };
+  /* 22 dic (Giacomo: mezza classe fuori dalla sfida): chi apre il gioco parte
+     dalla copia in cache, cioe' dalla versione vecchia. Se la nuova arriva
+     mentre e' davanti alla richiesta del codice (all'avvio, o dopo essere
+     uscito), e non ha scritto niente, si ricarica: nessuna partita in corso, nessun avviso. */
+  P.nuovaAllIngresso = function(){
+    try{ var c = document.getElementById("lg-code");
+      if(Student.code) P.giri = 5;                             // qualcuno ha giocato: quando esce, 10 s per finire di salvare
+      if(!loginPending || !c || c.value) return;
+      if(P.giri > 0){ P.giri--; return; }
+      if(sessionStorage.getItem("et_ricaricata")) return;      // una volta sola: mai un giro di ricariche
+      sessionStorage.setItem("et_ricaricata","1"); location.reload(); }catch(e){}
+  };
   P.avvisaDocente = function(){
     if(P.aggiornamento && P.docente()) P.mostraAggiornamento();
   };
-  setInterval(function(){ if(P.aggiornamento) P.avvisaDocente(); }, 2000);
+  setInterval(function(){ if(P.aggiornamento){ P.avvisaDocente(); P.nuovaAllIngresso(); } }, 2000);
   P.mostraAggiornamento = function(){
     if(document.getElementById("et-upd")) return;
     var go = function(){
@@ -1061,6 +1073,8 @@
   .sf-r b{flex:1;overflow-wrap:anywhere;} .sf-r .sf-m{font-size:22px;width:28px;text-align:center;} .sf-r.io{background:rgba(232,176,75,.35);}
   @media (pointer:coarse) and (max-height:520px){ #sfida-card{top:8px;width:clamp(280px,calc(100vw - 530px),440px);max-height:calc(100vh - 16px);padding:10px 14px 12px;}
     #sfida-card .sf-t{font-size:18px;margin:2px 0 5px;} .sf-en{font-size:15px;} .sf-r{padding:3px 8px;font-size:15px;} #sfida-card .qm-btn{margin-top:8px;} }
+  #sfida-card .sf-b{display:block;margin:10px auto 0;border:none;border-radius:12px;padding:10px 18px;background:var(--signal);color:#fff;font:800 15px/1.1 system-ui,sans-serif;cursor:pointer;}
+  #sfida-card .sf-b.due{background:rgba(29,42,50,.1);color:var(--ink);padding:8px 16px;font-size:13.5px;}
   @media (max-width:640px){ #sfida-card{top:150px;max-height:calc(100vh - 170px);} }   /* sotto il tasto delle stelle, col conto alla rovescia */
   /* 💷 5 dic 2026: il saldo accanto alle stelle (un tocco apre «My money»);
      il «+50p» sale e svanisce quando si guadagna o si spende */
@@ -73161,6 +73175,18 @@ function openGraduatoriaPanel(){
    cloud con gli altri progressi. ⚠️ Non «totale alla fine meno totale
    all'inizio»: la fusione col cloud puo' alzare il totale con stelle fatte
    ieri su un altro dispositivo, e vincerebbe chi si e' solo sincronizzato.
+   CHI E' RIMASTO FUORI (22 dic: «se rimane qualche alunno fuori, tipo meta'
+   classe, me lo devi segnalare in modo che gli possa inserire io subito»).
+   Causa principale: il service worker apre la copia in cache, quindi chi non
+   giocava da prima dell'ultimo aggiornamento gioca con una versione vecchia,
+   che della sfida non sa niente. Percio':
+     · chi riceve la sfida RISPONDE, scrivendo __sfida["s"+t0]=0 nei suoi
+       progressi: nodo assente = non ci e' entrato;
+     · SFIDA_APPELLO dopo il lancio il gioco del docente fa l'appello e mostra
+       i nomi, distinguendo chi sta giocando da chi non risulta collegato;
+     · «Inserisci» scrive ins/<impronta> = stelle totali di partenza: da li'
+       le sue stelle si contano come totale meno partenza, l'unica cosa che
+       anche una versione vecchia manda nel cloud.
    CHI FA LA GRADUATORIA: il gioco del docente (solo lui puo' leggere i
    progressi di tutti), SFIDA_RACCOLTA dopo la fine, per lasciare il tempo
    all'ultimo salvataggio. Se in quel momento e' chiuso, la fa appena il
@@ -73171,6 +73197,8 @@ function openGraduatoriaPanel(){
    ===================================================================== */
 const SFIDA_AVVISO=120000;            // ms fra «chiudi» e la fine
 const SFIDA_RACCOLTA=10000;           // ms fra la fine e la lettura delle stelle
+const SFIDA_APPELLO=20000;            // ms fra il lancio e il primo appello
+const SFIDA_GIOCA=40*60000;           // salvataggio piu' recente di cosi' = sta giocando
 const SFIDA_DURATA=12*3600000;        // una sfida mai chiusa si spegne da sola
 const SFIDA_MSG={ en:"Today's challenge: earn as many stars as you can! The top three win.",
                   it:"La sfida di oggi: guadagna più stelle che puoi! Vincono i primi tre." };
@@ -73199,7 +73227,7 @@ const Sfida=(function(){
   const nodi=Object.create(null);     // classe -> nodo della sfida (null = nessuna)
   const ascolti=Object.create(null);  // classe -> ascoltaRamo
   const conclude=Object.create(null); // classe -> { t, err }: graduatoria in corso o fallita
-  let chi="", cls="", spinta=0;
+  let chi="", cls="", spinta=0, risposto=0;
   let carta=null;                     // { id, ms, voce, visto, t }
   const ora=()=>Date.now()+SRV.off;
   const idDi=n=>"s"+n.t0;
@@ -73249,7 +73277,7 @@ const Sfida=(function(){
       if(!n.fine) return testa;
       const r=n.fine-ora(); ult=ult||r>0; return testa+(r>0?" · "+mmss(r):" · ⏳"); };
     if(sonoAlunno() && nodi[cls]) t=una(nodi[cls], "\u{1F3C6} "+mie(nodi[cls]));
-    else if(sonoDocente()) t=Object.keys(nodi).map(function(c){ return una(nodi[c], "\u{1F3C6} "+c); }).filter(Boolean).join("  ");
+    else if(sonoDocente()) t=Object.keys(nodi).map(function(c){ return una(nodi[c], "\u{1F3C6} "+c+quanti(c)); }).filter(Boolean).join("  ");
     let e=document.getElementById("sfida-n");
     if(!t){ if(e) e.remove(); return; }
     if(!e){ e=document.createElement("span"); e.id="sfida-n"; e.title="Challenge of the day"; b.insertBefore(e,b.firstChild); }
@@ -73317,15 +73345,25 @@ const Sfida=(function(){
   function ultimaSpinta(n, k){
     const c=chi;
     Sincro.spingi().then(function(ok){
-      if(!ok && k<6 && chi===c && nodi[cls]===n && !n.podio) setTimeout(function(){ ultimaSpinta(n,k+1); },1500);
+      if(!ok && k<6 && chi===c && nodi[cls] && nodi[cls].t0===n.t0 && !nodi[cls].podio) setTimeout(function(){ ultimaSpinta(n,k+1); },1500);
     }, function(){});
+  }
+
+  /* ---- alunno: «ci sono» (vedi l'appello del docente) ---------------------- */
+  function rispondi(n, k){
+    const c=chi;
+    const a=Sync.get("et_progress",{})||{}, s=a.__sfida||{};
+    if(s[idDi(n)]===undefined){ s[idDi(n)]=0; a.__sfida=s; Sync.set("et_progress",a); }
+    const ancora=function(){ if(chi!==c || !nodi[cls] || nodi[cls].t0!==n.t0) return;
+      if(k<8) setTimeout(function(){ rispondi(n,k+1); },2000); else risposto=0; };      // poi ricomincia il battito
+    Sincro.spingi().then(function(ok){ if(!ok) ancora(); }, ancora);
   }
 
   /* ---- il battito --------------------------------------------------------- */
   function tick(){
     const al=sonoAlunno(), pr=sonoDocente(), c=al?normClasse(Student.cls):"", id=pr?"DOC":(al?Student.code:"");
     if(id!==chi || c!==cls){                                   // e' entrato qualcun altro (o e' arrivata la classe)
-      Object.keys(ascolti).forEach(molla); chiudiCarta(); chi=id; cls=c; }
+      Object.keys(ascolti).forEach(molla); chiudiCarta(); chi=id; cls=c; risposto=0; }
     if(al){
       ascolta(cls);
       const n=nodi[cls];
@@ -73333,6 +73371,8 @@ const Sfida=(function(){
         if(n.fine && !visto(n,"avv")) cartaAvviso(n);
         else if(!n.fine && !visto(n,"msg") && !(carta && carta.t0===n.t0)) cartaInizio(n);
       }
+      if(n && attiva(n) && Sincro.pronti && risposto!==n.t0){ risposto=n.t0;
+        setTimeout(function(){ rispondi(n,0); }, Math.random()*2500); }          // non tutta la classe nello stesso istante
       if(n && n.fine && !n.podio && ora()>=n.fine && !scaduta(n) && spinta!==n.t0){ spinta=n.t0;
         if(ora()-n.fine<60000){ if(carta && carta.t0) chiudiCarta(); toast("⏱️ Time's up! The results are coming…"+(yrEnglish()?"":" · Tempo scaduto! Arrivano i risultati…"),8000); }
         setTimeout(function(){ ultimaSpinta(n,0); }, Math.random()*1500); }
@@ -73340,7 +73380,8 @@ const Sfida=(function(){
     } else if(pr){
       lista().forEach(ascolta);
       Object.keys(nodi).forEach(function(k){ const n=nodi[k]; if(!n) return;
-        if(n.fine && !n.podio && ora()>=n.fine+SFIDA_RACCOLTA && !conclude[k]) concludi(k,n); });
+        if(n.fine && !n.podio && ora()>=n.fine+SFIDA_RACCOLTA && !conclude[k]) concludi(k,n);
+        else if(attiva(n)) appelloTick(k,n); });
     }
     cartaTick(); hud();
   }
@@ -73360,23 +73401,101 @@ const Sfida=(function(){
   }
   /* ⚠️ si legge SOLO la foglia di ogni alunno: scaricare tutti i progressi
      della scuola a ogni aggiornamento peserebbe sul traffico del mese */
+  const foglia=(code,k)=>Cloud.leggi(ET_PROGRESS+code+k, 9000).then(function(r){ if(!r.risposto) throw new Error(r.motivo); return r.val; });
+  const numero=v=>v===null?null:(Number(v)||0);
   function classifica(c, n){
     return alunni(c).then(function(L){
       return Promise.all(L.map(function(a){
-        return Cloud.leggi(ET_PROGRESS+a.code+"/dati/et_progress/__sfida/"+idDi(n), 9000).then(function(r){
-          if(!r.risposto) throw new Error(r.motivo);
-          return { code:a.code, intero:a.intero, nome:a.nome, s:Number(r.val)||0 }; }); }));
+        const imp=Presenza.impronta(a.code), ins=(n.ins && n.ins[imp]!==undefined)?Number(n.ins[imp]):null;
+        const x={ code:a.code, intero:a.intero, nome:a.nome, imp:imp, ins:ins, dentro:false, tot:null, agg:null, s:0 };
+        return foglia(a.code,"/dati/et_progress/__sfida/"+idDi(n)).then(function(v){
+          x.dentro=v!==null; x.s=Number(v)||0;
+          if(x.dentro && ins===null) return x;
+          /* fuori, o inserito a mano: servono il totale e l'ultimo salvataggio */
+          return Promise.all([ foglia(a.code,"/dati/et_progress/__stars/tot"), foglia(a.code,"/agg") ]).then(function(z){
+            x.tot=numero(z[0]); x.agg=numero(z[1]);
+            if(ins!==null && ins>=0 && x.tot!==null) x.s=Math.max(x.s, x.tot-ins);
+            return x; }); }); }));
     }).then(function(R){
       R.sort(function(a,b){ return (b.s-a.s) || a.intero.localeCompare(b.intero,"it"); });
       let p=0, prec=null; R.forEach(function(x,i){ if(x.s!==prec){ p=i+1; prec=x.s; } x.p=p; });   // pari merito = stesso posto
       return R; });
   }
+
+  /* ---- L'APPELLO: chi e' dentro, chi gioca ma e' fuori, chi non si vede ---- */
+  const appello=Object.create(null);  // classe -> { t0, R, t, corso, avv, primo }
+  function appelloDi(c,n){ let A=appello[c]; if(!A || A.t0!==n.t0) A=appello[c]={ t0:n.t0, R:null, t:0, corso:false, avv:{}, primo:true }; return A; }
+  /* le stelle totali al lancio: chi viene inserito dopo parte da li' */
+  function fotografa(c, t0){
+    alunni(c).then(function(L){ return Promise.all(L.map(function(a){
+      return Promise.all([ foglia(a.code,"/dati/et_progress/__stars/tot"), foglia(a.code,"/agg") ]).then(function(z){ return [Presenza.impronta(a.code), numero(z[0]), numero(z[1])]; }); })); })
+    .then(function(F){ const b={}; F.forEach(function(f){ if(f[1]!==null) b[f[0]]=[f[1], f[2]||0]; });
+      const T=Sync.get("et_sfida_base",{})||{}; T[c]={ t0:t0, b:b }; Sync.set("et_sfida_base",T); }).catch(function(){});   // senza foto si parte dal totale di quando lo si inserisce
+  }
+  function fotoDi(c,n,imp){ const T=(Sync.get("et_sfida_base",{})||{})[c]; return (T && T.t0===n.t0 && T.b[imp]) || null; }
+  function gruppi(c,n){
+    const A=appello[c]; if(!A || A.t0!==n.t0 || !A.R) return null;
+    const vis={}; try{ if(Presenza.stato().acceso) Presenza.elenco().forEach(function(o){ if(o.key) vis[o.key]=1; }); }catch(e){}
+    const g={ dentro:[], fuori:[], assenti:[] };
+    A.R.forEach(function(x){
+      if(x.dentro || x.ins!==null || (n.ins && n.ins[x.imp]!==undefined)){ g.dentro.push(x); return; }
+      const f=fotoDi(c,n,x.imp), gioca=!!vis[x.imp] || (x.agg!==null && (Math.abs(ora()-x.agg)<SFIDA_GIOCA || (f && x.agg!==f[1])));
+      (gioca?g.fuori:g.assenti).push(x); });
+    ["dentro","fuori","assenti"].forEach(function(k){ g[k].sort(function(a,b){ return a.intero.localeCompare(b.intero,"it"); }); });
+    return g;
+  }
+  function quanti(c){ const n=nodi[c], g=n && gruppi(c,n); return g ? " "+g.dentro.length+"/"+(g.dentro.length+g.fuori.length+g.assenti.length) : ""; }
+  function appelloTick(c,n){
+    const A=appelloDi(c,n), eta=ora()-n.t0;
+    if(eta<SFIDA_APPELLO) return;
+    if(Date.now()-A.t>(eta<5*60000?15000:30000)) appelloFa(c,n);
+  }
+  function appelloFa(c,n){
+    const A=appelloDi(c,n); if(A.corso) return; A.corso=true; A.t=Date.now();
+    classifica(c,n).then(function(R){ A.corso=false; if(!nodi[c] || nodi[c].t0!==n.t0) return;
+      A.R=R;
+      /* inserito prima che avesse mai salvato: si parte dal suo primo totale */
+      R.forEach(function(x){ if(x.ins!==null && x.ins<0 && x.tot!==null) Cloud.scrivi(nodo(c,"ins/"+x.imp), x.tot); });
+      if(sel===c){ righe=R; tabella(""); }
+      if(attiva(nodi[c]) && ora()-n.t0>=SFIDA_APPELLO) segnala(c,nodi[c],A);
+      hud(); },
+      function(e){ A.corso=false; if(sel===c) tabella(ccSpiega(e.message)); });
+  }
+  const nomi=X=>X.map(function(x){ return esc(_maiuscole(x.intero)); }).join(", ");
+  function segnala(c,n,A){
+    const g=gruppi(c,n); if(!g) return;
+    const nuovi=g.fuori.filter(function(x){ return !A.avv[x.imp]; }), primo=A.primo; A.primo=false;
+    g.fuori.forEach(function(x){ A.avv[x.imp]=1; });
+    if(primo && !g.fuori.length && !g.assenti.length){ toast("✅ Sfida "+c+": tutti dentro ("+g.dentro.length+")",5000); return; }
+    if(!nuovi.length && !(primo && g.assenti.length)) return;
+    if(sel===c && document.getElementById("sf-chi")){ toast("⚠️ Sfida "+c+": "+(g.fuori.length+g.assenti.length)+" alunni non sono dentro",6000); return; }   // i nomi sono gia' nel pannello
+    const el=mostra({ t0:n.t0, ey:"\u{1F3C6} Sfida del giorno · "+esc(c), t:nuovi.length?"⚠️ "+(g.fuori.length===1?"Un alunno gioca ma è fuori":g.fuori.length+" alunni giocano ma sono fuori"):"Dentro "+g.dentro.length+" su "+(g.dentro.length+g.assenti.length),
+      b:(g.fuori.length?"<div class=\"sf-en\">"+nomi(g.fuori)+"</div><button type=\"button\" class=\"sf-b\" data-a=\"ins\">Inserisci "+(g.fuori.length===1?"subito":"tutti e "+g.fuori.length)+"</button>":"")
+        +(g.assenti.length?"<div class=\"sf-s\">Non risultano in gioco: "+nomi(g.assenti)+"</div>":"")
+        +"<button type=\"button\" class=\"sf-b due\" data-a=\"apri\">Vedi e scegli</button>", btn:"OK" });
+    el.querySelectorAll("[data-a]").forEach(function(b){ b.onclick=function(){ chiudiCarta();
+      if(b.getAttribute("data-a")==="apri"){ sel=c; apri(); } else inserisci(c, g.fuori.map(function(x){ return x.imp; })); }; });
+  }
+  function inserisci(c, L){
+    const n=nodi[c], A=appello[c]; if(!n || n.podio || !A || !A.R) return;
+    const o={};
+    A.R.forEach(function(x){ if(L.indexOf(x.imp)<0 || x.dentro || (n.ins && n.ins[x.imp]!==undefined)) return;
+      /* giocava gia' al lancio: contano anche le stelle fatte da allora */
+      const f=fotoDi(c,n,x.imp);
+      o[x.imp]=(f && n.t0-f[1]<SFIDA_GIOCA)?f[0]:(x.tot===null?-1:x.tot); });
+    const q=Object.keys(o).length; if(!q) return;
+    Cloud.aggiorna(nodo(c,"ins"), o).then(function(w){
+      if(!w.scritto){ err=ccSpiega(w.motivo); disegna(); toast("⚠️ Non inseriti: riprova dal pannello della sfida",6000); return; }
+      toast("✅ Sfida "+c+": "+(q===1?"alunno inserito":q+" alunni inseriti"),4000); appelloFa(c, nodi[c]||n); });
+  }
+
   function concludi(c, n, k){
     k=k||0; conclude[c]={ err:"" };
+    if(nodi[c] && nodi[c].t0===n.t0) n=nodi[c];          // con gli ultimi inseriti
     classifica(c,n).then(function(R){
       const con=R.filter(function(x){ return x.s>0; });
       const pod={ t:ora(), n:con.length, r:con.filter(function(x){ return x.p<=3; })
-        .map(function(x){ return { p:x.p, k:Presenza.impronta(x.code), n:x.nome, s:x.s }; }) };
+        .map(function(x){ return { p:x.p, k:x.imp, n:x.nome, s:x.s }; }) };
       if(!nodi[c] || nodi[c].t0!==n.t0){ delete conclude[c]; return; }        // annullata nel frattempo
       return Cloud.scrivi(nodo(c,"podio"), pod).then(function(w){ if(!w.scritto && !(nodi[c] && nodi[c].podio)) throw new Error(w.motivo);
         delete conclude[c];
@@ -73414,18 +73533,30 @@ const Sfida=(function(){
     const c=document.getElementById("sf-tempo"); if(c && n) c.textContent=n.fine?mmss(n.fine-ora()):Math.floor((ora()-n.t0)/60000)+" min";
     if(n && fase(n)!=="no" && Date.now()-righeT>10000 && !(righe && fase(n)==="finita")) rileggi(n);
   }
-  function rileggi(n){
-    righeT=Date.now(); const c=sel;
-    classifica(c,n).then(function(R){ if(sel!==c || nodi[c]!==n) return; righe=R; tabella(""); },
-      function(e){ if(sel===c) tabella(ccSpiega(e.message)); });
+  function rileggi(n){ righeT=Date.now(); appelloFa(sel,n); }
+  function tabellaChi(){
+    const e=document.getElementById("sf-chi"), n=nodi[sel]; if(!e || !n) return;
+    const g=gruppi(sel,n);
+    if(!g || ora()-n.t0<SFIDA_APPELLO){ e.innerHTML="<small style=\"opacity:.7\">\u{1F50E} controllo chi è dentro…</small>"; return; }
+    const elenco=(X)=>X.map(function(x){ return "<div style=\"display:flex;align-items:center;gap:8px;padding:3px 0\"><span style=\"flex:1\">"+esc(x.intero)+"</span><button type=\"button\" class=\"qm-btn\" data-ins=\""+x.imp+"\" style=\"padding:5px 12px\">Inserisci</button></div>"; }).join("");
+    const tot=g.dentro.length+g.fuori.length+g.assenti.length;
+    e.innerHTML="<div>✅ Nella sfida: <b>"+g.dentro.length+" su "+tot+"</b></div>"
+      +(g.fuori.length?"<div style=\"margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(224,103,58,.16)\"><b>⚠️ Giocano ma sono fuori ("+g.fuori.length+")</b>"+elenco(g.fuori)
+        +(g.fuori.length>1?"<button type=\"button\" class=\"qm-btn primary\" data-ins=\"*\" style=\"margin-top:6px\">Inserisci tutti e "+g.fuori.length+"</button>":"")
+        +"<div style=\"margin-top:6px\"><small>Di solito hanno il gioco aperto in una versione vecchia. Inseriti da te, le loro stelle contano; per vedere anche messaggi e podio devono chiudere e riaprire il gioco.</small></div></div>":"")
+      +(g.assenti.length?"<div style=\"margin-top:8px;padding:8px 10px;border-radius:10px;background:#0000000d\"><b>Non risultano in gioco ("+g.assenti.length+")</b>"+elenco(g.assenti)
+        +"<div style=\"margin-top:6px\"><small>Se uno di loro sta giocando, è entrato come ospite o senza essere riconosciuto: fallo uscire e rientrare col suo codice, entra nella sfida da solo.</small></div></div>":"");
+    e.querySelectorAll("[data-ins]").forEach(function(b){ b.onclick=function(){ const k=b.getAttribute("data-ins"); b.disabled=true;
+      inserisci(sel, k==="*"?g.fuori.map(function(x){ return x.imp; }):[k]); }; });
   }
   function tabella(m){
+    tabellaChi();
     const e=document.getElementById("sf-tab"); if(!e) return;
     if(m || !righe){ e.innerHTML="<small style=\"opacity:.7\">"+(m||"leggo le stelle…")+"</small>"; return; }
     const con=righe.filter(function(x){ return x.s>0; });
     e.innerHTML=(con.length?con.map(function(x){ return "<div style=\"display:flex;gap:8px;padding:4px 0;border-top:1px solid #0001\"><span style=\"width:26px;text-align:center\">"
       +(MED[x.p-1]||x.p)+"</span><b style=\"flex:1\">"+esc(x.intero)+"</b><span>"+x.s+" ⭐</span></div>"; }).join(""):"")
-      +"<small style=\"opacity:.7\">"+(con.length?"Senza stelle nella sfida: "+(righe.length-con.length):"Ancora nessuna stella.")+" · si aggiorna ogni 10 secondi</small>";
+      +"<small style=\"opacity:.7\">"+(con.length?"Ancora senza stelle: "+(righe.length-con.length):"Ancora nessuna stella.")+" · si aggiorna ogni 10 secondi</small>";
   }
   function disegna(){
     const b=document.getElementById("sf-body"); if(!b) return;
@@ -73434,7 +73565,7 @@ const Sfida=(function(){
     const vecchio=document.getElementById("sf-txt"), bozza=vecchio?vecchio.value:SFIDA_MSG.en;
     const E=err?"<div style=\"color:#c33;margin-top:8px\">"+err+"</div>":"";
     const bt=(id,l,p)=>"<button type=\"button\" class=\"qm-btn"+(p?" primary":"")+"\" id=\""+id+"\""+(occupato?" disabled":"")+" style=\"margin:10px 8px 0 0\">"+l+"</button>";
-    const tab="<div id=\"sf-tab\" style=\"margin-top:12px\"></div>";
+    const tab="<div id=\"sf-tab\" style=\"margin-top:12px\"></div>", chiE="<div id=\"sf-chi\" style=\"margin-top:12px\"></div>";
     const lancio="<label style=\"display:block;margin:2px 0 4px;opacity:.8\">Il tuo messaggio</label>"
       +"<textarea id=\"sf-txt\" maxlength=\"240\" rows=\"3\" style=\"width:100%;box-sizing:border-box;padding:9px 10px;border-radius:9px;border:1px solid #0003;font:15px system-ui;resize:vertical\">"+esc(bozza)+"</textarea>"
       +bt("sf-via","\u{1F3C6} Lancia la sfida alla "+esc(sel),1);
@@ -73442,8 +73573,8 @@ const Sfida=(function(){
     if(!sel) h="<span style=\"opacity:.7\">Scegli la classe.</span>";
     else if(n===undefined) h="<span style=\"opacity:.7\">leggo…</span>";
     else if(f==="no") h=lancio;
-    else if(f==="aperta") h="<div>\u{1F7E2} Sfida in corso da <b id=\"sf-tempo\"></b></div>"+bt("sf-fine","⏱️ Chiudi: avvisa che mancano 2 minuti",1)+bt("sf-ann","Annulla la sfida")+tab;
-    else if(f==="chiude") h="<div>⏱️ Classe avvisata. Finisce tra <b id=\"sf-tempo\"></b>, poi esce la graduatoria.</div>"+bt("sf-ann","Annulla la sfida")+tab;
+    else if(f==="aperta") h="<div>\u{1F7E2} Sfida in corso da <b id=\"sf-tempo\"></b></div>"+bt("sf-fine","⏱️ Chiudi: avvisa che mancano 2 minuti",1)+bt("sf-ann","Annulla la sfida")+chiE+tab;
+    else if(f==="chiude") h="<div>⏱️ Classe avvisata. Finisce tra <b id=\"sf-tempo\"></b>, poi esce la graduatoria.</div>"+bt("sf-ann","Annulla la sfida")+chiE+tab;
     else if(f==="conta") h=ce?"<div style=\"color:#c33\">Graduatoria non pubblicata: "+ccSpiega(ce)+"</div>"+bt("sf-rip","\u{1F504} Riprova",1)+tab
       :"<div>⏳ Raccolgo le ultime stelle…</div>"+tab;
     else h="<div><b>Graduatoria inviata alla "+esc(sel)+"</b></div>"+podioHtml(n,"")+"<details style=\"margin-top:10px\"><summary>Tutta la classe</summary>"+tab+"</details>"
@@ -73461,7 +73592,8 @@ const Sfida=(function(){
   function lancia(){
     const c=sel, t=((document.getElementById("sf-txt")||{}).value||"").trim()||SFIDA_MSG.en;
     mettiLista(c); righe=null; righeT=0; delete conclude[c];
-    scrivi(c,"",{ t0:Math.round(ora()), txt:t.slice(0,240), fine:0 }, function(){ toast("\u{1F3C6} Sfida lanciata alla "+c,4000); });
+    const t0=Math.round(ora()); fotografa(c,t0);
+    scrivi(c,"",{ t0:t0, txt:t.slice(0,240), fine:0 }, function(){ toast("\u{1F3C6} Sfida lanciata alla "+c,4000); });
   }
   function chiudi(){ const c=sel; mettiLista(c);
     scrivi(c,"fine",Math.round(ora()+SFIDA_AVVISO), function(){ toast("⏱️ "+c+": avvisati, mancano 2 minuti",4000); }); }
