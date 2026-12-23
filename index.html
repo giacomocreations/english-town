@@ -6809,9 +6809,24 @@ function _octGuardia(){
     _octN=0; return; }
   for(let i=0;i<mossi.length;i++){ const m=mossi[i]; m.__dyn=true; m.__oS=false; oct.dynamicContent.push(m); }
 }
+/* 23 dic (Giacomo: «quando ha parcheggiato al river, ha laggato molto»): appena arrivati nascono giostre, orto e una trentina di
+   persone, e ogni mesh in piu' o in meno rifaceva TUTTO l'albero (~25 ms, anche dieci volte al secondo). Al fiume le mesh nuove
+   vanno fra le sempre-candidate e quelle buttate si tolgono; l'albero si rifa' solo se e' sparita una mesh ferma che ci stava
+   dentro, o se le nuove ferme sono diventate tante. false = serve l'albero nuovo. */
+const _octNew=new WeakSet();
+function _octSoft(){
+  try{ if(!RIVER.zone_ || !RIVER.zone(player.position.x,player.position.z)) return false;
+    const oct=scene.selectionOctree; if(!oct || !oct.dynamicContent || !_octFast) return false;
+    for(let i=0;i<_octSt.length;i++) if(_octSt[i].isDisposed()) return false;
+    const d=oct.dynamicContent, S=new Set(); let j=0, k=0;
+    for(let i=0;i<d.length;i++){ const m=d[i]; if(m.isDisposed() || S.has(m)) continue; S.add(m); d[j++]=m; if(_octNew.has(m)) k++; }
+    d.length=j;
+    for(const m of scene.meshes){ if(m.__oS===true || S.has(m)) continue; if(!m.skeleton && !m.__dyn && !m.alwaysSelectAsActiveMesh && !m.hasThinInstances){ _octNew.add(m); k++; } d.push(m); }
+    if(k>400) return false;
+    _octN=scene.meshes.length; return true; }catch(e){ return false; } }
 scene.onBeforeRenderObservable.add(()=>{
   if(_octN<0) return;
-  if(scene.meshes.length!==_octN){ rebuildOctree(); return; }
+  if(scene.meshes.length!==_octN){ if(!_octSoft()) rebuildOctree(); return; }
   try{ _octGuardia(); }catch(e){} });
 
 /* =====================================================================
@@ -11098,6 +11113,15 @@ const HEDGES=[];
 function isVegAt(x,z){ for(const H of HEDGES){ const dx=H.x1-H.x0, dz=H.z1-H.z0, L2=dx*dx+dz*dz||1;
     const t=Math.max(0,Math.min(1,((x-H.x0)*dx+(z-H.z0)*dz)/L2)), px=H.x0+dx*t, pz=H.z0+dz*t;
     if(Math.hypot(x-px,z-pz)<0.6) return true; } return false; }
+/* i ciuffi di una siepe: la stessa sfera copiata e deformata nei vertici (creare e fondere 200-300 sfere costava 50-90 ms a siepe) */
+let _hedgeBall=null;
+function hedgeBalls(L){ const T=_hedgeBall||(_hedgeBall=BABYLON.VertexData.CreateSphere({ diameter:1, segments:4 })), nv=T.positions.length/3, ni=T.indices.length;
+  const P=new Float32Array(L.length*nv*3), N=new Float32Array(L.length*nv*3), U=new Float32Array(L.length*nv*2), I=new Uint32Array(L.length*ni);
+  L.forEach((b,k)=>{ const o=k*nv;
+    for(let i=0;i<nv;i++){ let l=0; for(let a=0;a<3;a++){ P[(o+i)*3+a]=T.positions[i*3+a]*b[3+a]+b[a]; const n=T.normals[i*3+a]*b[3+a]; N[(o+i)*3+a]=n; l+=n*n; }
+      l=1/Math.sqrt(l||1); for(let a=0;a<3;a++) N[(o+i)*3+a]*=l; }
+    U.set(T.uvs,o*2); for(let i=0;i<ni;i++) I[k*ni+i]=T.indices[i]+o; });
+  const v=new BABYLON.VertexData(); v.positions=P; v.normals=N; v.uvs=U; v.indices=I; const m=new BABYLON.Mesh("hdgb",scene); v.applyToMesh(m); return m; }
 function hedge(x0,z0,x1,z1,h){ h=h||1.1;
   const cx=(x0+x1)/2, cz=(z0+z1)/2, len=Math.hypot(x1-x0,z1-z0);
   if(insideSolid(cx,cz,0.6)) return;
@@ -11120,8 +11144,7 @@ function hedge(x0,z0,x1,z1,h){ h=h||1.1;
   const y0=0.14, bh=h-0.26;
   box(L,len-0.30,bh,0.82,0,y0+bh/2,0);
   /* ciuffi: bordi del colmo, colmo, fianchi, estremita' arrotondate */
-  const ball=(x,y,z,sx,sy,sz)=>{ const b=BABYLON.MeshBuilder.CreateSphere("hdgb",{diameter:1,segments:4},scene);
-    b.scaling.set(sx,sy,sz); b.position.set(x,y,z); B.push(b); };
+  const ball=(x,y,z,sx,sy,sz)=>{ B.push([x,y,z,sx,sy,sz]); };          // 23 dic: solo le misure, la mesh si scrive in un colpo (hedgeBalls)
   /* colmo: tre file FITTE di ciuffi sovrapposti (passo 0.26), cosi' il
      tetto piatto del corpo non si vede piu' e la chioma e' una superficie
      mossa e continua, non una fila di palline */
@@ -11139,7 +11162,7 @@ function hedge(x0,z0,x1,z1,h){ h=h||1.1;
   const fuse=(arr,mt,occ)=>{ if(!arr.length) return; const m=arr.length===1?arr[0]:BABYLON.Mesh.MergeMeshes(arr,true,true,undefined,false,false);
     if(!m) return; m.material=mt; m.parent=g; if(occ) m.__occluder=true; };
   fuse(L,hedgeMat(Math.max(1,Math.round(len/1.1)),1),true);
-  fuse(B,hedgeMat(1,1),true);
+  { const m=hedgeBalls(B); m.material=hedgeMat(1,1); m.parent=g; m.__occluder=true; }
   fuse(K,hm7Mat("#b7b2a6",0.08,16));
   fuse(S,lpMat("#3b2a1e"));
   _solidify(g,0.1);                          // PRIMA dell'ombra: il solido si misura sulla siepe, non sull'alone
@@ -29770,7 +29793,8 @@ function spawnNPC(cfg){
      figlia del carrier (lo segue quando cammina) */
   if(npc.area!=="town" && !cfg.noBlob){ try{ hm7Shadow(carrier,0.80,0.66,0,0,0.03,0.55).__npcCast=false; }catch(e){} }
   NPCS.push(npc);
-  if(typeof refreshShadowCasters==="function") refreshShadowCasters();
+  if(started) addShadowCastersFast(carrier.getChildMeshes(false));      // 23 dic: a gioco avviato si aggiungono solo le sue mesh (refreshShadowCasters scorre tutta la scena: ~28 ms a persona)
+  else if(typeof refreshShadowCasters==="function") refreshShadowCasters();
   /* v285: i gemelli del protagonista si vestono col guardaroba (in coda) */
   try{ npcDressLater(npc,cfg); }catch(e){}
   /* 👀 e il viso: occhi, bocca, naso secondo la sua identita' (in coda, vedi npcFaceLater) */
@@ -88677,6 +88701,9 @@ function _rvAt(s){
 function _rvOnBase(f){ RIVER.base=true; try{ return f(); } finally{ RIVER.base=false; } }
 function _rvK(s){ const P=_rvPath(); const i=Math.max(0,Math.min(P.n-1,Math.round(s/RIVER.ST))); return P.K[i]; }
 /* ---- registrazione nell'octree (vedi sopra) ---- */
+/* 23 dic: chi costruisce qualcosa al fiume (giostre, orto, palestra, visitatori) chiede il turno: un pezzo solo ogni `gap` ms in
+   tutto, e niente finche' si sta parcheggiando o scendendo dall'auto. Prima partivano tutti insieme, appena fermi nello stallo. */
+function _rvSlot(gap){ const n=performance.now(); if(!RIVER.on && AUTO.on) return false; if(n-(RIVER.slotT||-1e9)<gap) return false; RIVER.slotT=n; return true; }
 function _rvReg(list){
   try{ const oct=scene.selectionOctree; if(!oct || !oct.dynamicContent) return;
     list.forEach(m=>{ if(m && !m.__dyn){ m.__dyn=true; oct.dynamicContent.push(m); } });
@@ -91175,6 +91202,7 @@ function _gymNpc(g,dt,d2){
         g.W={ x:c.position.x, y:GYM.FLOOR, z:c.position.z, ry:c.rotation.y, k:0, sp:1.25, pts:_gymPath(g,s) }; g.k=k; g.st=s; g.off=0; g.sets=0; g.ph="walk"; n.__paxLook=true; _vbPlay(n,"Walk"); return; }
       g.sets=0; }
     { const o=gymWho(g.st); if(GYM.run && GYM.run.st===g.st || (o && o.k==="peer")){ g.t=3; g.sets=2; return; } }
+    if(performance.now()<(GYM.bkT||0)) return; GYM.bkT=performance.now()+70;       // 23 dic: una posa ogni 70 ms (costa ~15 ms: prima una a ogni fotogramma, per secondi)
     const cl=_gymBake(n.holder,c.rotation.y,g.st,5); if(!cl||cl.bad){ g.t=30; return; } if(cl.fr.length<cl.n) return;
     g.clip=cl; g.from=_gymSnap(n.holder.__gym.all); g.t=0; g.ph="in"; g.x0=c.position.x; g.z0=c.position.z; g.r0=c.rotation.y; g.stop=false;
     for(const k in n.anims) n.anims[k].stop(); n.cur=null; n.__noPin=true; n.__paxLook=false; return; }
@@ -91201,7 +91229,7 @@ function gymTick(){
   if(GYM.run){ try{ _gymMe(dt); }catch(e){ console.warn("[gym]",e); try{ rvFitStop(false); }catch(e2){} } }
   let zone=false; const P=player.position, o=GYM.st[2].p, d2=(P.x-o.x)*(P.x-o.x)+(P.z-o.z)*(P.z-o.z); zone=d2<95*95 && area==="town";
   const open=gymOpen() && townOpen();
-  if(zone && open && d2<85*85 && now>GYM.npcT && !loginPending){ const max=qLevel==="basso"?3:GYM_NPC.length; if(GYM.npcs.length<max){ GYM.npcT=now+900; const g=_gymSpawn(GYM_NPC[GYM.npcs.length]); if(g) g.i=GYM.npcs.length-1; } }
+  if(zone && open && d2<85*85 && now>GYM.npcT && !loginPending){ const max=qLevel==="basso"?3:GYM_NPC.length; if(GYM.npcs.length<max && _rvSlot(250)){ GYM.npcT=now+900; const g=_gymSpawn(GYM_NPC[GYM.npcs.length]); if(g) g.i=GYM.npcs.length-1; } }
   const sdt=Math.min(0.1,dt);
   for(const g of GYM.npcs){ /* alla chiusura se ne vanno quando non li guardi (oltre 30 m) */
     const vis=zone && (open || (g.vis && d2<30*30)); if(vis!==g.vis){ g.vis=vis; g.n.carrier.setEnabled(vis); setNPCPopVisible(g.n,vis); }
@@ -92024,9 +92052,9 @@ function _htPlayerNear(){ return !!(RIVER.on && RIVER.dir>0 && RIVER.stage==="ro
 function _htLotBusyForPlayer(){ const o=HT.own;
   if(o && typeof o==="object" && (o.mode==="lotIn"||o.mode==="road")) return true;
   if(o==="B") return true;
-  return HT.cars.some(c=>c.mode==="lotIn" || (c.mode==="lotOut" && (!c.path || c.u<(c.path.cusp<1e8?c.path.cusp:0)+3))); }
+  return HT.cars.some(c=>c.mode==="lotIn" || (c.mode==="road" && c.own && c.s>RIVER.p) || (c.mode==="lotOut" && (!c.path || c.u<(c.path.cusp<1e8?c.path.cusp:0)+3))); }
 function _htLotCars(m){ return HT.cars.some(c=>c.mode===m); }
-function _htLotClear(){ return HT.own==null && !HT.wait && !_htPlayerBusy() && !_htPlayerNear() && !_htLotCars("lotIn") && !_htLotCars("lotOut"); }
+function _htLotClear(){ return HT.own==null && !HT.cars.some(c=>c.mode==="road"&&c.own) && !HT.wait && !_htPlayerBusy() && !_htPlayerNear() && !_htLotCars("lotIn") && !_htLotCars("lotOut"); }
 /* 18 dic (Giacomo: «alcune auto che arrivano al Riverside restano ferme per un po' prima di parcheggiare»): chi arriva
    aspettava che OGNI auto in uscita fosse fuori dal parcheggio (retromarcia + corsia + uscita: 20-30 s). Ora aspetta solo chi
    sta ancora facendo retromarcia dallo stallo; dopo, le due auto si incrociano in corsia (le distanze le tiene _htBlocked). */
@@ -92036,6 +92064,8 @@ function _htLotClearIn(){ return HT.own==null && !HT.wait && !_htPlayerBusy() &&
 function _htGrant(c,L){
   /* 18 dic: l'auto del giocatore che arriva al parcheggio passa prima di chi le sta DIETRO (aspettano loro, non lei) */
   try{ if(c.d===1 && RIVER.on && RIVER.dir>0 && RIVER.TOT-RIVER.p<700 && c.s<RIVER.p) return false; }catch(e){}
+  for(const o of L){ if(o!==c && o.d===1 && (o.who || (o.mode==="road" && !o.own)) && o.s>c.s && _htOv(c,o)) return false; }      // 23 dic: i turni seguono la fila
+  if(HT.busW>0 && !(BUS.st==="road" && BUS.dir>0 && c.lt===3 && c.s>BUS.p)) return false;      // il bus aspetta il parcheggio libero: niente nuovi ingressi, se no non passa mai
   /* 18 dic: chi arriva dietro a un'auto che sta gia' entrando la segue (le distanze le tengono la strada e _htBlocked), invece di
      fermarsi alla linea finche' quella non ha fatto 10 m nel parcheggio */
   { const o=HT.own; if(o && typeof o==="object" && o.d===1 && (o.mode==="road"||o.mode==="lotIn") && !HT.wait && !_htPlayerBusy() && !_htPlayerNear()
@@ -92140,7 +92170,8 @@ function _htRoadStep(c,dt,L){
   vt=Math.min(vt,_rvCap("N",5.2,2.4,6.5,c.s,d));                                  // curve strette: ~65 km/h, frenando prima; in fila si stringono
   if(d>0 && c.st===-3 && c.s>T-380){ const k=_htPickStall(); if(k>=0){ c.st=k; HT.st[k].res=c; } else c.st=-2; }
   if(d>0 && c.s>T-150){
-    if(!c.own) c.own=_htGrant(c,L);
+    if(!c.own && c.st!==-1 && _htGrant(c,L)){ c.own=true; _htTurn(c); const al=-(3.25+3.5*Math.round(c.lt)); c.loop=c.st===-2; c.path=c.loop?_htPathLoop(al):_htPathIn(c.st,al); }
+    if(c.own && c.s>T-22) vt=Math.min(vt,_htFreeV(c));
     if(!c.own) vt=Math.min(vt,Math.sqrt(2*3*Math.max(0,T-4-c.s))); }
   /* 18 dic (Giacomo: «ora arrivano troppo veloci, sfrecciano: devono rallentare un po' arrivando e parcheggiare senza
      fermarsi»): frenata dolce (1,5 m/s2) dagli ultimi ~300 m fino a ~15 km/h all'ingresso del parcheggio (prima 27 km/h) */
@@ -92150,7 +92181,7 @@ function _htRoadStep(c,dt,L){
   let ns=c.s+d*c.v*dt;
   if(sf.l){ const l=sf.l.o, lim=l.s-d*((c.len+l.len)/2+0.8); if((lim-ns)*d<0){ ns=lim; c.v=Math.min(c.v,l.v); } }
   _htSpin(c,(ns-c.s)*d); c.s=ns;
-  if(d>0 && c.s>=T){ if(c.own && c.st!==-1){ c.mode="lotIn"; c.loop=(c.st===-2); { const al=-(3.25+3.5*Math.round(c.lt)); c.path=c.loop?_htPathLoop(al):_htPathIn(c.st,al); } c.u=c.s-T; c.s=T; c.rev=false; c.v=Math.min(c.v,5.5); return; }
+  if(d>0 && c.s>=T){ if(c.own && c.st!==-1){ c.mode="lotIn"; c.u=c.s-T; c.s=T; c.rev=false; c.v=Math.min(c.v,5.5); return; }
     c.s=T; c.v=0; }                                  // (senza «semaforo» non si arriva qui: la coda si ferma a T-4)
   if(d<0 && c.s<=3){ _htPut(c); return; }
   _htPlaceRoad(c,dt); }
@@ -92160,9 +92191,32 @@ function _htBlocked(c,A){ HT.why=0; const Z=HT.Z, p0=Z.W(A.a,A.b), hh=Z.hE+A.psi
     if(foot && Math.hypot(player.position.x-px,player.position.z-pz)<1.6){ HT.why=1; return true; }
     if(pc && HT.play.mv && Math.hypot(pc.x-px,pc.z-pz)<4.4) return true; }
   for(const g of HT.guests){ for(const k of [0,2.4,4.2]){ if(Math.hypot(g.x-(p0.x+Math.sin(hh)*dir*k),g.z-(p0.z+Math.cos(hh)*dir*k))<1.5) return true; } }
-  for(const o of HT.cars){ if(o===c || o.mode==="park" || o.mode==="pool") continue; const q=o.root.position, dx=q.x-p0.x, dz=q.z-p0.z, fw=dx*Math.sin(hh)*dir+dz*Math.cos(hh)*dir, lt=dx*Math.cos(hh)-dz*Math.sin(hh);
-    if(fw>0 && fw<5.8+c.v*c.v/10 && Math.abs(lt)<2.6) return true; }                                      // un'altra auto in manovra davanti: si resta a distanza
   return false; }
+/* ---- 23 dic (Giacomo: «le macchine alla fine dell'autostrada si fondono tra loro quando stanno per parcheggiare»).
+   Chi stava in coda a sinistra e andava verso gli stalli di destra (o viceversa) tagliava la strada all'altra corsia, e dopo 5 s
+   di attesa un'auto ripartiva comunque, passando dentro a quella davanti. Ora ognuna ha un turno (c.seq, preso con il permesso
+   d'entrare): guarda avanti lungo il SUO percorso e si ferma prima di toccare la sagoma, o il percorso che resta da fare, di chi ha
+   il turno prima. Chi ha il turno prima non trova mai la strada occupata da chi viene dopo: non ci si blocca a vicenda.
+   u<0 = ancora sulla carreggiata, prima dell'ingresso. ---- */
+const HT_HL=2.65, HT_HW=1.12;                                           // mezza lunghezza e mezza larghezza, con il margine
+function _htTurn(c){ c.seq=HT.seq=(HT.seq||0)+1; }
+function _htPose(P,u){ if(u<0){ const q=P.pts[0]; return [q[0],q[1]+u,0]; }
+  const n=P.pts.length; let i=P.j||0; if(i>=n) i=n-1; while(i>0&&P.cum[i]>u) i--; while(i<n-1&&P.cum[i+1]<=u) i++; P.j=i; return P.pts[i]; }
+/* due sagome (a, b, muso) si toccano? assi separatori */
+function _htHit(p,q){ const x=q[0]-p[0], y=q[1]-p[1], d2=x*x+y*y; if(d2>4*(HT_HL*HT_HL+HT_HW*HT_HW)) return false; if(d2<4*HT_HW*HT_HW) return true;
+  const c=Math.abs(Math.cos(p[2]-q[2])), s=Math.abs(Math.sin(p[2]-q[2])), rl=HT_HL+HT_HL*c+HT_HW*s, rw=HT_HW+HT_HL*s+HT_HW*c;
+  for(const h of [p[2],q[2]]){ const f=Math.sin(h), g=Math.cos(h); if(Math.abs(x*f+y*g)>=rl || Math.abs(x*g-y*f)>=rw) return false; }
+  return true; }
+/* metri liberi davanti a c lungo il suo percorso (al massimo m) */
+function _htFree(c,m){ const Z=HT.Z, T=RIVER.TOT, P=c.path, u0=c.mode==="road"?c.s-T:c.u, O=[];
+  for(const o of HT.cars){ if(o===c) continue; const lot=o.mode==="lotIn"||o.mode==="lotOut", inR=o.mode==="road"&&o.d>0&&o.own&&o.path;
+    if((lot||inR) && o.seq<c.seq){ const v0=inR?o.s-T:o.u; for(let v=v0;v<o.path.tot;v+=0.6) O.push(_htPose(o.path,v)); O.push(_htPose(o.path,o.path.tot)); }
+    else if(o.mode==="road" && o.d<0 && o.s>T-45){ const q=o.root.position, dx=q.x-Z.E[0], dz=q.z-Z.E[1], h=Z.hE;
+      O.push([dx*Math.cos(h)-dz*Math.sin(h), dx*Math.sin(h)+dz*Math.cos(h), Math.PI]); } }          // appena uscita, davanti a chi esce
+  if(!O.length) return m;
+  for(let x=0;x<=m;x+=0.4){ if(u0+x>P.tot) return m; const p=_htPose(P,u0+x); for(const q of O) if(_htHit(p,q)) return Math.max(0,x-0.4); }
+  return m; }
+function _htFreeV(c){ const f=_htFree(c,14); return f>=14?1e9:Math.sqrt(2*2.2*Math.max(0,f-0.5)); }
 function _htLotStep(c,dt){
   const P=c.path, rem=P.tot-c.u, A0=_htPathAt(c); c.rev=A0.rev;
   let vt=c.mode==="lotIn"?(c.loop?6.5:5.5):6.5; if(A0.rev) vt=3.4;   /* 18 dic: nel parcheggio a passo d'uomo (20-23 km/h) */
@@ -92174,6 +92228,7 @@ function _htLotStep(c,dt){
   if(blk){ c.blkT=(c.blkT||0)+dt; if(c.blkT>3 && !c.honk){ c.honk=true; if(HT.why===1 && !(typeof BUS!=="undefined" && BUS.ride) && !(typeof TRN!=="undefined" && TRN.ride)) try{ toast("\u{1F4EF} Beep beep! Please move · Togliti dalla strada!",2600); }catch(e){} } if(c.blkT>5){ blk=false; vt=Math.min(vt,1.2); } }
   else { c.blkT=0; c.honk=false; }
   if(blk) vt=0;
+  { const fv=_htFreeV(c); if(fv<vt){ vt=fv; blk=blk||fv<0.5; } }            // le altre auto: non si passa mai dentro, nemmeno dopo l'attesa
   c.v+=Math.max(-(blk?7:3.4)*dt,Math.min(2.2*dt,vt-c.v));
   const du=Math.min(Math.max(0,rem),c.v*dt); c.u+=du; _htSpin(c,du*(c.rev?-1:1));
   if(c.mode==="lotIn" && HT.own===c && c.u>10) HT.own=null;                   // imboccata la corsia: puo' entrare la prossima
@@ -92186,9 +92241,9 @@ function _htParkStep(c,dt,L){
   if(!townOpen() && c.dwell>9) c.dwell=_htR(1,9);                     // 14 dic (Giacomo: «le macchine vanno via alle 22»)
   if(c.guest) return;
   c.dwell-=dt; if(c.dwell>0) return;
-  if(!_htLotClear()) return; const T=RIVER.TOT;
+  if(HT.busW>0 || !_htLotClear()) return; const T=RIVER.TOT;
   for(const o of L){ if(o.d===-1 && o.s>T-90) return; if(o.d===1 && o.s>T-90 && o.v<3 && o.mode==='road') return; }      // chi e' in coda per entrare passa prima                                          // il tratto d'uscita dev'essere libero
-  HT.own=c; c.own=true; c.mode="lotOut"; c.path=_htPathOut(c.st); c.u=0; c.v=0; _htLights(c,true); }
+  HT.own=c; c.own=true; c.mode="lotOut"; c.path=_htPathOut(c.st); _htTurn(c); c.u=0; c.v=0; _htLights(c,true); }
 /* ---- v665c: le auto vivono ATTORNO a chi guarda (Giacomo: «non ne ho incontrata neanche una alle 19.44»): le 4,5 km non si riempiono
    piu' tutte all'inizio (non arrivavano mai davanti al giocatore). Una finestra di ±1 km attorno al punto di vista: fuori si
    rimandano in magazzino, dentro se ne aggiungono (450-1000 m DAVANTI, fuori vista) finche' ce ne sono abbastanza per l'ora. ---- */
@@ -92224,7 +92279,7 @@ function _htSpawnOut(L){
 function _htStep(dt){
   const C=AUTO.car, now=performance.now();
   try{ if(C && AUTO.on){ const q=C.root.position; if(HT.play.t){ const dd=Math.hypot(q.x-HT.play.x,q.z-HT.play.z)/Math.max(1e-3,(now-HT.play.t)/1000); HT.play.mv=dd>0.4; } HT.play.x=q.x; HT.play.z=q.z; HT.play.t=now; } else { HT.play.mv=false; HT.play.t=0; } }catch(e){}
-  HT.pcd=Math.max(0,HT.pcd-dt);
+  HT.pcd=Math.max(0,HT.pcd-dt); HT.busW=Math.max(0,(HT.busW||0)-dt);
   HT.mkT=(HT.mkT||0)-dt;
   if(!HT.pool.length && HT.n<HT.MAX && HT.mkT<=0 && (HT.seedQ.length || HT.cars.length<HT.MAX-2)){ const c=_htNew(); if(c) HT.pool.push(c); HT.mkT=0.25; }   // una auto ogni 0,25 s: niente scatti
   if(HT.seedQ.length && HT.pool.length){ const f=HT.seedQ.shift(); try{ f(); }catch(e){ console.warn("[ht] semina",e); } }
@@ -92282,7 +92337,7 @@ function _htReturnStep(){
   if(l && l.g<320 && l.o.v*3.6+5<want) return;
   RIVER.laneT=next; if(next>=3) RIVER.pass=false; }
 /* ---- il bus ---- */
-function _htBusTry(){ if(!HT.on) return true; if(HT.own==="B") return true; if(!_htLotClear()) return false; HT.own="B"; return true; }
+function _htBusTry(){ if(!HT.on) return true; if(HT.own==="B") return true; if(!_htLotClear()){ HT.busW=1; return false; } HT.busW=0; HT.own="B"; return true; }
 function _htBusCap(){ if(!HT.on) return 1e9; const e=_htBusEnt(); if(!e) return 1e9; const L=_htEnts(); let cap=_htSafe(e,L).v, T=RIVER.TOT;
   if(e.d>0 && BUS.st==="road" && BUS.p>T-140 && HT.own!=="B"){ let ahead=false; L.forEach(o=>{ if(o!==e&&o.d===1&&Math.abs(o.lo-3)<0.9&&o.s>e.s&&o.s-e.s<170) ahead=true; });
     if(ahead || !_htBusTry()) cap=Math.min(cap,Math.sqrt(2*1.6*Math.max(0,T-43.5-BUS.p))); }
@@ -111953,9 +112008,9 @@ function rvaTick(){
   const near=RIVER.zone(P.x,P.z) && rvaFar(0,60)<700;
   if(near!==RVA.vis){ RVA.vis=near; [RVA.wg,RVA.bg,RVA.cg].forEach(n=>{ if(n) n.setEnabled(near); }); RC.folk.forEach(q=>{ q.on=null; if(!near) q.n.carrier.setEnabled(false); }); RVA.folk.forEach(q=>q.n.carrier.setEnabled(near)); }
   if(!near) return;
-  if(RVA.q1.length){ if(performance.now()-(RVA.stT||0)>60){ rvaStep(RVA.q1); RVA.stT=performance.now(); } return; }
+  if(RVA.q1.length){ if(_rvSlot(300)) rvaStep(RVA.q1); return; }
   const veh=(typeof BUS!=="undefined" && BUS.ride)||(typeof TRN!=="undefined" && TRN.ride)||RIVER.on;
-  if(RVA.q2.length && !veh && Math.min(rvaFar(RVA_W.A,RVA_W.B),rvaFar(-103,85))<130 && performance.now()-(RVA.stT||0)>120){ rvaStep(RVA.q2); RVA.stT=performance.now(); }
+  if(RVA.q2.length && !veh && Math.min(rvaFar(RVA_W.A,RVA_W.B),rvaFar(-103,85))<130 && _rvSlot(250)) rvaStep(RVA.q2);
   rvaWheelTick(dt); rvaBoatTick(dt); rcTick(dt); rvaLeds();
   const open=townOpen(); RVA.folk.forEach(q=>{ const d=q.c.on==="wheel"?rvaFar(RVA_W.A,RVA_W.B):Math.hypot(P.x-RVA.bg.position.x,P.z-RVA.bg.position.z), on=(open||!!RVA.ride)&&(q.sh?rvaFar(RVA_B.A+q.l.x,RVA_B.B+q.l.z)<150:d<190)&&q.ps!=="away"; if(q.on!==on){ q.on=on; q.n.carrier.setEnabled(on); } if(on) rvaFolkPlace(q); });
   rvaFolkWalk(dt); rvaBoatFolk(dt); if(RVA.ride) rvaRideTick(dt); }
@@ -112056,7 +112111,7 @@ function vstVisit(q,inside){ const S=["tul","ros","sun","lav","bam","oak","cac",
 function vstGarden(dt){ if((VST.tin-=dt)>0) return; VST.tin=5+Math.random()*9; if(VST.p.filter(q=>q.st!=="away").length>=vstWant("g")) return; const q=VST.p.find(o=>o.st==="away" && o.aw<=0); if(q) vstVisit(q); }
 function vstTick(dt){
   if(!RVA.Z || !RVA.vis || !RVA.wh || !ORT.Z) return; const dw=rvaFar(RVA_W.A,RVA_W.B), dg=ortFar(0,4), R=125;
-  if(VST.p.length<VST_WHO.length){ const veh=RIVER.on||BUS.ride||TRN.ride||RVA.ride; if(!veh && Math.min(dw,dg)<R && !RVA.q2.length && !(dg<R && ORT.q.length) && performance.now()-(VST.mt||0)>140){ VST.mt=performance.now(); vstMake(VST.mk=(VST.mk||0)); VST.mk++; if(VST.mk>=VST_WHO.length && VST.p.length<VST_WHO.length) VST_WHO.length=VST.p.length; } return; }
+  if(VST.p.length<VST_WHO.length){ const veh=RIVER.on||BUS.ride||TRN.ride||RVA.ride; if(!veh && Math.min(dw,dg)<R && !RVA.q2.length && !(dg<R && ORT.q.length) && _rvSlot(250)){ vstMake(VST.mk=(VST.mk||0)); VST.mk++; if(VST.mk>=VST_WHO.length && VST.p.length<VST_WHO.length) VST_WHO.length=VST.p.length; } return; }
   const open=townOpen(), site=(open||(VST.site==="w"&&RVA.ride==="wheel"))?(dw<R?"w":dg<R?"g":(VST.site && Math.min(dw,dg)<R+12?VST.site:null)):null;
   if(site!==VST.site) vstReset(site); if(!site) return;
   VST.p.forEach(q=>{ if(q.st==="away") q.aw-=dt; if(q.go && (q.del-=dt)<=0){ const f=q.go; q.go=null; f(); } });
@@ -112734,7 +112789,7 @@ function ortTick(){
   if(ORT.g && !ORT.q.length){ const sm=d<85; if(sm!==ORT.sm){ ORT.sm=sm; if(!ORT.few) ORT.few=scene.meshes.filter(m=>/^ort_(tulS|mea[SBT]|orc[SB]|fern|fly|barr|opun|pietre|rosB|jet|pads|lily|fish|cest)$/.test(m.name)); ORT.few.forEach(m=>m.setEnabled(sm)); } }
   if(!near){ if(ORT.run) ortStop(true); return; }
   const now=performance.now(), veh=(typeof BUS!=="undefined" && BUS.ride)||(typeof TRN!=="undefined" && TRN.ride)||RIVER.on||RVA.ride;
-  if(ORT.q.length && !veh && d<170 && now-(ORT.stT||0)>120){ const f=ORT.q.shift(), n0=scene.meshes.length; try{ f(); }catch(e){ console.warn("[orto] pezzo",e); } _rvReg(scene.meshes.slice(n0).filter(m=>!m.__npcCast)); ORT.stT=now; }
+  if(ORT.q.length && !veh && d<170 && _rvSlot(250)){ const f=ORT.q.shift(), n0=scene.meshes.length; try{ f(); }catch(e){ console.warn("[orto] pezzo",e); } _rvReg(scene.meshes.slice(n0).filter(m=>!m.__npcCast)); }
   const dt=Math.min(0.1,engine.getDeltaTime()/1000); ortPourTick(dt); if(ORT.run && d>90) ortStop(true);
   if(d<70){ const t=now/1000; if(ORT.fishM){ ORT.fish.forEach((f,i)=>{ const a=f.t+t*f.w, r=f.r+0.25*Math.sin(t*0.4+i); BABYLON.Matrix.Compose(new BABYLON.Vector3(f.s,f.s,f.s),BABYLON.Quaternion.RotationYawPitchRoll(-a+(f.w>0?0:Math.PI)+0.12*Math.sin(t*5+i),0,0),new BABYLON.Vector3(Math.cos(a)*r,0.375,4+Math.sin(a)*r)).copyToArray(ORT.fishB,i*16); }); ORT.fishM.thinInstanceBufferUpdated("matrix"); }
     if(ORT.flyM){ let day=true; try{ day=townOpen(); }catch(e){} ORT.flyM.forEach(m=>{ if(m.isEnabled(false)!==day) m.setEnabled(day); if(!day) return; ORT.fly.forEach((f,i)=>{ const u=t*0.35+f.k, x=f.x+3.0*Math.sin(u*1.3)+0.7*Math.sin(u*4.1), z=f.z+2.3*Math.cos(u*0.9+f.k)+0.6*Math.cos(u*3.7), y=0.95+0.35*Math.sin(u*2.3)+0.12*Math.sin(t*6+f.k), vx=3.9*Math.cos(u*1.3)+2.87*Math.cos(u*4.1), vz=-2.07*Math.sin(u*0.9+f.k)-2.22*Math.sin(u*3.7), fl=0.25+0.95*Math.abs(Math.sin(t*9+f.k*3)); BABYLON.Matrix.Compose(new BABYLON.Vector3(1.25,1.25,1.25),BABYLON.Quaternion.RotationYawPitchRoll(Math.atan2(vx,vz),0,m.__sd*fl),new BABYLON.Vector3(x,y,z)).copyToArray(m.__b,i*16); }); m.thinInstanceBufferUpdated("matrix"); }); } } }
