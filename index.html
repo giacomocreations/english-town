@@ -93881,6 +93881,12 @@ function _vehQuiet(k){
    et_pm_<id>) e si rimettono dentro lo schermo se il telefono gira. Gli stili scritti con "important" in linea battono
    le regole !important del CSS dei pannelli su touch. */
 const PM_HOLD=450;
+/* 23 dic (Giacomo: «per spostare la finestra basta premere 1 secondo, non di piu'»): prima bastavano 10 px di movimento
+   prima dello scatto per annullare tutto, e col gioco lento il movimento arrivava prima del timer gia' scaduto: la
+   pressione andava rifatta. Ora conta l'ora vera degli eventi (timeStamp) e muoversi subito non annulla: la finestra
+   raggiunge il puntatore allo scatto. Annulla solo il dito che scorre un testo lungo (_pmScroller). */
+function _pmScroller(t,el){ for(let n=t;n && n.nodeType===1;n=n.parentElement){
+    if(n.scrollHeight>n.clientHeight+1 && /auto|scroll/.test(getComputedStyle(n).overflowY)) return n; if(n===el) break; } return null; }
 function _pmLoad(key){ try{ return JSON.parse(localStorage.getItem("et_pm_"+key)||"null"); }catch(e){ return null; } }
 function _pmSave(key,o){ try{ if(o) localStorage.setItem("et_pm_"+key,JSON.stringify(o)); else localStorage.removeItem("et_pm_"+key); }catch(e){} }
 /* 19 dic, seguito (Giacomo: «perche' non facciamo che si possano spostare i pop up sempre? E' comodissimo!»): lo stesso
@@ -93914,31 +93920,41 @@ function _pmMovable(el,key,opt){
   if(!el || el.__pm) return; el.__pm=key; opt=opt||{};
   el.__pmNoH=!!opt.noH; el.__pmScroll=!!opt.scroll; const ok=opt.ok||(()=>true);
   if(!opt.scroll){ el.style.userSelect="none"; el.style.webkitUserSelect="none"; }
-  let hold=null, mode=null, sx=0, sy=0, r0=null, lastTap=0, endT=0;
+  let hold=null, mode=null, sx=0, sy=0, lx=0, ly=0, t0=0, pid=0, pan=null, r0=null, lastTap=0, endT=0;
   const cur=()=>{ const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:(el.style.height&&!el.__pmNoH)?r.height:0 }; };
   el.addEventListener("contextmenu",e=>{ if(hold||mode||performance.now()-endT<600) e.preventDefault(); });
   el.addEventListener("selectstart",e=>{ if(hold||mode) e.preventDefault(); });
-  el.addEventListener("touchmove",e=>{ if(mode && e.cancelable) e.preventDefault(); },{ passive:false });
+  el.addEventListener("touchmove",e=>{ if((mode || (hold && !pan)) && e.cancelable) e.preventDefault(); },{ passive:false });
   el.addEventListener("click",e=>{ if(performance.now()-endT<500){ e.preventDefault(); e.stopImmediatePropagation(); } },true);
   new MutationObserver(()=>{ if(!el.querySelector(":scope > .pm-grip")) _pmHandle(el); }).observe(el,{ childList:true });   /* chi riscrive innerHTML toglie l'angolino */
+  /* move/up si ascoltano sul documento: col mouse si puo' uscire dalla finestra prima dello scatto */
+  const listen=on=>{ const f=on?"addEventListener":"removeEventListener"; document[f]("pointermove",move,true); document[f]("pointerup",end,true); document[f]("pointercancel",end,true); };
+  const drop=()=>{ clearTimeout(hold); hold=null; listen(false); };
+  const place=()=>{ const dx=lx-sx, dy=ly-sy;
+    if(mode==="move") _pmSet(el,{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 });
+    else _pmSet(el,{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) }); };
+  const grab=()=>{ clearTimeout(hold); hold=null; if(!ok() || !el.getClientRects().length){ listen(false); return; }
+    r0=el.getBoundingClientRect(); mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(pid); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){}
+    if(lx!==sx || ly!==sy) place(); };
+  const move=e=>{ if(e.pointerId!==pid || (!hold && !mode)) return;
+    if(e.pointerType==="mouse" && !(e.buttons&1)){ end(e); return; }                // rilasciato fuori dalla pagina
+    if(hold){ const late=e.timeStamp-t0>=PM_HOLD;
+      if(!late && pan && Math.hypot(e.clientX-sx,e.clientY-sy)>10){ drop(); return; }
+      lx=e.clientX; ly=e.clientY; if(late) grab(); return; }
+    e.preventDefault(); lx=e.clientX; ly=e.clientY; place(); };
+  const end=e=>{ if(e.pointerId!==pid) return; drop(); if(!mode) return; mode=null; el.classList.remove("pm-on"); endT=performance.now();
+    try{ el.releasePointerCapture(pid); }catch(x){} _pmSave(key,cur()); };
   el.addEventListener("pointerdown",e=>{
-    if(!ok()) return;
+    if(!ok() || mode || hold || e.button>0) return;
     const g=e.target.closest && e.target.closest(".pm-grip");
     if(!g && e.target.closest && e.target.closest(PM_NO)) return;
-    sx=e.clientX; sy=e.clientY; r0=el.getBoundingClientRect();
+    const sc=_pmScroller(e.target,el);
+    if(!g && sc && e.pointerType==="mouse"){ const q=sc.getBoundingClientRect(); if(e.clientX>q.left+sc.clientLeft+sc.clientWidth) return; }   // la barra di scorrimento resta tale
+    pid=e.pointerId; t0=e.timeStamp; sx=lx=e.clientX; sy=ly=e.clientY; r0=el.getBoundingClientRect(); pan=e.pointerType==="mouse"?null:sc;
     if(g){ e.preventDefault(); e.stopPropagation(); const now=performance.now();
       if(now-lastTap<550){ _pmSave(key,null); _pmSet(el,null); lastTap=0; endT=now; return; } lastTap=now;
-      mode="size"; try{ el.setPointerCapture(e.pointerId); }catch(x){} return; }
-    clearTimeout(hold);
-    hold=setTimeout(()=>{ hold=null; mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(e.pointerId); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){} },PM_HOLD); });
-  el.addEventListener("pointermove",e=>{
-    if(!mode){ if(hold && Math.hypot(e.clientX-sx,e.clientY-sy)>10){ clearTimeout(hold); hold=null; } return; }
-    e.preventDefault(); const dx=e.clientX-sx, dy=e.clientY-sy;
-    if(mode==="move") _pmSet(el,{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 });
-    else _pmSet(el,{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) }); });
-  const end=e=>{ clearTimeout(hold); hold=null; if(!mode) return; mode=null; el.classList.remove("pm-on"); endT=performance.now();
-    try{ el.releasePointerCapture(e.pointerId); }catch(x){} _pmSave(key,cur()); };
-  el.addEventListener("pointerup",end); el.addEventListener("pointercancel",end);
+      mode="size"; listen(true); try{ el.setPointerCapture(pid); }catch(x){} return; }
+    listen(true); hold=setTimeout(grab,Math.max(0,PM_HOLD-(performance.now()-t0))); });
   /* il contenuto cambia (testo nuovo, domanda dopo il saluto): se la finestra spostata esce sotto, risale */
   try{ new ResizeObserver(()=>{ if(el.__pmOn && !mode){ const r=el.getBoundingClientRect(); if(r.bottom>innerHeight+1 || r.right>innerWidth+1) _pmSet(el,cur()); } }).observe(el); }catch(x){}
   addEventListener("resize",()=>{ if(el.__pmOn && el.offsetParent!==null) _pmSet(el,cur()); });
