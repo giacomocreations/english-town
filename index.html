@@ -1484,6 +1484,7 @@
   <span><b>M</b> map</span>
   <span><b>V</b> view</span>
   <span><b>O</b> first person</span>
+  <span id="kb-phone" style="display:none"><b>U</b> phone</span>
   <span id="kb-ride" style="display:none"><b>R</b> skate / scooter</span>
   <span id="kb-skh" style="display:none"><b>L</b> put the skateboard down</span>
   <span id="kb-trick" style="display:none"><b>SPACE</b> airwalk</span>
@@ -36251,6 +36252,7 @@ function cornerCheckout(npc,again){
           if(!moneyOff()) its.forEach(x=>{ try{
             if(CORNER_WEAR[x.en]){ Owned.give("acc",CORNER_WEAR[x.en]); nota="\u{1F3A7} Sono tue: indossale dalla \u{1F48E} Teca o dalla cassettiera di casa."; }
             else if(!RIDE_SHOP_EN[x.en]){ Owned.give("thing",x.en); if(x.en==="comic") comicSet("carry"); } }catch(err){} });
+          try{ if(its.some(x=>x.en==="mobile phone")) nota=(nota?nota+"<br>":"")+phBought(); }catch(err){}   // 📱 il cellulare si usa davvero
           QModal.open({ title:"\u{1F9FE} Your receipt", sub:"", html:shopReceiptHtml("CORNER SHOP","my things · since 2026",R,tot,res)
               +(nota?'<div style="text-align:center;margin-top:10px;font-size:13px;color:#6b7780">'+nota+'</div>':''),
             buttons:[{ label:"Thanks, bye!", cls:"primary" }] });
@@ -63945,7 +63947,8 @@ function helpMove(){
     +row(kb("Shift"),"tienilo premuto insieme a "+kb("W")+" per <b>correre</b>")
     +row(kb("P"),"<b>parli</b> con le persone e <b>usi</b> le cose vicine (quando in basso compare «Press P»)")
     +row(kb("Q"),"se ci sono più cose vicine, <b>scegli</b> quale")
-    +row(kb("M"),"apri la <b>mappa</b> della città");
+    +row(kb("M"),"apri la <b>mappa</b> della città")
+    +row(kb("U"),"tiri fuori il <b>cellulare</b>, se lo hai comprato al Corner Shop: mappa GPS e dizionario");
   const mouse='<div style="font-weight:800;margin:12px 0 2px">\u{1F5B1}️ Con il mouse</div>'
     +row("clic","<b>clicca per terra</b>: il tuo personaggio cammina fin lì")
     +row("clic","<b>clicca su una persona o un oggetto</b>: ci va e ci parla (come "+kb("P")+")")
@@ -110076,6 +110079,611 @@ begin();
   st.textContent="#qm-card.pm-off > .pm-grip{display:none;}#qm-card > .pm-grip{z-index:4;}";
   document.head.appendChild(st);
 })();
+</script>
+<script>
+/* =====================================================================
+   📱 IL CELLULARE (23 dic 2026, Giacomo: «implementare cellulare che si vede
+   in mano se lo hai comprato, lo puoi tirare fuori e si vede bene davvero con
+   prospettiva O»; «puoi usare mappa GPS per spostarti, avere un dizionario»;
+   «la grafica deve essere al top»; «non si deve caricare tutto all'avvio»).
+   · Si compra al Corner Shop («mobile phone», £89.99): Owned «thing».
+   · U (o il bottone 📱) lo tira fuori e lo mette via.
+   · UNA sola interfaccia, disegnata su un canvas (390x844 punti): in prima
+     persona (O) e' la texture dello schermo del telefono 3D che si ha in mano,
+     e si tocca LI'; in terza persona lo stesso canvas si vede ingrandito a
+     destra, mentre l'avatar tiene il telefono in mano.
+   · Due posizioni: «use» (vicino agli occhi, si legge e si tocca) e «hold»
+     (piu' in basso: si cammina guardando la strada e il GPS). Camminando si
+     passa da sole a «hold»; toccando il telefono si torna a «use».
+   · Mappa: la citta' vera (solidi e strade), percorso A* a piedi, indicazioni
+     in inglese scritte e lette, taxi (taxiTo, tariffe e regole di sempre). Al
+     fiume, la mappa del Riverside.
+   · Dizionario: le parole del programma (GEM_LEX, GEM_LEX_EXTRA, verbi,
+     aggettivi) + PH_WORDS, inglese <-> italiano, con esempio, pronuncia e
+     «My words» (et_progress.__phone.w: contatore dispari = salvata, cosi' la
+     fusione col massimo del cloud funziona anche quando si toglie una parola).
+   ⚠️ NIENTE ALL'AVVIO: mesh, canvas, dizionario e griglia della mappa nascono
+   la prima volta che servono. A telefono in tasca gira solo un controllo ogni
+   2 s (e' tuo? mostra il bottone).
+   ===================================================================== */
+const PHN={ W:390, H:844, S:2, on:false, st:"use", w:0, up:0, app:"home", stack:[], hits:[], dirty:true, last:0,
+  cv:null, c:null, box:null, root:null, tex:null, scr:null, hook:null, ptr:null, press:null, scroll:{}, kb:false, q:"",
+  own:false, demo:false, anim:null, fing:null, fingOf:null, arms:null, susp:false, dictT:"search" };
+const PH_KEY="u", PH_DIM={ w:0.0775, h:0.1625, d:0.0086, r:0.0118, bz:0.0032 }, PH_K=1.22;   // PH_K: le mani dell'avatar sono grandi, il telefono si adegua
+const PH_FONT='"SF Pro Display","Segoe UI",Roboto,Inter,system-ui,-apple-system,sans-serif';
+/* parole di tutti i giorni che nel programma non ci sono: categoria: en=it (·emoji) */
+const PH_WORDS={
+ "Animals":"dog=cane·🐶|cat=gatto·🐱|horse=cavallo·🐴|cow=mucca·🐮|pig=maiale·🐷|sheep=pecora·🐑|goat=capra·🐐|hen=gallina·🐔|duck=anatra·🦆|rabbit=coniglio·🐰|mouse=topo·🐭|bird=uccello·🐦|fish=pesce·🐟|frog=rana·🐸|snake=serpente·🐍|turtle=tartaruga·🐢|bee=ape·🐝|butterfly=farfalla·🦋|spider=ragno·🕷️|ant=formica·🐜|lion=leone·🦁|tiger=tigre·🐯|bear=orso·🐻|wolf=lupo·🐺|fox=volpe·🦊|deer=cervo·🦌|monkey=scimmia·🐵|elephant=elefante·🐘|giraffe=giraffa·🦒|dolphin=delfino·🐬|whale=balena·🐳|shark=squalo·🦈|penguin=pinguino·🐧|owl=gufo·🦉|squirrel=scoiattolo·🐿️|puppy=cucciolo (di cane)·🐶|kitten=gattino·🐱",
+ "Days and months":"Monday=lunedì|Tuesday=martedì|Wednesday=mercoledì|Thursday=giovedì|Friday=venerdì|Saturday=sabato|Sunday=domenica|January=gennaio|February=febbraio|March=marzo|April=aprile|May=maggio|June=giugno|July=luglio|August=agosto|September=settembre|October=ottobre|November=novembre|December=dicembre|spring=primavera·🌸|summer=estate·☀️|autumn=autunno·🍂|winter=inverno·❄️",
+ "Time":"today=oggi|tomorrow=domani|yesterday=ieri|tonight=stasera|now=adesso|later=più tardi|soon=presto, tra poco|before=prima|after=dopo|day=giorno|week=settimana|month=mese|year=anno|hour=ora|minute=minuto|second=secondo|always=sempre|usually=di solito|often=spesso|sometimes=a volte|never=mai|again=di nuovo|already=già|yet=ancora, già|just=appena|ago=fa|last=scorso, ultimo|next=prossimo|late=in ritardo, tardi",
+ "People":"man=uomo·👨|woman=donna·👩|boy=ragazzo·👦|girl=ragazza·👧|child=bambino·🧒|children=bambini|people=persone, gente|friend=amico, amica|best friend=migliore amico|neighbour=vicino di casa|adult=adulto|teenager=adolescente|king=re·🤴|queen=regina·👸|thief=ladro|student=studente",
+ "Question words":"who=chi|what=che cosa|where=dove|when=quando|why=perché (domanda)|because=perché (risposta)|how=come|how much=quanto|how many=quanti|how old=quanti anni|how long=per quanto tempo|which=quale|whose=di chi",
+ "Little words":"and=e|but=ma|or=o, oppure|so=così, quindi|if=se|with=con|without=senza|for=per|from=da|to=a, verso|in=in, dentro|on=su, sopra|under=sotto|behind=dietro|in front of=davanti a|near=vicino a|far from=lontano da|above=al di sopra di|below=al di sotto di|inside=dentro|outside=fuori|across=attraverso|along=lungo|past=oltre, davanti a|through=attraverso|up=su|down=giù|here=qui|there=là|very=molto|too=troppo, anche|also=anche|only=solo|maybe=forse|really=davvero|quite=abbastanza|almost=quasi|enough=abbastanza|together=insieme|alone=da solo|about=circa, riguardo a|than=di, che (paragone)|like=come|as=come|while=mentre|until=fino a|during=durante|both=entrambi|everybody=tutti|somebody=qualcuno|nobody=nessuno|something=qualcosa|nothing=niente|everything=tutto|much=molto|many=molti|a lot of=un sacco di|some=alcuni, un po' di|any=qualche, nessuno|a little=un po' di|a few=alcuni|every=ogni|each=ciascuno|other=altro|another=un altro|same=stesso|different=diverso",
+ "Actions":"can=potere, saper fare|must=dovere|should=dovrei, dovresti…|could=potrei, potevo|ask=chiedere|answer=rispondere|help=aiutare|want=volere|need=avere bisogno di|love=amare|hate=odiare|look=guardare|watch=guardare|listen=ascoltare|talk=parlare|play=giocare, suonare|work=lavorare|study=studiare|learn=imparare|walk=camminare·🚶|jump=saltare|dance=ballare·💃|cook=cucinare|open=aprire|close=chiudere|start=iniziare|stop=fermare, smettere|finish=finire|try=provare|use=usare|wait=aspettare|arrive=arrivare|travel=viaggiare|visit=visitare|carry=portare|pull=tirare|push=spingere|call=chiamare|remember=ricordare|believe=credere|hope=sperare|change=cambiare|move=muovere, traslocare|follow=seguire|cross=attraversare|wash=lavare|clean=pulire|cry=piangere·😢|laugh=ridere·😂|smile=sorridere·🙂|shout=urlare|share=condividere|show=mostrare|explain=spiegare|enjoy=apprezzare, divertirsi a|live=vivere, abitare|die=morire|kill=uccidere|borrow=prendere in prestito|lend=prestare|save=salvare, risparmiare|collect=raccogliere, collezionare|draw=disegnare|paint=dipingere·🎨|decide=decidere|happen=accadere|rest=riposare|look for=cercare|look after=prendersi cura di|give up=arrendersi|grow up=crescere|get on=salire (su un mezzo)|get off=scendere (da un mezzo)|sit down=sedersi|stand up=alzarsi in piedi",
+ "Phrases":"hello=ciao, salve·👋|goodbye=arrivederci|good morning=buongiorno|good night=buonanotte|please=per favore|thank you=grazie|you're welcome=prego|sorry=mi dispiace, scusa|excuse me=mi scusi|yes=sì|no=no|of course=certo, naturalmente|well done=ben fatto, bravo|good luck=buona fortuna·🍀|see you later=a più tardi|how are you?=come stai?|I don't understand=non capisco|can you repeat, please?=puoi ripetere, per favore?|I don't know=non lo so|here you are=ecco a te|how do you say…?=come si dice…?|what does it mean?=che cosa significa?|I'm lost=mi sono perso|don't worry=non preoccuparti|never mind=non importa|let's go!=andiamo!",
+ "The world":"world=mondo·🌍|sky=cielo|star=stella·⭐|moon=luna·🌙|sea=mare·🌊|tree=albero·🌳|flower=fiore·🌸|leaf=foglia·🍃|grass=erba|stone=pietra|sand=sabbia|fire=fuoco·🔥|air=aria|earth=terra|town=città (piccola)|city=città (grande)|village=paese, villaggio|house=casa·🏠|building=edificio|room=stanza|place=posto|way=strada, modo|north=nord|south=sud|east=est|west=ovest|money=soldi·💷|gift=regalo·🎁|letter=lettera·✉️|word=parola|story=storia|game=gioco·🎮|party=festa·🎉|holiday=vacanza·🏖️|Christmas=Natale·🎄|Easter=Pasqua·🐣|question=domanda|mistake=errore|idea=idea·💡|dream=sogno|life=vita|thing=cosa|part=parte|number=numero|colour=colore·🎨|pink=rosa|light blue=azzurro|gold=oro|silver=argento",
+ "The river":"riverside=lungofiume|promenade=passeggiata|kiosk=chiosco|sun lounger=lettino da spiaggia|towel=asciugamano|wave=onda·🌊|shell=conchiglia·🐚|bench=panchina|railing=ringhiera|tunnel=galleria|motorway=autostrada|ticket inspector=controllore|fine=multa|kiosk owner=gestore del chiosco|cone=cono·🍦|flavour=gusto|hot dog=hot dog·🌭|lemonade=limonata·🍋|workout=allenamento·💪|sunset=tramonto·🌅|sunrise=alba"
+};
+/* ------------------------------ utilita' ------------------------------ */
+function phCl(v,a,b){ return v<a?a:(v>b?b:v); }
+function phIs3D(){ try{ if(BUS.ride) return !!(BUS.pov && BUS.pst==="seated"); if(TRN.ride) return !!(TRN.pov && TRN.pst==="seated"); }catch(e){} return !!(POV.on && POV.lean<0.03); }
+function phHas(){ if(PHN.demo) return true; try{ return !!((((Sync.get("et_progress",{})||{}).__owned||{}).thing||{})["mobile phone"]); }catch(e){ return false; } }
+function phSnd(k){ try{ if(k==="tap") SFX.snap(); }catch(e){} }
+function phSay(t,o){ try{ if(!_dlgOpen()) TTS.say(t,o||{}); }catch(e){} }
+function phNight(){ try{ if(DAY.override!==null && DAY.override!==undefined) return DAY.override<0; }catch(e){} const h=new Date().getHours(); return h<7||h>=19; }
+function phInRiver(){ try{ return area==="town" && RIVER.zone(player.position.x,player.position.z); }catch(e){ return false; } }
+/* perche' adesso il telefono non si puo' usare: [inglese, italiano] o null */
+function phBlock(){
+  const T=(f)=>{ try{ return !!f(); }catch(e){ return false; } };
+  if(T(()=>SHOW.seated)) return ["Phones off in the cinema, please!","Al cinema il telefono si spegne"];
+  if(T(()=>AUTO.on)||T(()=>SKY.on)) return ["No phones when you drive!","Mai il telefono alla guida"];
+  if(T(()=>BUS.ride&&BUS.pst!=="seated")||T(()=>TRN.ride&&TRN.pst!=="seated")) return ["Find your seat first!","Prima siediti al tuo posto"];
+  if(T(()=>RIDE.on)) return ["Get off first: it's dangerous!","Prima scendi: e' pericoloso"];
+  if(T(()=>SHIFT.on)) return ["No phones at work!","Niente telefono durante il turno"];
+  if(T(()=>HF.on)) return ["Finish your snack first!","Prima finisci di mangiare"];
+  if(T(()=>SKH.st==="hand")) return ["Your hands are full! Put the skateboard down (L).","Prima posa lo skate (L)"];
+  if(T(()=>CORNER.basket&&!CORNER.down)||T(()=>SHOP.cart)) return ["Your hands are full!","Hai le mani occupate"];
+  if(T(()=>PDANCE.on)||T(()=>SKDANCE.on)||T(()=>RV_FIT.on)||T(()=>HW.on)||T(()=>EAT.busy)||T(()=>FK.aim)) return ["Not now!","Non adesso"];
+  if(T(()=>metroCinematic)||T(()=>FIN.on)||T(()=>_povBed())) return ["Not now!","Non adesso"];
+  return null; }
+function phToggle(){ if(PHN.on) phClose(); else phOpen(); }
+function phOpen(app){
+  if(typeof started!=="undefined" && !started) return;
+  if(!phHas()){ toast("\u{1F4F1} You haven't got a mobile phone. Buy one at the Corner Shop ("+gbp(CORNER_PRICES["mobile phone"])+")! \u00b7 Si compra al Corner Shop",4600); return; }
+  if(_dlgOpen()||mapOpen||diaryOpen) return;
+  const b=phBlock(); if(b){ toast("\u{1F4F1} "+b[0]+" \u00b7 "+b[1],3200); return; }
+  try{ if(COMIC_ST.held) comicPutAway(); if(BSIT.b && BSIT.reading) benchFold(); }catch(e){}
+  try{ phBuild(); }catch(e){ console.warn("[phone] costruzione",e); return; }
+  PHN.on=true; PHN.st="use"; PHN.susp=false; if(app) phGo(app); PHN.kb=false; PHN.dirty=true;
+  if(!PHN.hook){ PHN.hook=scene.onBeforeRenderObservable.add(()=>{ try{ phTick(); }catch(e){ if(!PHN.err){ PHN.err=1; console.warn("[phone]",e); } } }); }
+  phDom(); phSnd("tap"); }
+function phClose(){ if(!PHN.on) return; PHN.on=false; PHN.kb=false; PHN.ptr=null; phDom(); }
+function phGo(app,push){ if(push!==false && PHN.app!==app) PHN.stack.push(PHN.app); PHN.app=app; PHN.kb=false; PHN.dirty=true; }
+function phHome(){ PHN.anim=null; PHN.app="home"; PHN.stack=[]; PHN.kb=false; PHN.dirty=true; }
+function phLaunch(app,x,y){ PHN.app=app; PHN.stack=["home"]; PHN.kb=false; PHN.anim={ x, y, t:performance.now() }; PHN.dirty=true; }
+/* ------------------------------ il telefono 3D ------------------------------ */
+function phRing(w,h,r,n){ const P=[], a=w/2-r, b=h/2-r;
+  [[a,b,0],[-a,b,1],[-a,-b,2],[a,-b,3]].forEach(([x,y,q])=>{ for(let i=0;i<=n;i++){ const t=(q+i/n)*Math.PI/2; P.push([x+Math.cos(t)*r,y+Math.sin(t)*r]); } }); return P; }
+/* lastra a bordi tondi: rings = [[rientro, z]...]; capF/capB = tappi davanti (z minima) e dietro */
+function phSlab(name,w,h,r,rings,capF,capB){
+  const pos=[], idx=[], N=4*11, vd=new BABYLON.VertexData();
+  rings.forEach(([ins,z])=>phRing(w-2*ins,h-2*ins,Math.max(0.0003,r-ins),10).forEach(p=>pos.push(p[0],p[1],z)));
+  for(let k=0;k<rings.length-1;k++) for(let i=0;i<N;i++){ const j=(i+1)%N, a=k*N+i, b=k*N+j, c=a+N, d=b+N; idx.push(a,b,c, b,d,c); }
+  const cap=(k,flip)=>{ const s=pos.length/3; phRing(w-2*rings[k][0],h-2*rings[k][0],Math.max(0.0003,r-rings[k][0]),10).forEach(p=>pos.push(p[0],p[1],rings[k][1]));
+    for(let i=1;i<N-1;i++) flip?idx.push(s,s+i+1,s+i):idx.push(s,s+i,s+i+1); };
+  if(capF) cap(0,true); if(capB) cap(rings.length-1,false);
+  const nor=[]; BABYLON.VertexData.ComputeNormals(pos,idx,nor);
+  const uv=[]; for(let i=0;i<pos.length;i+=3) uv.push(pos[i]/w+0.5,pos[i+1]/h+0.5);
+  vd.positions=pos; vd.indices=idx; vd.normals=nor; vd.uvs=uv; const m=new BABYLON.Mesh(name,scene); vd.applyToMesh(m); return m; }
+function phBuild(){
+  if(!PHN.cv){ PHN.S=(IS_TOUCH && (typeof qLevel!=="undefined") && qLevel==="basso")?1.5:2;
+    const cv=PHN.cv=document.createElement("canvas"); cv.width=PHN.W*PHN.S; cv.height=PHN.H*PHN.S; PHN.c=cv.getContext("2d"); phDomBuild(); }
+  if(PHN.root) return;
+  const D=PH_DIM, z=D.d/2, MB=BABYLON.MeshBuilder, root=PHN.root=new BABYLON.TransformNode("phone",scene), ms=PHN.ms=[];
+  const pbr=(n,hex,me,ro)=>{ const m=new BABYLON.PBRMaterial(n,scene); m.albedoColor=BABYLON.Color3.FromHexString(hex).toLinearSpace(); m.metallic=me; m.roughness=ro; m.backFaceCulling=false; m.twoSidedLighting=true; return m; };
+  const add=(m,mt,x,y,zz)=>{ m.parent=root; m.material=mt; m.isPickable=false; if(x!=null) m.position.set(x,y,zz); m.receiveShadows=false; m.alwaysSelectAsActiveMesh=true; ms.push(m); return m; };
+  const frame=pbr("phFrame","#8f9bb0",0.95,0.28), back=pbr("phBack","#27406b",0.25,0.34), glass=pbr("phGlass","#05070b",0.0,0.08), isl=pbr("phIsl","#1d3156",0.3,0.22), lens=pbr("phLens","#0a0d14",0.2,0.05), ringM=pbr("phRing","#b9c3d4",1,0.2);
+  add(phSlab("phBody",D.w,D.h,D.r,[[0.0011,-z],[0.0004,-z+0.0004],[0,-z+0.0012],[0,z-0.0012],[0.0004,z-0.0004],[0.0011,z]],true,true),frame);
+  add(phSlab("phGlassF",D.w-0.0018,D.h-0.0018,D.r-0.0009,[[0,-z-0.00012]],true,false),glass);
+  add(phSlab("phGlassB",D.w-0.0022,D.h-0.0022,D.r-0.0011,[[0,z+0.00012]],false,true),back);
+  /* fotocamere, flash, marchio, tasti laterali */
+  const ix=D.w/2-0.0215, iy=D.h/2-0.0225;
+  add(phSlab("phIslM",0.034,0.036,0.009,[[0.0006,z],[0,z+0.0008],[0.0005,z+0.0016]],false,true),isl,ix,iy,0);
+  [[-0.0075,0.008],[-0.0075,-0.008],[0.0075,0]].forEach(([x,y])=>{ const c=add(MB.CreateCylinder("phCamR",{diameter:0.0132,height:0.0014,tessellation:28},scene),ringM,ix+x,iy+y,z+0.0021); c.rotation.x=Math.PI/2;
+    const l=add(MB.CreateCylinder("phCamL",{diameter:0.0104,height:0.0016,tessellation:28},scene),lens,ix+x,iy+y,z+0.0022); l.rotation.x=Math.PI/2; });
+  const fl=add(MB.CreateCylinder("phFlash",{diameter:0.004,height:0.0006,tessellation:16},scene),lpMat("#fff6dc"),ix+0.0085,iy+0.012,z+0.0018); fl.rotation.x=Math.PI/2;
+  const lg=add(MB.CreateTorus("phLogo",{diameter:0.013,thickness:0.0016,tessellation:28},scene),ringM,0,0.004,z+0.0002); lg.rotation.x=Math.PI/2; lg.scaling.y=0.3;
+  const lt=add(MB.CreateBox("phLogoT",{width:0.0055,height:0.0016,depth:0.0005},scene),ringM,0.0052,-0.0012,z+0.0003); lt.rotation.z=-0.8;
+  add(MB.CreateBox("phBtn",{width:0.0011,height:0.015,depth:0.0026},scene),frame,D.w/2+0.0003,0.026,0);
+  [0.034,0.018].forEach(y=>add(MB.CreateBox("phBtn",{width:0.0011,height:0.01,depth:0.0026},scene),frame,-D.w/2-0.0003,y,0));
+  /* lo schermo: il canvas dell'interfaccia (luce propria, niente nebbia ne' bagliore) */
+  PHN.sw=D.w-2*D.bz; PHN.sh=PHN.sw*PHN.H/PHN.W; if(PHN.sh>D.h-2*D.bz){ PHN.sh=D.h-2*D.bz; PHN.sw=PHN.sh*PHN.W/PHN.H; }
+  const tx=PHN.tex=new BABYLON.DynamicTexture("phScreenT",PHN.cv,scene,true,BABYLON.Texture.TRILINEAR_SAMPLINGMODE); tx.anisotropicFilteringLevel=16; tx.hasAlpha=false;
+  /* La scena passa dal tone mapping (ACES + contrasto), che ingrigisce il bianco e spegne i colori: qui si applica
+     prima la funzione INVERSA, cosi' sullo schermo del telefono arrivano i colori veri dell'interfaccia. */
+  BABYLON.Effect.ShadersStore.phScrVertexShader="precision highp float;attribute vec3 position;attribute vec2 uv;uniform mat4 worldViewProjection;varying vec2 vU;void main(){vU=uv;gl_Position=worldViewProjection*vec4(position,1.0);}";
+  BABYLON.Effect.ShadersStore.phScrFragmentShader="precision highp float;varying vec2 vU;uniform sampler2D tx;uniform float ex,co,br;"
+    +"const mat3 iO=mat3(0.64304,0.05927,0.00596,0.31119,0.93144,0.06393,0.04578,0.00929,0.93012);const mat3 iI=mat3(1.76474,-0.14703,-0.03634,-0.67578,1.16025,-0.16244,-0.08896,-0.01322,1.19877);"
+    +"void main(){vec3 s=texture2D(tx,vU).rgb*br,x=s;float k=max(co-1.0,0.0);for(int i=0;i<3;i++)x-=(mix(x,x*x*(3.0-2.0*x),k)-s)/(1.0-k+k*6.0*x*(1.0-x));"
+    +"vec3 c=clamp(iO*pow(max(x,0.0),vec3(2.2)),0.0,0.985),a=1.0-0.983729*c,b=0.0245786-0.432951*c,d=-(0.000090537+0.238081*c);"
+    +"vec3 v=(-b+sqrt(max(b*b-4.0*a*d,0.0)))/(2.0*a);gl_FragColor=vec4(max(iI*v,0.0)/ex,1.0);}";
+  const sm=new BABYLON.ShaderMaterial("phScreenM",scene,"phScr",{ attributes:["position","uv"], uniforms:["worldViewProjection","ex","co","br"], samplers:["tx"] }); sm.setTexture("tx",tx); sm.backFaceCulling=false; sm.zOffset=-1;
+  sm.onBindObservable.add(()=>{ const e=sm.getEffect(); if(e){ e.setFloat("ex",pipe.imageProcessing.exposure); e.setFloat("co",pipe.imageProcessing.contrast); e.setFloat("br",0.965-0.145*(PHN.k||0)); } });
+  PHN.scr=add(phSlab("phScreen",PHN.sw,PHN.sh,D.r-D.bz,[[0,-z-0.0003]],true,false),sm);
+  ms.forEach(m=>{ m.applyFog=false; try{ glowL.addExcludedMesh(m); }catch(e){} });
+  try{ _rvReg(ms); }catch(e){}
+  root.scaling.setAll(PH_K); root.rotationQuaternion=new BABYLON.Quaternion(); root.setEnabled(false); }
+/* ------------------------------ la mano ------------------------------ */
+/* ossa del braccio destro (una copia per scheletro) */
+function phArms(){
+  if(PHN.arms && PHN.arms.of===avatarRoot && !PHN.arms.L.some(a=>a.U.isDisposed())) return PHN.arms.L;
+  const end=(n,s)=>new RegExp("(^|_)"+s.replace(".","\\.")+"$").test(n.name), L=[], fr=[];
+  avatarRoot.getDescendants(false).filter(n=>end(n,"UpperArm.R")).forEach(U=>{ const d=U.getDescendants(false), Lw=d.find(n=>end(n,"LowerArm.R")), H=Lw&&d.find(n=>/(^|_)(Wrist|Hand|Palm)\.R$/.test(n.name)); if(!H) return;
+    const g=k=>d.find(n=>end(n,k+".R")), F={}; ["Index","Middle","Ring","Pinky","Thumb"].forEach(f=>{ F[f]=[1,2,3,4].map(i=>g(f+i)); });
+    L.push({ U, Lw, H, F, ok:!!(F.Middle[0]&&F.Middle[1]&&F.Index[1]&&F.Pinky[1]) }); });
+  PHN.arms={ of:avatarRoot, L }; return L; }
+function phW(n){ for(const q of (n.__phCh||(n.__phCh=(()=>{ const c=[]; for(let x=n;x;x=x.parent) c.unshift(x); return c; })()))) q.computeWorldMatrix(true); return n.getAbsolutePosition(); }
+/* dove devono andare palmo e dita, nel sistema del telefono (x destra, y su, z via da chi guarda) */
+const PH_GRIP={ palm:[0.036,-0.064,0.026], d:[-0.75,0.65,0.05], fing:{
+    Index:[[-0.92,0.38,0.05],[-0.95,0.28,-0.1],[-0.6,0.25,-0.75]], Middle:[[-0.97,0.22,0.02],[-0.58,0.12,-0.8],[0.42,0.05,-0.9]],
+    Ring:[[-0.99,0.1,0.02],[-0.42,0.05,-0.9],[0.45,0,-0.88]], Pinky:[[-1,0,0.02],[-0.3,0,-0.95],[0.5,0,-0.86]],
+    Thumb:[[-0.24,0.95,-0.12],[-0.06,0.97,-0.22],[-0.3,0.9,-0.3]] } };
+function phHand(P,ax,w){
+  const V=BABYLON.Vector3, Q=BABYLON.Quaternion, G=PH_GRIP, X=ax.x, Y=ax.y, Z=ax.z;
+  const to=a=>X.scale(a[0]).addInPlace(Y.scale(a[1])).addInPlace(Z.scale(a[2])), dW=to(G.d).normalize(), nW=Z.scale(-1);   // il palmo guarda chi tiene il telefono
+  phArms().forEach(A=>{ if(!A.ok) return;
+    const save=[A.U,A.Lw,A.H].map(n=>{ if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation);
+      const q=n.rotationQuaternion; if(n.__phSet && q.equalsWithEpsilon(n.__phSet,1e-6)) q.copyFrom(n.__phBase); else n.__phBase=q.clone(); return q.clone(); });
+    if(A.p0) A.U.position.copyFrom(A.p0);
+    let pU=phW(A.U).clone(), pL=phW(A.Lw).clone(), pH=phW(A.H).clone(); const l1=V.Distance(pU,pL), l2=V.Distance(pL,pH);
+    const m1=phW(A.F.Middle[0]).clone(), k=V.Distance(m1.add(phW(A.F.Middle[1])).scale(0.5),pH);
+    const wr=P.add(to(G.palm)).subtract(dW.scale(k)), out=ax.out;
+    /* il braccio e' corto: in prima persona, se il telefono e' piu' lontano, viene avanti la spalla (non si vede) */
+    { const far=V.Distance(wr,pU)-0.94*(l1+l2); if(ax.pov && far>0){ if(!A.p0) A.p0=A.U.position.clone(); const mv=wr.subtract(pU).normalize().scale(far); A.U.setAbsolutePosition(pU.add(mv)); pU=phW(A.U).clone(); pL=phW(A.Lw).clone(); } }
+    const ik=_eatIK(pU,l1,l2,wr,out.scale(0.7).add(new V(0,-1,0)));
+    _sitWorldRot(A.U,pU,pL.subtract(pU),ik.e.subtract(pU));
+    const e2=phW(A.Lw).clone(); _sitWorldRot(A.Lw,e2,phW(A.H).subtract(e2),ik.w.subtract(e2));
+    /* la mano: dita lungo dW, palmo verso nW */
+    let h=phW(A.H).clone(); const dir=()=>phW(A.F.Middle[1]).subtract(phW(A.F.Middle[0])).normalize();
+    _sitWorldRot(A.H,h,dir(),dW);
+    let hb=null; h=phW(A.H).clone(); { const d=dir(), a=phW(A.F.Index[1]).subtract(phW(A.F.Pinky[1])); hb=V.Cross(d,a).normalize(); }
+    const a=hb.subtract(dW.scale(V.Dot(hb,dW))), b=nW.subtract(dW.scale(V.Dot(nW,dW))); if(a.length()>1e-3) _sitWorldRot(A.H,h,a,b);
+    /* dita: girano sul posto, nel sistema del telefono; una volta trovate restano (rotazioni locali) */
+    phW(A.H);
+    if(!A.fq){ A.fq=[]; Object.keys(G.fing).forEach(f=>{ const ch=A.F[f], from=f==="Thumb"?0:1;
+        for(let i=from;i<4;i++){ const n=ch[i]; if(!n||!n.parent) continue; const p=phW(n).clone(), kid=ch[i+1];
+          const cur=kid?phW(kid).subtract(p):V.TransformNormal(BABYLON.Axis.Y,n.getWorldMatrix()), D=G.fing[f][Math.min(2,i-from)]; if(cur.length()<1e-5) continue;
+          if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation); n.__phB0=n.rotationQuaternion.clone();
+          _sitWorldRot(n,p,cur,to(D)); A.fq.push({ n, q:n.rotationQuaternion.clone() }); } }); }
+    A.fq.forEach(F=>{ const q=F.n.rotationQuaternion; if(!(F.set && q.equalsWithEpsilon(F.set,1e-6))) F.base=q.clone(); Q.SlerpToRef(F.base,F.q,w,q); F.set=q.clone(); });
+    [A.U,A.Lw,A.H].forEach((n,i)=>{ const q=n.rotationQuaternion; if(w<0.999) Q.SlerpToRef(save[i],q.clone(),w,q); n.__phSet=q.clone(); }); phW(A.H); }); }
+function phHandOff(){ if(!PHN.arms) return; PHN.arms.L.forEach(A=>{ if(A.p0){ A.U.position.copyFrom(A.p0); A.p0=null; } [A.U,A.Lw,A.H].forEach(n=>{ try{ if(n.__phSet && n.rotationQuaternion.equalsWithEpsilon(n.__phSet,1e-6)) n.rotationQuaternion.copyFrom(n.__phBase); }catch(e){} n.__phSet=null; });
+    (A.fq||[]).forEach(F=>{ try{ if(F.set && F.n.rotationQuaternion.equalsWithEpsilon(F.set,1e-6)) F.n.rotationQuaternion.copyFrom(F.base); }catch(e){} F.set=null; }); }); }
+/* i cartellini dei nomi stanno su un foglio sopra la scena: dove c'e' il telefono si ritagliano, come se fossero dietro */
+function phLabels(){ if(PHN.lab||typeof adt==="undefined"||!adt) return; PHN.lab=true;
+  adt.onBeginRenderObservable.add(()=>{ PHN.labS=false; if(!PHN.root||!PHN.root.isEnabled()||!phIs3D()) return; const c=adt.getContext(), k=c.canvas.width/engine.getRenderWidth(), hw=PH_DIM.w/2, hh=PH_DIM.h/2, W=PHN.root.computeWorldMatrix(true), T=scene.getTransformMatrix(), vp=camera.viewport.toGlobal(engine.getRenderWidth(),engine.getRenderHeight());
+    c.save(); PHN.labS=true; c.beginPath(); c.rect(0,0,c.canvas.width,c.canvas.height); [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].forEach((p,i)=>{ const q=BABYLON.Vector3.Project(new BABYLON.Vector3(p[0],p[1],0),W,T,vp); i?c.lineTo(q.x*k,q.y*k):c.moveTo(q.x*k,q.y*k); }); c.closePath(); c.clip("evenodd"); });
+  adt.onEndRenderObservable.add(()=>{ if(PHN.labS){ adt.getContext().restore(); PHN.labS=false; } }); }
+/* dove sta il telefono adesso: P = centro, assi x/y/z, out = in fuori a destra */
+function phPose(){
+  const V=BABYLON.Vector3, D={ w:PH_DIM.w*PH_K, h:PH_DIM.h*PH_K }, e=PHN.up;
+  if(phIs3D()){
+    camera.getViewMatrix(true); const M=camera.getWorldMatrix(), r=V.TransformNormal(BABYLON.Axis.X,M).normalize(), u=V.TransformNormal(BABYLON.Axis.Y,M).normalize(), f=V.TransformNormal(BABYLON.Axis.Z,M).normalize(), eye=M.getTranslation();
+    const t=Math.tan(camera.fov/2), hh=engine.getRenderHeight(), asp=engine.getRenderWidth()/hh, small=hh*(engine.getHardwareScalingLevel()||1)<480;
+    /* «use»: il telefono occupa l'84% dell'altezza (o il 90% della larghezza, in verticale); «hold»: piu' lontano, in basso a destra */
+    const dU=Math.max(D.h/(2*t*(small?0.98:0.84)),D.w/(2*t*asp*0.9)), k=PHN.k; let dH=Math.max(0.33,dU*1.5);
+    let hx=Math.min(0.1,t*dH*asp-D.w*0.62), hy=-(t*dH-D.h*0.56);
+    if(IS_TOUCH){ const cw=canvas.clientWidth||1, ch=canvas.clientHeight||1;   // sul touch in basso ci sono levetta e bottoni: camminando il telefono sta sopra di loro
+      if(asp<1){ dH=D.h/(2*t*0.5); hx=t*dH*asp-D.w*0.58; hy=0; } else { dH=D.h/(2*t*0.62); hx=t*dH*asp*(1-2*Math.min(262,cw*0.4)/cw)-D.w*0.6; hy=t*dH*(ch<480?-0.05:0.05); } }
+    const d=dU+(dH-dU)*k;
+    const P=eye.add(f.scale(d)).add(r.scale(hx*k)).add(u.scale(hy*k-(1-e)*0.3));
+    /* lo schermo guarda gli occhi */
+    let z=P.subtract(eye).normalize(); z=V.Lerp(f,z,0.85*k+0.0).normalize(); const y=u.subtract(z.scale(V.Dot(u,z))).normalize(), x=V.Cross(y,z).normalize();
+    return { P, x, y, z, out:r, pov:true }; }
+  const ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), r=new V(Math.cos(ry),0,-Math.sin(ry)), h=_povHeadNode(), H=h?phW(h).clone():player.position.add(new V(0,1.5,0));
+  const P=H.add(f.scale(0.3)).add(r.scale(0.055)).add(new V(0,-0.2-(1-e)*0.35,0)); const z=P.subtract(H.add(new V(0,0.08,0))).normalize(), y=new V(0,1,0).subtract(z.scale(z.y)).normalize(), x=V.Cross(y,z).normalize();
+  return { P, x, y, z, out:r }; }
+function phBloomOff(){ if(PHN.bw!=null){ if(Math.abs(pipe.bloomWeight-PHN.bs)<1e-6) pipe.bloomWeight=PHN.bw; PHN.bw=null; } }
+function phTick(){
+  const now=performance.now(), dt=Math.min(0.1,(now-(PHN.t||now))/1000); PHN.t=now;
+  if(PHN.on && now-(PHN.bt||0)>200){ PHN.bt=now; if(phBlock()){ phClose(); } const s=_dlgOpen()||mapOpen||diaryOpen; if(s!==PHN.susp){ PHN.susp=s; PHN.kb=false; phDom(); } phGpsTick(); }
+  /* domanda sul bus o sul treno: il telefono si abbassa, cosi' si vede il pannello e si risponde da soli */
+  if(PHN.on && PHN.st==="use"){ let q=null; try{ q=(BUS.ride&&BUS.q)||(TRN.ride&&TRN.q)||null; }catch(e){} if(q && q!==PHN.vq){ PHN.st="hold"; PHN.kb=false; phDom(); } PHN.vq=q; }
+  /* camminando il telefono scende da solo (si guarda la strada) */
+  if(PHN.on && PHN.st==="use" && !PHN.susp){ const mv=(!PHN.kb && (keys["w"]||keys["a"]||keys["s"]||keys["d"]))||Math.hypot(stickVec.x,stickVec.y)>0.25; if(mv){ PHN.st="hold"; phDom(); } }
+  let pay=false; try{ pay=POS_PL.face!=null; }catch(e){}
+  const want=(PHN.on && !pay)?1:0; PHN.up0=PHN.up0||0; PHN.up0=phCl(PHN.up0+(want?1:-1)*dt/0.34,0,1); PHN.up=PHN.up0*PHN.up0*(3-2*PHN.up0);
+  const kw=(PHN.st==="hold"||PHN.susp)?1:0; PHN.k=PHN.k==null?kw:PHN.k+(kw-PHN.k)*(1-Math.exp(-dt*9)); if(Math.abs(kw-PHN.k)<0.002) PHN.k=kw;
+  if(PHN.up<=0){ if(PHN.root.isEnabled()){ PHN.root.setEnabled(false); phHandOff(); phBloomOff(); if(PHN.lab) adt.markAsDirty(); } if(!PHN.on && PHN.hook){ scene.onBeforeRenderObservable.remove(PHN.hook); PHN.hook=null; } return; }
+  const seen=avatarRoot && avatarRoot.isEnabled() && !(POV.on && POV.lean>=0.03);
+  PHN.root.setEnabled(!!seen);
+  if(PHN.mode!==phIs3D()){ PHN.mode=phIs3D(); PHN.dirty=true; phDom(); }
+  if(seen){ const A=phPose(); PHN.ax=A; phHand(A.P,A,PHN.up);
+    PHN.root.position.copyFrom(A.P); BABYLON.Quaternion.RotationQuaternionFromAxisToRef(A.x,A.y,A.z,PHN.root.rotationQuaternion);
+    /* il fumetto o il giornale piegato passa nella mano sinistra */
+    try{ const F=(COMIC_ST.fold&&COMIC_ST.fold.isEnabled())?COMIC_ST.fold:(NEWS.fold&&NEWS.fold.isEnabled()?NEWS.fold:null), HL=F&&_newsHands().L[0], B=HL&&_handBasis(HL);
+      if(B){ const V=BABYLON.Vector3, ry=player.rotation.y; let fw=V.Cross(B.d,B.n).normalize(); if(fw.x*Math.sin(ry)+fw.z*Math.cos(ry)<0) fw.scaleInPlace(-1);
+        F.rotationQuaternion=BABYLON.Quaternion.RotationQuaternionFromAxis(B.n.clone(),fw,V.Cross(B.n,fw).normalize()); F.position.copyFrom(B.c.add(B.n.scale(0.016*_palmSign(HL))).add(B.d.scale(0.025)).add(fw.scale(0.1))); } }catch(e){} }
+  phLabels(); { const q=PHN.up+PHN.k; if(PHN.lab && q!==PHN.lq){ PHN.lq=q; adt.markAsDirty(); } }
+  /* l'alone del bloom slaverebbe lo schermo bianco: finche' si legge, quasi spento */
+  { const on=PHN.mode && seen && PHN.k<0.9; if(on && PHN.bw==null){ PHN.bw=pipe.bloomWeight; pipe.bloomWeight=0; PHN.bs=pipe.bloomWeight; } else if(!on) phBloomOff(); }
+  phAnimTick(now,dt);
+  if(PHN.dirty && now-PHN.last>(PHN.ptr||PHN.anim||PHN.fly?15:(PHN.mode?90:60))){ PHN.last=now; PHN.dirty=false; phDraw(); PHN.tDirty=true; }
+  if(PHN.tDirty && (PHN.mode || now-(PHN.tt||0)>400)){ PHN.tt=now; PHN.tDirty=false; PHN.tex.update(); } }
+function phAnimTick(now,dt){
+  if(PHN.anim) PHN.dirty=true;
+  const s=PHN.fly; if(s && !PHN.ptr){ const o=PHN.scroll[s.k]||0; PHN.scroll[s.k]=o+s.v*dt; s.v*=Math.exp(-dt*4.5); if(Math.abs(s.v)<12) PHN.fly=null; PHN.dirty=true; }
+  if(PHN.app==="home"){ const m=new Date().getMinutes(); if(m!==PHN.min){ PHN.min=m; PHN.dirty=true; } }
+  if(PHN.app==="maps"){ const p=player.position, h=phHeading(), L=PHN.lp||(PHN.lp={}); if(Math.hypot(p.x-(L.x||1e9),p.z-(L.z||1e9))>0.12||Math.abs(Math.sin((h-(L.h||0))/2))>0.012){ L.x=p.x; L.z=p.z; L.h=h; if(now-PHN.last>120) PHN.dirty=true; else L.x=1e9; } if(PHN.kbv||PHN.gps.view.anim) PHN.dirty=true; } }
+/* ------------------------------ in terza persona: il telefono sullo schermo ------------------------------ */
+function phDomBuild(){
+  const st=document.createElement("style");
+  st.textContent="#ph-box{position:fixed;z-index:16;right:70px;top:calc(50% + 44px);height:min(calc(100vh - 118px),790px);aspect-ratio:414/868;transform:translate(130%,-50%);opacity:0;pointer-events:none;transition:transform .34s cubic-bezier(.2,.85,.25,1),opacity .22s,height .28s,top .28s;border-radius:13.2%/6.3%;"
+    +"background:linear-gradient(135deg,#c9d3e3 0%,#7d8aa3 22%,#4d5870 50%,#8b97ae 78%,#d5deeb 100%);padding:0;box-shadow:0 26px 60px rgba(8,14,24,.5),0 4px 14px rgba(8,14,24,.35),inset 0 0 2px 1px rgba(255,255,255,.55);touch-action:none;user-select:none;-webkit-user-select:none;}"
+    +"#ph-box::before{content:'';position:absolute;inset:.75% 1.5%;border-radius:12.4%/6%;background:#05070b;}"
+    +"#ph-box canvas{position:absolute;left:2.9%;top:1.38%;width:94.2%;height:97.24%;border-radius:11.4%/5.3%;display:block;}"
+    +"#ph-box .b{position:absolute;width:.9%;background:linear-gradient(90deg,#5b667c,#a7b2c6);border-radius:2px;}"
+    +"#ph-box.on{transform:translate(0,-50%);opacity:1;pointer-events:auto;}#ph-box.mini{height:min(50vh,440px);top:calc(50% + 40px);}"
+    +"#ph-btn{position:fixed;z-index:15;top:102px;right:14px;width:42px;height:42px;border-radius:12px;border:none;display:none;background:rgba(251,247,236,.94);font-size:21px;line-height:1;cursor:pointer;padding:0;box-shadow:0 4px 14px rgba(20,30,40,.18);touch-action:manipulation;}"
+    +"#ph-btn.on{background:var(--sun);}body.ph3d.ph-use #prompt,body.ph3d.ph-use #kbhelp,body.ph-use #bus-panel,body.ph-use #trn-panel,body.ph3d.ph-use #kb-touch-help,body.ph-touch.ph-use #stick,body.ph-touch.ph-use #actBtn,body.ph-touch.ph-use #runBtn,body.ph-touch.ph-use #rideBtn,body.ph-touch.ph-use #trickBtn,body.ph-touch.ph-use #povBtn,body.ph-touch.ph-use #kb-touch-help,body.ph-touch.ph-use #prompt,body.ph-touch.ph-use #quest-hud,body.ph-touch.ph-use #quest-compass,body.ph-touch.ph-use #badge,body.ph-touch.ph-use #guest-badge,body.ph-touch.ph-use #qbtn,body.ph-touch.ph-use #au-btn,body.ph-touch.ph-use #nb-btn,body.ph-touch.ph-use #fs-btn,body.ph-touch.ph-use #map-btn,body.ph-touch.ph-use #car-btn,body.ph-touch.ph-use #home-btn,body.ph-touch.ph-use #star-btn,body.ph-touch.ph-use #skhBtn{visibility:hidden!important;}body.ph-touch.ph-use #ph-btn{top:10px;right:10px;}"
+    +"@media (max-width:600px){#ph-box{right:50%;height:min(80vh,calc(88vw*2.1));transform:translate(50%,60%);}#ph-box.on{transform:translate(50%,-50%);}#ph-box.mini{right:10px;top:38%;height:34vh;}#ph-box.mini.on{transform:translate(0,-50%);}}"
+    +"@media (max-width:600px){body.ph3d:not(.ph-use) #prompt{left:23%;max-width:40vw;}}@media (max-height:500px){#ph-box{height:97vh;top:50%;}#ph-box.mini{height:56vh;top:42%;right:124px;}}";
+  document.head.appendChild(st);
+  const b=PHN.box=document.createElement("div"); b.id="ph-box"; b.innerHTML='<i class="b" style="right:-.6%;top:29%;height:9%"></i><i class="b" style="left:-.6%;top:25%;height:6%"></i><i class="b" style="left:-.6%;top:33%;height:6%"></i>';
+  b.appendChild(PHN.cv); document.body.appendChild(b);
+  const at=e=>{ const r=PHN.cv.getBoundingClientRect(); return [(e.clientX-r.left)/r.width*PHN.W,(e.clientY-r.top)/r.height*PHN.H]; };
+  b.addEventListener("pointerdown",e=>{ e.preventDefault(); e.stopPropagation(); if(PHN.st==="hold"){ PHN.st="use"; phDom(); return; } try{ b.setPointerCapture(e.pointerId); }catch(x){} phDown(e.pointerId,...at(e)); });
+  b.addEventListener("pointermove",e=>{ if(PHN.ptr) phMove(e.pointerId,...at(e)); });
+  ["pointerup","pointercancel"].forEach(t=>b.addEventListener(t,e=>phUp(e.pointerId,t==="pointercancel")));
+  b.addEventListener("wheel",e=>{ e.preventDefault(); e.stopPropagation(); phWheel(e.deltaY,...at(e)); },{ passive:false });
+  /* in prima persona si tocca il telefono 3D: il puntatore si ferma qui e non gira la visuale */
+  const pick=e=>{ if(!PHN.on||PHN.susp||!PHN.mode||PHN.up<0.9||!PHN.ax||e.target!==canvas) return null; const r=canvas.getBoundingClientRect(), A=PHN.ax, V=BABYLON.Vector3;
+    const ray=scene.createPickingRay(e.clientX-r.left,e.clientY-r.top,BABYLON.Matrix.Identity(),camera), dn=V.Dot(ray.direction,A.z); if(dn<1e-4) return null;
+    const o=A.P.subtract(ray.origin), t=(V.Dot(o,A.z)-PH_DIM.d/2*PH_K)/dn, q=ray.origin.add(ray.direction.scale(t)).subtract(A.P);
+    return [(V.Dot(q,A.x)/PHN.sw/PH_K+0.5)*PHN.W,(0.5-V.Dot(q,A.y)/PHN.sh/PH_K)*PHN.H]; };
+  const inP=q=>q && q[0]>-14 && q[0]<PHN.W+14 && q[1]>-14 && q[1]<PHN.H+14, stop=e=>{ e.stopImmediatePropagation(); if(e.cancelable) e.preventDefault(); };
+  document.addEventListener("pointerdown",e=>{ const q=pick(e); if(!inP(q)){ if(q && PHN.st==="use"){ stop(e); PHN.kb=false; PHN.st="hold"; phDom(); } return; }
+    stop(e); PHN.p3=(PHN.p3||new Set()).add(e.pointerId); if(PHN.st==="hold"){ PHN.st="use"; phDom(); return; } phDown(e.pointerId,...q); },true);
+  document.addEventListener("pointermove",e=>{ if(!PHN.p3||!PHN.p3.has(e.pointerId)) return; stop(e); const q=pick(e); if(q) phMove(e.pointerId,...q); },true);
+  ["pointerup","pointercancel"].forEach(t=>document.addEventListener(t,e=>{ if(!PHN.p3||!PHN.p3.has(e.pointerId)) return; PHN.p3.delete(e.pointerId); stop(e); phUp(e.pointerId,t==="pointercancel"); },true));
+  document.addEventListener("wheel",e=>{ const q=pick(e); if(PHN.st==="use" && inP(q)){ stop(e); phWheel(e.deltaY,...q); } },{ capture:true, passive:false });
+}
+function phDom(){ const b=PHN.box; if(!b) return; const m=phIs3D(), show=PHN.on && !PHN.susp;
+  b.classList.toggle("on",show && !m); b.classList.toggle("mini",PHN.st==="hold");
+  document.body.classList.toggle("ph3d",show && m); document.body.classList.toggle("ph-use",show && PHN.st==="use"); document.body.classList.toggle("ph-touch",IS_TOUCH && Math.min(innerWidth,innerHeight)<600);
+  const k=document.getElementById("ph-btn"); if(k) k.classList.toggle("on",PHN.on); PHN.dirty=true; }
+/* ------------------------------ tocchi, scorrimento, tastiera ------------------------------ */
+function phHitAt(x,y){ for(let i=PHN.hits.length-1;i>=0;i--){ const h=PHN.hits[i]; if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h) return h; } return null; }
+function phDown(id,x,y){ PHN.fly=null;
+  if(PHN.ptr && PHN.ptr.id!==id){ if(PHN.app==="maps" && PHN.ptr.map){ PHN.ptr.b={ id, x, y }; PHN.ptr.d0=Math.hypot(PHN.ptr.x-x,PHN.ptr.y-y); PHN.ptr.z0=PHN.gps.view.z; PHN.ptr.moved=true; } return; }
+  const h=phHitAt(x,y); PHN.press=h; PHN.ptr={ id, x, y, x0:x, y0:y, t:performance.now(), moved:false, map:!!(h&&h.map), sc:PHN.sk&&y>PHN.sk.y0&&y<PHN.sk.y1?PHN.sk.k:null, vy:0, ty:performance.now() }; PHN.dirty=true; }
+function phMove(id,x,y){ const p=PHN.ptr; if(!p) return;
+  if(p.b){ if(id===p.b.id){ p.b.x=x; p.b.y=y; } else { p.x=x; p.y=y; } const d=Math.hypot(p.x-p.b.x,p.y-p.b.y); PHN.gps.view.z=phCl(p.z0*d/Math.max(20,p.d0),1.1,14); PHN.dirty=true; return; }
+  if(id!==p.id) return; const dx=x-p.x, dy=y-p.y; if(!p.moved && Math.hypot(x-p.x0,y-p.y0)<9) return;
+  p.moved=true; PHN.press=null; p.x=x; p.y=y;
+  if(p.map) phPan(dx,dy); else if(p.sc){ PHN.scroll[p.sc]=(PHN.scroll[p.sc]||0)-dy; const n=performance.now(); p.vy=0.6*p.vy+0.4*(-dy/Math.max(0.008,(n-p.ty)/1000)); p.ty=n; }
+  PHN.dirty=true; }
+function phUp(id,cancel){ const p=PHN.ptr; if(!p) return; if(p.b){ PHN.ptr=null; PHN.press=null; return; } if(id!==p.id) return; const h=PHN.press; PHN.ptr=null; PHN.press=null; PHN.dirty=true;
+  if(cancel) return;
+  if(p.moved){ if(p.y0>PHN.H-34 && p.y0-p.y>50){ phHome(); return; } if(p.sc && Math.abs(p.vy)>60 && performance.now()-p.ty<90) PHN.fly={ k:p.sc, v:phCl(p.vy,-3200,3200) }; return; }
+  if(h){ if(!h.quiet) phSnd("tap"); try{ h.fn(p.x0,p.y0); }catch(e){ console.warn("[phone] tocco",e); } } }
+function phWheel(dy,x,y){ if(PHN.st!=="use") return; const h=phHitAt(x,y); if(h&&h.map){ PHN.gps.view.z=phCl(PHN.gps.view.z*(dy>0?0.86:1.16),1.1,14); } else if(PHN.sk) PHN.scroll[PHN.sk.k]=(PHN.scroll[PHN.sk.k]||0)+dy*0.7; PHN.dirty=true; }
+function phType(k){ const f=PHN.app==="maps"?"mq":"q"; let s=PHN[f]||""; if(k==="\b") s=s.slice(0,-1); else if(s.length<28) s+=k; PHN[f]=s; PHN.scroll.search=0; PHN.scroll.mlist=0; PHN.dirty=true; }
+window.addEventListener("keydown",e=>{
+  if(__typingNow(e)||e.ctrlKey||e.metaKey||e.altKey) return; const k=e.key;
+  if(PHN.on && PHN.kb && !PHN.susp && PHN.st==="use"){
+    if(k==="Escape"||k==="Enter"){ PHN.kb=false; PHN.dirty=true; } else if(k==="Backspace") phType("\b"); else if(k.length===1) phType(k.toLowerCase()); else return;
+    e.preventDefault(); e.stopImmediatePropagation(); return; }
+  if(k.toLowerCase()===PH_KEY && !e.repeat){ if(_dlgOpen()) return; e.preventDefault(); phToggle(); return; }
+  if(k==="Escape" && PHN.on && !PHN.susp){ e.stopImmediatePropagation(); if(PHN.app!=="home") phHome(); else phClose(); } },true);
+/* ------------------------------ disegno: mattoncini ------------------------------ */
+function phRR(c,x,y,w,h,r){ c.beginPath(); if(c.roundRect) c.roundRect(x,y,w,h,r); else { r=Math.min(r,w/2,h/2); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r); c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); } }
+function phBox(x,y,w,h,r,fill,sh){ const c=PHN.c; c.save(); if(sh){ c.shadowColor=sh===true?"rgba(20,32,54,.16)":sh; c.shadowBlur=18*PHN.S; c.shadowOffsetY=5*PHN.S; } c.fillStyle=fill; phRR(c,x,y,w,h,r); c.fill(); c.restore(); }
+function phT(t,x,y,sz,col,o){ const c=PHN.c; o=o||{}; c.font=(o.it?"italic ":"")+(o.b||400)+" "+sz+"px "+PH_FONT; c.fillStyle=col; c.textAlign=o.a||"left"; c.textBaseline="alphabetic"; t=String(t);
+  if(o.w && c.measureText(t).width>o.w){ if(o.fit){ const s=Math.max(o.fit,sz*o.w/c.measureText(t).width); c.font=(o.b||400)+" "+s+"px "+PH_FONT; } if(c.measureText(t).width>o.w){ while(t.length>1 && c.measureText(t+"…").width>o.w) t=t.slice(0,-1); t=t.trimEnd()+"…"; } }
+  c.fillText(t,x,y); return c.measureText(t).width; }
+function phWrap(t,w,sz,b){ const c=PHN.c, R=[]; c.font=(b||400)+" "+sz+"px "+PH_FONT; let r=""; String(t).split(" ").forEach(q=>{ const n=r?r+" "+q:q; if(r && c.measureText(n).width>w){ R.push(r); r=q; } else r=n; }); if(r) R.push(r); return R; }
+function phHit(x,y,w,h,fn,o){ PHN.hits.push(Object.assign({ x, y, w, h, fn },o||{})); }
+/* bottone: si scurisce mentre lo si preme */
+function phBtn(x,y,w,h,r,fill,fn,o){ o=o||{}; phBox(x,y,w,h,r,fill,o.sh); const p=PHN.press; if(p && p.x===x && p.y===y && p.w===w){ phBox(x,y,w,h,r,"rgba(0,0,0,.14)"); } phHit(x,y,w,h,fn,o); }
+function phEmo(t,x,y,sz){ const c=PHN.c; c.font=sz+'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif'; c.textAlign="center"; c.textBaseline="middle"; c.fillStyle="#223"; c.fillText(t,x,y+sz*0.06); c.textBaseline="alphabetic"; }
+/* icone a tratto (24x24) */
+const PH_IC={ back:"M15 5l-7 7 7 7", search:"M10.5 4.5a6 6 0 1 0 0 12a6 6 0 1 0 0-12M15.2 15.2L20 20", x:"M6 6l12 12M18 6L6 18", plus:"M12 5v14M5 12h14", minus:"M5 12h14", walk:"M13 4.6a1.4 1.4 0 1 0 .01 0M12.5 9l-2.6 4 3 2.6V20M9.9 13l-1 3.4L6 20M12.5 9l2.3 3 3 .6M12.5 9L9 9.8 7.6 12.6",
+  spk:"M4 9.5v5h3.4L12 18.5v-13L7.4 9.5zM15.3 9a4.2 4.2 0 0 1 0 6M17.8 6.6a7.6 7.6 0 0 1 0 10.8", mute:"M4 9.5v5h3.4L12 18.5v-13L7.4 9.5zM16 9.5l5 5M21 9.5l-5 5", star:"M12 4l2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z",
+  dir:"M12 3l9 9-9 9-9-9zM9.5 14v-2.5H14M12.6 9.6l2 1.9-2 1.9", straight:"M12 20V5M6.5 10.5L12 5l5.5 5.5", left:"M17 20v-7a3 3 0 0 0-3-3H5M10 5l-5 5 5 5", right:"M7 20v-7a3 3 0 0 1 3-3h9M14 5l5 5-5 5", sleft:"M15 20v-6L7 6M7 12V6h6", sright:"M9 20v-6l8-8M17 12V6h-6", back2:"M17 20V9a4.5 4.5 0 0 0-9 0v7M4.5 12.5L8 16l3.5-3.5",
+  flag:"M6 21V4M6 5h11l-2.5 4L17 13H6", loc:"M12 3v4M12 17v4M3 12h4M17 12h4M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10", book:"M12 6c-2-1.6-5-2-8-1.6V18c3-.4 6 0 8 1.6 2-1.6 5-2 8-1.6V4.400c-3-.4-6 0-8 1.6zM12 6v13.500", list:"M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01", eye:"M2.500 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6", bs:"M9 5h11v14H9l-6-7zM12 9.5l5 5M17 9.5l-5 5" };
+function phIco(k,x,y,sz,col,lw,fill){ const c=PHN.c, p=(PH_IC["$"+k]=PH_IC["$"+k]||new Path2D(PH_IC[k])); c.save(); c.translate(x-sz/2,y-sz/2); c.scale(sz/24,sz/24); c.strokeStyle=col; c.lineWidth=lw||2; c.lineCap="round"; c.lineJoin="round"; if(fill){ c.fillStyle=fill; c.fill(p); } c.stroke(p); c.restore(); }
+/* area che scorre: [y0,y1), alta tot; ritorna lo scostamento */
+function phScroll(k,y0,y1,tot){ PHN.sk={ k, y0, y1 }; const m=Math.max(0,tot-(y1-y0)); return (PHN.scroll[k]=phCl(PHN.scroll[k]||0,0,m)); }
+function phClip(y0,y1,fn){ const c=PHN.c, n=PHN.hits.length; c.save(); c.beginPath(); c.rect(0,y0,PHN.W,y1-y0); c.clip(); fn(); c.restore();
+  for(let i=PHN.hits.length-1;i>=n;i--){ const h=PHN.hits[i], b=Math.min(h.y+h.h,y1), a=Math.max(h.y,y0); if(b<=a) PHN.hits.splice(i,1); else { h.h=b-a; h.y=a; } } }
+function phStatus(col){ const d=new Date(), c=PHN.c; phT(("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2),52,36,16.5,col,{ b:650, a:"center" });
+  phBox(PHN.W/2-52,13,104,30,15,"#05070b"); c.fillStyle="#14203a"; c.beginPath(); c.arc(PHN.W/2+36,28,6,0,7); c.fill(); c.fillStyle="#2b4a86"; c.beginPath(); c.arc(PHN.W/2+37.5,26.5,2,0,7); c.fill();
+  c.fillStyle=col; for(let i=0;i<4;i++){ phRR(c,293+i*5.2,32-i*2.7,3.4,4+i*2.7,1.2); c.fill(); }
+  c.strokeStyle=col; c.lineWidth=2.2; c.lineCap="round"; [3.5,7,10.5].forEach(r=>{ c.beginPath(); c.arc(326,35.5,r,-Math.PI*0.75,-Math.PI*0.25); c.stroke(); });
+  c.globalAlpha=0.45; c.lineWidth=1.2; phRR(c,342,24.5,24,12,3.8); c.stroke(); c.globalAlpha=1; phRR(c,344,26.5,16,8,2); c.fill(); phRR(c,367.5,28.3,1.8,4.5,1); c.fill(); }
+function phBar(col){ phBox(PHN.W/2-68,PHN.H-13,136,5,2.5,col); phHit(PHN.W/2-90,PHN.H-24,180,24,phHome); }
+/* ------------------------------ schermate ------------------------------ */
+function phDraw(){
+  const c=PHN.c, S=PHN.S; c.setTransform(S,0,0,S,0,0); PHN.hits=[]; PHN.sk=null; c.clearRect(0,0,PHN.W,PHN.H);
+  const A=PHN.anim; if(A){ const u=Math.min(1,(performance.now()-A.t)/260), e=1-Math.pow(1-u,3);
+    phScrHome(); PHN.hits=[]; PHN.sk=null; c.save(); const x=A.x*(1-e), y=A.y*(1-e), w=62+(PHN.W-62)*e, h=62+(PHN.H-62)*e; phRR(c,x,y,w,h,16+36*e); c.clip(); c.translate(x,y); c.scale(w/PHN.W,h/PHN.H); phScreen(); c.restore(); if(u>=1) PHN.anim=null; }
+  else phScreen(); }
+function phScreen(){ if(PHN.app==="maps") phScrMaps(); else if(PHN.app==="dict") phScrDict(); else if(PHN.app==="word") phScrWord(); else phScrHome(); }
+/* sfondo: il cielo sopra lo skyline della citta' */
+function phWall(){ if(PHN.wall && PHN.wallN===phNight()) return PHN.wall; const n=PHN.wallN=phNight(), v=PHN.wall=document.createElement("canvas"), W=PHN.W, H=PHN.H; v.width=W*PHN.S; v.height=H*PHN.S; const c=v.getContext("2d"); c.scale(PHN.S,PHN.S);
+  let g=c.createLinearGradient(0,0,0,H); (n?["#0b1030","#25276b","#7a3f8f","#e2735f"]:["#1f5fbf","#4f9fe3","#a5d8ee","#ffe0b0"]).forEach((k,i)=>g.addColorStop([0,0.42,0.72,1][i],k)); c.fillStyle=g; c.fillRect(0,0,W,H);
+  g=c.createRadialGradient(275,560,8,275,560,330); g.addColorStop(0,n?"rgba(255,214,170,.75)":"rgba(255,250,225,.95)"); g.addColorStop(0.12,n?"rgba(255,170,130,.38)":"rgba(255,240,200,.5)"); g.addColorStop(1,"rgba(255,200,160,0)"); c.fillStyle=g; c.fillRect(0,0,W,H);
+  let s=7; const R=()=>(s=(s*16807)%2147483647)/2147483647;
+  if(n) for(let i=0;i<90;i++){ c.fillStyle="rgba(255,255,255,"+(0.25+R()*0.6)+")"; c.beginPath(); c.arc(R()*W,R()*430,0.4+R()*1,0,7); c.fill(); }
+  else [[40,520,0.8],[292,66,0.5],[205,545,0.55]].forEach(([x,y,k])=>{ c.fillStyle="rgba(255,255,255,.55)"; [[0,0,26],[24,-10,30],[52,0,24],[26,6,28]].forEach(q=>{ c.beginPath(); c.arc(x+q[0]*k,y+q[1]*k,q[2]*k,0,7); c.fill(); }); });
+  [[n?"#4b3a7c":"#8fc0dc",610,70,34],[n?"#2c2a5e":"#5f9cc4",655,95,40],[n?"#171a40":"#2f6f9f",710,80,46]].forEach(([k,y,hh,ww],li)=>{ c.fillStyle=k; let x=-10; while(x<W){ const w=ww*(0.55+R()*0.7), t=y-R()*hh; c.fillRect(x,t,w,H-t); if(R()<0.25){ c.fillRect(x+w/2-1,t-18,2,18); } if(R()<0.22){ c.beginPath(); c.moveTo(x,t); c.lineTo(x+w/2,t-16); c.lineTo(x+w,t); c.fill(); }
+      if(li>0){ c.fillStyle=n?"rgba(255,214,130,.75)":"rgba(255,255,255,.28)"; for(let a=x+5;a<x+w-6;a+=8) for(let b=t+8;b<H-160;b+=11) if(R()<(n?0.42:0.6)) c.fillRect(a,b,3.4,5); c.fillStyle=k; } x+=w+R()*5; } });
+  g=c.createLinearGradient(0,H-260,0,H); g.addColorStop(0,"rgba(8,14,34,0)"); g.addColorStop(1,"rgba(8,14,34,.55)"); c.fillStyle=g; c.fillRect(0,H-260,W,260);
+  return v; }
+function phAppIcon(k,x,y,s){ const c=PHN.c; c.save(); c.shadowColor="rgba(0,0,0,.28)"; c.shadowBlur=10*PHN.S; c.shadowOffsetY=4*PHN.S; phRR(c,x,y,s,s,s*0.235); c.fillStyle="#fff"; c.fill(); c.restore(); c.save(); phRR(c,x,y,s,s,s*0.235); c.clip(); c.translate(x,y); c.scale(s/64,s/64);
+  if(k==="maps"){ c.fillStyle="#e9f1e2"; c.fillRect(0,0,64,64); c.fillStyle="#b9e2a6"; c.beginPath(); c.moveTo(0,0); c.lineTo(30,0); c.lineTo(0,34); c.fill(); c.fillStyle="#8ccbf5"; c.beginPath(); c.moveTo(64,28); c.quadraticCurveTo(42,40,40,64); c.lineTo(64,64); c.fill();
+    c.strokeStyle="#cfd6de"; c.lineWidth=13; c.beginPath(); c.moveTo(-4,52); c.lineTo(68,-6); c.moveTo(8,-4); c.lineTo(40,68); c.stroke(); c.strokeStyle="#fff"; c.lineWidth=10; c.stroke(); c.strokeStyle="#ffd34d"; c.lineWidth=7; c.beginPath(); c.moveTo(-4,52); c.lineTo(68,-6); c.stroke();
+    let g=c.createLinearGradient(0,12,0,50); g.addColorStop(0,"#ff6a5c"); g.addColorStop(1,"#d92b2b"); c.shadowColor="rgba(0,0,0,.35)"; c.shadowBlur=5*PHN.S; c.shadowOffsetY=2*PHN.S; c.fillStyle=g; c.beginPath(); c.arc(32,25,13,Math.PI*0.86,Math.PI*0.14); c.quadraticCurveTo(38,40,32,51); c.quadraticCurveTo(26,40,19.2,30.2); c.fill(); c.shadowColor="transparent"; c.fillStyle="#fff"; c.beginPath(); c.arc(32,25,5.2,0,7); c.fill(); }
+  else { let g=c.createLinearGradient(0,0,64,64); g.addColorStop(0,"#ff9d4d"); g.addColorStop(1,"#e4503f"); c.fillStyle=g; c.fillRect(0,0,64,64); c.shadowColor="rgba(90,10,0,.4)"; c.shadowBlur=5*PHN.S; c.shadowOffsetY=2*PHN.S;
+    c.fillStyle="#fffaf0"; c.beginPath(); c.moveTo(32,20); c.quadraticCurveTo(21,13,9,16); c.lineTo(9,47); c.quadraticCurveTo(21,44,32,51); c.quadraticCurveTo(43,44,55,47); c.lineTo(55,16); c.quadraticCurveTo(43,13,32,20); c.fill(); c.shadowColor="transparent"; g=c.createLinearGradient(24,0,40,0); g.addColorStop(0,"rgba(120,70,30,0)"); g.addColorStop(0.5,"rgba(120,70,30,.35)"); g.addColorStop(1,"rgba(120,70,30,0)"); c.fillStyle=g; c.fillRect(24,18,16,32);
+    c.font="800 18px "+PH_FONT; c.textAlign="center"; c.fillStyle="#d8462f"; c.fillText("A",20.5,37); c.fillStyle="#3569b5"; c.fillText("z",43.5,37); }
+  const g0=c.createLinearGradient(0,0,0,32); g0.addColorStop(0,"rgba(255,255,255,.28)"); g0.addColorStop(1,"rgba(255,255,255,0)"); c.fillStyle=g0; c.fillRect(0,0,64,32); c.restore(); }
+function phGlass(x,y,w,h,r){ const c=PHN.c, S=PHN.S; c.save(); phRR(c,x,y,w,h,r); c.clip(); try{ c.filter="blur("+14*S+"px)"; c.drawImage(phWall(),0,0,PHN.W,PHN.H); c.filter="none"; }catch(e){} c.fillStyle="rgba(10,34,84,.40)"; c.fillRect(x,y,w,h); c.restore(); c.strokeStyle="rgba(255,255,255,.28)"; c.lineWidth=1; phRR(c,x+.5,y+.5,w-1,h-1,r); c.stroke(); }
+function phScrHome(){
+  const c=PHN.c, W=PHN.W, d=new Date(); c.drawImage(phWall(),0,0,W,PHN.H); phStatus("#fff");
+  c.save(); c.shadowColor="rgba(0,20,60,.35)"; c.shadowBlur=14*PHN.S;
+  phT(["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"][d.getDay()]+", "+d.getDate()+" "+["January","February","March","April","May","June","July","August","September","October","November","December"][d.getMonth()],W/2,104,20,"#fff",{ a:"center", b:600 });
+  phT(("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2),W/2,188,88,"#fff",{ a:"center", b:700 }); c.restore();
+  phT(phClock(d),W/2,214,14.5,"rgba(255,255,255,.92)",{ a:"center", b:500 });
+  /* riquadro: la prossima meta (quella del Ranger) */
+  phGlass(20,238,W-40,112,24); let g=null; try{ g=rangerNextGoal(); }catch(e){}
+  phT("NEXT STOP",38,264,11.5,"rgba(255,255,255,.85)",{ b:700 });
+  if(g && !phInRiver()){ phBox(38,276,52,52,16,"rgba(255,255,255,.92)"); phEmo(g.ic||"\u{1F4CD}",64,302,27);
+    const nm=g.en.replace(/^the /,""); phT(nm.charAt(0).toUpperCase()+nm.slice(1),102,299,19,"#fff",{ b:700, w:160, fit:14 }); phT(area==="town"?Math.round(Math.hypot(g.x-player.position.x,g.z-player.position.z))+" metres away":"in town",102,320,14,"rgba(255,255,255,.9)");
+    phBtn(270,282,82,40,20,"#fff",()=>{ phLaunch("maps",W/2-31,650); phGuide({ name:nm, ic:g.ic, x:g.x, z:g.z, ax:g.x, az:g.z, qid:g.id }); }); phT("Guide me",311,307,14.5,"#1b5fc4",{ b:700, a:"center" }); }
+  else phT(phInRiver()?"Enjoy the Riverside!":"Explore the town!",38,312,20,"#fff",{ b:700 });
+  /* riquadro: la parola del giorno */
+  const w=phWod(); if(w){ phGlass(20,362,W-40,112,24); phT("WORD OF THE DAY",38,388,11.5,"rgba(255,255,255,.85)",{ b:700 }); if(w.emo) phEmo(w.emo,W-100,418,34);
+    phT(w.en,38,424,28,"#fff",{ b:750, w:230, fit:17 }); phT(w.it,38,450,16,"rgba(255,255,255,.95)",{ b:500, w:230 }); phHit(20,362,W-40,112,()=>phOpenWord(w));
+    phBtn(W-72,399,38,38,19,"rgba(255,255,255,.92)",()=>phSay(w.en),{ quiet:true }); phIco("spk",W-53,418,21,"#1b5fc4",2); }
+  /* le app */
+  phGlass(20,PHN.H-152,W-40,118,34);
+  [["maps","Maps"],["dict","Dictionary"]].forEach(([k,n],i)=>{ const x=W/2-104+i*146, y=PHN.H-138; phAppIcon(k,x,y,62); if(PHN.press&&PHN.press.app===k) phBox(x,y,62,62,14.5,"rgba(0,0,0,.25)"); phT(n,x+31,y+82,13.5,"#fff",{ a:"center", b:600 }); phHit(x-22,y-8,106,100,()=>phLaunch(k,x,y),{ app:k }); });
+  phBar("rgba(255,255,255,.9)"); }
+/* l'ora detta all'inglese: ripassa «half past / quarter to» */
+function phClock(d){ const N=["twelve","one","two","three","four","five","six","seven","eight","nine","ten","eleven"], h=d.getHours()%12, m=d.getMinutes(), nx=N[(h+1)%12];
+  const T={ 5:"five",10:"ten",20:"twenty",25:"twenty-five" }, r=Math.round(m/5)*5; let s;
+  if(r===0) s=N[h]+" o'clock"; else if(r===60) s=nx+" o'clock"; else if(r===30) s="half past "+N[h]; else if(r===15) s="quarter past "+N[h]; else if(r===45) s="quarter to "+nx; else s=r<30?T[r]+" past "+N[h]:T[60-r]+" to "+nx;
+  return "It's "+(r===m?"":"about ")+s+"."; }
+/* ------------------------------ DIZIONARIO ------------------------------ */
+function phNorm(s){ return String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[’`]/g,"'").trim(); }
+function phDictBuild(){
+  if(PHN.dict) return PHN.dict; const D=[], by=new Map();
+  const add=(en,it,o)=>{ const k=phNorm(en), e=by.get(k); if(e){ if(!e.its.some(q=>phNorm(q)===phNorm(it))) e.its.push(it); e.it=e.its.join("; "); Object.keys(o).forEach(q=>{ if(!e[q]) e[q]=o[q]; }); return e; }
+    const w=Object.assign({ en, it, its:[it], k },o); by.set(k,w); D.push(w); return w; };
+  [GEM_LEX,GEM_LEX_EXTRA].forEach(L=>Object.keys(L).forEach(u=>L[u].forEach(r=>add(r[0],r[1],{ emo:r[2]||"", ex:r[3]?(r[3].indexOf("___")===0?r[0].charAt(0).toUpperCase()+r[0].slice(1)+r[3].slice(3):r[3].replace("___",r[0])):"", u }))));
+  (GEM_VERBS.some(v=>v[0]==="be")?GEM_VERBS:[["be","was / were","been","essere"]].concat(GEM_VERBS)).forEach(v=>{ const e=add(v[0],v[3],{ cat:"Verbs" }); e.vb=[v[0],v[1],v[2]]; e.alt=(v[1]+"/"+v[2]).split("/").map(phNorm); if(v[0]==="be") e.alt.push("am","is","are"); });
+  GEM_ADJ.forEach(a=>{ const e=add(a[0],a[2],{ cat:"Adjectives" }), c=phCompar(a[0],a[1]); if(c){ e.adj=[a[0]].concat(c); e.alt=(e.alt||[]).concat(c.map(q=>phNorm(q).replace(/^the /,""))); } });
+  Object.keys(PH_WORDS).forEach(cat=>PH_WORDS[cat].split("|").forEach(s=>{ const i=s.indexOf("="), j=s.indexOf("\u00b7"); add(s.slice(0,i),s.slice(i+1,j<0?undefined:j),{ cat, emo:j<0?"":s.slice(j+1) }); }));
+  D.forEach(w=>{ w.ki=phNorm(w.it); }); D.sort((a,b)=>a.k<b.k?-1:1); return PHN.dict=D; }
+/* comparativo e superlativo: s = -er/-est, d = doppia consonante, m = more/most (piu' gli irregolari) */
+function phCompar(a,t){ const I={ good:["better","the best"], bad:["worse","the worst"], far:["further","the furthest"] }; if(I[a]) return I[a];
+  if(t==="m"||(t!=="s"&&t!=="d"&&t!=="y"&&a.length>7)) return ["more "+a,"the most "+a];
+  const b=t==="d"?a+a.slice(-1):(/[^aeiou]y$/.test(a)?a.slice(0,-1)+"i":(/e$/.test(a)?a.slice(0,-1):a)); return [b+"er","the "+b+"est"]; }
+function phFind(q){ const k=phNorm(q); if(!k) return []; const D=phDictBuild(), R=[];
+  const re=new RegExp("(^|[^a-z])"+k.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")), sg=k.length>3&&/s$/.test(k)?k.replace(/ies$/,"y").replace(/(ch|sh|x|ss)es$/,"$1").replace(/s$/,""):null;
+  D.forEach(w=>{ let s=99; const its=w.its; if(w.k===k||its.some(q2=>phNorm(q2).split(/[,;(]/).some(z=>z.trim()===k))) s=0; else if(w.alt&&w.alt.indexOf(k)>=0) s=1; else if(sg&&w.k===sg) s=1.5; else if(w.k.indexOf(k)===0) s=2; else if(w.ki.indexOf(k)===0) s=3; else if(re.test(w.k)) s=4; else if(re.test(w.ki)) s=5;
+    if(s<99) R.push([s+w.k.length/200,w]); }); return R.sort((a,b)=>a[0]-b[0]).slice(0,60).map(r=>r[1]); }
+function phWod(){ const n=Math.floor(Date.now()/864e5); if(PHN.wod && PHN.wodN===n) return PHN.wod; try{ let U=Object.keys(GEM_LEX).filter(u=>{ try{ return Gate.unlocked(u); }catch(e){ return true; } }); if(!U.length) U=["u0"];
+    const L=U.flatMap(u=>GEM_LEX[u]), r=L[(n*7919)%L.length], w=phDictBuild().find(x=>x.k===phNorm(r[0])); PHN.wodN=n; return PHN.wod=w; }catch(e){ return null; } }
+function phSaved(){ try{ return ((Sync.get("et_progress",{})||{}).__phone||{}).w||{}; }catch(e){ return {}; } }
+/* le chiavi del cloud (Firebase) non accettano . # $ / [ ] */
+function phSk(w){ return w.k.replace(/[.#$\/\[\]]/g,"_"); }
+function phIsSaved(w){ return ((phSaved()[phSk(w)]||0)%2)===1; }
+function phSaveW(w){ try{ const a=Sync.get("et_progress",{})||{}, p=Object.assign({},a.__phone||{}); p.w=Object.assign({},p.w||{}); p.w[phSk(w)]=(p.w[phSk(w)]||0)+1; a.__phone=p; Sync.set("et_progress",a); }catch(e){ console.warn("[phone] parole",e); } PHN.dirty=true; }
+function phOpenWord(w){ PHN.word=w; PHN.fex=false; phGo("word"); }
+function phHead(title,x){ phT(title,x||22,98,31,"#101828",{ b:780 }); }
+function phField(y,txt,ph,on){ const c=PHN.c; phBox(18,y,PHN.W-36,46,15,"#e9ecf2"); if(PHN.kb){ c.strokeStyle="#ef6a3a"; c.lineWidth=2; phRR(c,18,y,PHN.W-36,46,15); c.stroke(); } phIco("search",42,y+23,20,"#667085",2.2);
+  const w=phT(txt||ph,62,y+29.5,17.5,txt?"#101828":"#8a93a3",{ w:PHN.W-130, b:txt?550:400 }); if(PHN.kb && (performance.now()%1000)<560){ c.fillStyle="#ef6a3a"; c.fillRect(63+(txt?w:0),y+12,2,23); } phHit(18,y,PHN.W-36,46,()=>{ PHN.kb=true; PHN.dirty=true; });
+  if(txt){ phIco("x",PHN.W-41,y+23,17,"#667085",2.4); phHit(PHN.W-64,y,46,46,()=>{ PHN[on]=""; PHN.kb=true; }); } }
+/* la tastiera del telefono: ritorna la quota del bordo alto */
+function phKeys(){ if(!PHN.kb) return PHN.H-20; const W=PHN.W, y0=PHN.H-262, R=["qwertyuiop","asdfghjkl","zxcvbnm"]; phBox(0,y0,W,264,0,"#d3d7df"); phHit(0,y0,W,264,()=>{},{ quiet:true });
+  R.forEach((r,j)=>{ const kw=33.5, g=5, n=r.length, x0=(W-n*kw-(n-1)*g)/2; [...r].forEach((k,i)=>{ const x=x0+i*(kw+g), y=y0+10+j*54; phBox(x,y+1.5,kw,43,7,"#9ba3b1"); phBtn(x,y,kw,43,7,"#fff",()=>phType(k)); phT(k,x+kw/2,y+29,21,"#101828",{ a:"center" }); }); });
+  const y=y0+10+108; phBtn(W-51,y,46,43,7,"#b3bac6",()=>phType("\b")); phIco("bs",W-28,y+21.5,22,"#101828",1.8); phBtn(5,y,46,43,7,"#b3bac6",()=>phType("'")); phT("'",28,y+30,22,"#101828",{ a:"center" });
+  const z=y0+10+162; phBtn(60,z,W-164,43,7,"#fff",()=>phType(" ")); phT("space",60+(W-164)/2,z+27,15.5,"#101828",{ a:"center" }); phBtn(W-98,z,93,43,7,"#ef6a3a",()=>{ PHN.kb=false; }); phT("Search",W-51.5,z+27,15.5,"#fff",{ a:"center", b:600 }); phBtn(5,z,49,43,7,"#b3bac6",()=>phType("-")); phT("-",29.5,z+28,20,"#101828",{ a:"center" });
+  return y0; }
+function phRow(w,y,o){ o=o||{}; const c=PHN.c, W=PHN.W; if(PHN.press&&PHN.press.row===w) phBox(10,y+2,W-20,62,14,"#e6eaf1"); phBox(20,y+9,48,48,14,phTint(w)); if(w.emo) phEmo(w.emo,44,y+33,26); else phT(w.en.charAt(0).toUpperCase(),44,y+42,23,"rgba(16,24,40,.55)",{ a:"center", b:750 });
+  phT(w.en,80,y+30,18,"#101828",{ b:680, w:W-150, fit:14 }); phT(o.hide?"tap to see the Italian":w.it,80,y+51,14.5,o.hide?"#a4acb9":"#5b6678",{ w:W-150, it:o.hide }); phHit(10,y,W-70,66,()=>o.hide?((PHN.peek=PHN.peek||{})[w.k]=1):phOpenWord(w),{ row:w });
+  phBtn(W-58,y+14,38,38,19,"#eef1f6",()=>phSay(w.en),{ quiet:true }); phIco("spk",W-39,y+33,20,"#e4573d",2); c.fillStyle="#e8ebf0"; c.fillRect(80,y+66,W-100,1); }
+function phTint(w){ const P=["#ffe3d5","#dcebff","#e2f5dc","#fdeec2","#eee3ff","#d8f3f1","#ffdfe8"]; let h=0; const s=w.u||w.cat||"x"; for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))>>>0; return P[h%P.length]; }
+function phScrDict(){
+  const c=PHN.c, W=PHN.W, H=PHN.H, D=phDictBuild(), tab=PHN.dictT; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); const yb=H-86;
+  if(tab==="search"){
+    phHead("Dictionary"); phField(114,PHN.q,"English or Italian…","q");
+    const bot=PHN.kb?H-262:yb, q=(PHN.q||"").trim();
+    if(q){ const R=phFind(q); if(!R.length){ phEmo("\u{1F50E}",W/2,250,54); phT("No results for \u201c"+q+"\u201d",W/2,312,19,"#101828",{ a:"center", b:650, w:W-50 }); phT("Check the spelling, or try the Italian word.",W/2,338,14.5,"#667085",{ a:"center" }); }
+      const o=phScroll("search",170,bot,R.length*67+10); phClip(170,bot,()=>R.forEach((w,i)=>{ const y=172+i*67-o; if(y>90&&y<bot) phRow(w,y); })); }
+    else { const w=phWod(), hi=PHN.hist||[]; const o=phScroll("search",170,bot,(w?150:0)+40+Math.max(1,hi.length)*67); phClip(170,bot,()=>{ let y=176-o;
+        if(w){ c.save(); const g=c.createLinearGradient(18,y,W-18,y+128); g.addColorStop(0,"#ff9d4d"); g.addColorStop(1,"#e2483c"); phBox(18,y,W-36,128,22,g,"rgba(226,72,60,.35)"); c.restore(); phT("WORD OF THE DAY",38,y+28,11.5,"rgba(255,255,255,.9)",{ b:700 }); phT(w.en,38,y+66,30,"#fff",{ b:780, w:240, fit:18 }); phT(w.it,38,y+90,16.5,"#fff",{ b:500, w:240 }); if(w.emo) phEmo(w.emo,W-66,y+62,46); phT("Tap to learn more",38,y+113,12.5,"rgba(255,255,255,.85)"); phHit(18,y,W-36,128,()=>phOpenWord(w)); y+=150; }
+        phT("Recent",22,y+18,16,"#101828",{ b:700 }); y+=26; if(!hi.length) phT(D.length+" words to discover. Look one up!",22,y+24,15,"#667085"); hi.forEach((q2,i)=>phRow(q2,y+i*67)); }); }
+  } else if(tab==="words"){
+    const S=phSaved(), L=D.filter(w=>(S[phSk(w)]||0)%2===1); phHead("My words"); phT(L.length+(L.length===1?" word":" words"),22,122,14.5,"#667085");
+    if(L.length){ phBtn(W-150,84,130,38,19,PHN.hideIt?"#e4573d":"#eef1f6",()=>{ PHN.hideIt=!PHN.hideIt; PHN.peek={}; }); phIco("eye",W-130,103,18,PHN.hideIt?"#fff":"#475467",2); phT(PHN.hideIt?"Test me: on":"Test me",W-114,108,14,PHN.hideIt?"#fff":"#344054",{ b:650 });
+      const o=phScroll("words",136,yb,L.length*67+10); phClip(136,yb,()=>L.forEach((w,i)=>{ const y=138+i*67-o; if(y>60&&y<yb) phRow(w,y,{ hide:PHN.hideIt && !(PHN.peek||{})[w.k] }); })); }
+    else { phIco("star",W/2,290,72,"#f4b73f",1.3,"#fff3d6"); phT("No words yet",W/2,364,21,"#101828",{ a:"center", b:700 }); phT("Tap the star on a word to save it here.",W/2,392,15,"#667085",{ a:"center" }); }
+  } else {
+    if(PHN.topic){ const T=PHN.topic, L=D.filter(w=>T.u?w.u===T.u:(w.cat===T.cat)); phIco("back",28,88,24,"#e4573d",2.6); phHit(6,66,48,46,()=>{ PHN.topic=null; }); phT(T.t,50,97,25,"#101828",{ b:760, w:W-70, fit:17 });
+      const o=phScroll("topic",116,yb,L.length*67+10); phClip(116,yb,()=>L.forEach((w,i)=>{ const y=118+i*67-o; if(y>40&&y<yb) phRow(w,y); })); }
+    else { phHead("Topics"); const T=SYLLABUS.map(s=>({ u:s.id, t:s.t.replace("Casa \u00b7 ",""), ic:s.ic, s:"Year "+s.yr })).concat(["Verbs","Adjectives"].concat(Object.keys(PH_WORDS)).map((k,i)=>({ cat:k, t:k, ic:["\u{1F3C3}","\u2728","\u{1F43E}","\u{1F4C5}","\u23F0","\u{1F465}","\u2753","\u{1F9E9}","\u{1F3AC}","\u{1F4AC}","\u{1F30D}","\u{1F30A}"][i]||"\u{1F4D8}", s:"Everyday English" })));
+      const cw=(W-50)/2, o=phScroll("topics",116,yb,Math.ceil(T.length/2)*104+10); phClip(116,yb,()=>T.forEach((t,i)=>{ const x=20+(i%2)*(cw+10), y=122+Math.floor(i/2)*104-o; if(y<10||y>yb) return; phBtn(x,y,cw,94,20,phTint(t),()=>{ PHN.topic=t; PHN.scroll.topic=0; }); phEmo(t.ic,x+30,y+30,28); phT(t.t,x+14,y+66,15.5,"#101828",{ b:700, w:cw-24, fit:12 }); phT(t.s,x+14,y+83,12,"rgba(16,24,40,.6)"); })); } }
+  if(PHN.kb){ phKeys(); phStatus("#101828"); return; }
+  phBox(0,yb,W,90,0,"#fff"); c.fillStyle="#e4e7ec"; c.fillRect(0,yb,W,1);
+  [["search","search","Search"],["words","star","My words"],["topics","list","Topics"]].forEach(([k,ic,n],i)=>{ const x=W/6+i*W/3, on=tab===k; phIco(ic,x,yb+25,25,on?"#e4573d":"#8a93a3",2.1,on&&k==="words"?"#e4573d":null); phT(n,x,yb+52,12,on?"#e4573d":"#667085",{ a:"center", b:on?700:500 }); phHit(i*W/3,yb,W/3,62,()=>{ PHN.dictT=k; PHN.topic=null; }); });
+  phStatus("#101828"); phBar("#101828"); }
+function phScrWord(){
+  const c=PHN.c, W=PHN.W, H=PHN.H, w=PHN.word; if(!w){ phHome(); return phScrHome(); } c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H);
+  const g=c.createLinearGradient(0,0,W,300); g.addColorStop(0,"#ff9d4d"); g.addColorStop(1,"#e2483c"); c.fillStyle=g; phRR(c,0,-40,W,340,38); c.fill(); c.fillStyle="rgba(255,255,255,.10)"; c.beginPath(); c.arc(W-30,60,130,0,7); c.fill(); c.beginPath(); c.arc(W-80,270,70,0,7); c.fill();
+  const sv=phIsSaved(w); phBtn(16,60,42,42,21,"rgba(255,255,255,.22)",()=>{ const b=PHN.stack.pop()||"dict"; phGo(b,false); if(b==="dict") phHist(w); }); phIco("back",36,81,23,"#fff",2.6); phBtn(W-58,60,42,42,21,"rgba(255,255,255,.22)",()=>phSaveW(w)); phIco("star",W-37,81,24,"#fff",2,sv?"#ffd34d":null);
+  if(w.emo) phEmo(w.emo,W/2,122,62); const y0=w.emo?0:-34;
+  phT(w.en,W/2,206+y0,40,"#fff",{ b:800, a:"center", w:W-44, fit:22 });
+  phBtn(W/2-108,226,102,42,21,"#fff",()=>phSay(w.en),{ quiet:true }); phIco("spk",W/2-84,247,21,"#e4573d",2.1); phT("Listen",W/2-68,252,15.5,"#e4573d",{ b:700 });
+  phBtn(W/2+6,226,102,42,21,"rgba(255,255,255,.22)",()=>phSay(w.en,{ rate:0.6 }),{ quiet:true }); phEmo("\u{1F422}",W/2+30,247,19); phT("Slowly",W/2+45,252,15.5,"#fff",{ b:700 });
+  let tot=0; const o=phScroll("word",304,H-24,PHN.wordH||0); phClip(304,H-24,()=>{ let y=320-o; const card=(h,t)=>{ phBox(18,y,W-36,h,20,"#fff",true); phT(t,36,y+27,12,"#98a2b3",{ b:700 }); const r=y; y+=h+14; return r; };
+    const li=phWrap(w.it,W-76,22,700); let q=card(46+li.length*28,"ITALIAN"); li.forEach((r,i)=>phT(r,36,q+55+i*28,22,"#101828",{ b:700 }));
+    if(w.vb){ q=card(112,"VERB FORMS"); ["Base","Past simple","Participle"].forEach((n,i)=>{ const x=36+i*108; phT(n,x,q+54,12.5,"#667085"); phT(w.vb[i],x,q+82,18.5,i?"#e4573d":"#101828",{ b:720, w:102, fit:13 }); }); phHit(18,q,W-36,112,()=>phSay(w.vb.join(", ")),{ quiet:true }); }
+    if(w.adj){ q=card(138,"COMPARE"); w.adj.forEach((n,i)=>{ phT(["Adjective","Comparative","Superlative"][i],36,q+56+i*29,13.5,"#667085"); phT(n,140,q+56+i*29,18,i?"#e4573d":"#101828",{ b:700, w:W-180, fit:13 }); }); phHit(18,q,W-36,138,()=>phSay(w.adj.join(", ")),{ quiet:true }); }
+    if(w.ex){ const L=phWrap(w.ex,W-126,19,500); q=card(50+L.length*26,"EXAMPLE"); L.forEach((r,i)=>phT(r,36,q+56+i*26,19,"#101828",{ b:500 })); phBtn(W-72,q+16,38,38,19,"#eef1f6",()=>phSay(w.ex),{ quiet:true }); phIco("spk",W-53,q+35,20,"#e4573d",2); }
+    const s=w.u&&SYLLABUS.find(z=>z.id===w.u); q=card(78,s?"FROM THE UNIT":"TOPIC"); phEmo(s?s.ic:"\u{1F4D8}",50,q+52,24); phT(s?s.t.replace("Casa \u00b7 ",""):(w.cat||"Everyday English"),74,q+58,17.5,"#101828",{ b:650, w:W-150 }); if(s) phT("Year "+s.yr,W-38,q+58,14,"#667085",{ a:"right" });
+    tot=y+o-304; }); if(PHN.wordH!==tot){ PHN.wordH=tot; }
+  phStatus("#fff"); phBar("#101828"); }
+function phHist(w){ PHN.hist=[w].concat((PHN.hist||[]).filter(x=>x!==w)).slice(0,8); }
+/* ------------------------------ MAPPA GPS ------------------------------ */
+PHN.gps={ view:{ x:0, y:0, z:3.4, follow:true, rot:0 }, mode:"map", dest:null, route:null, voice:true };
+function phHeading(){ let h=player.rotation.y; if(phInRiver()) try{ h-=_rvAt(RIVER.TOT)[2]; }catch(e){} return h; }
+/* la carta: citta' (x,z del mondo) o Riverside (a,b del lungofiume). me() = dove sei, in coordinate della carta */
+function phCtx(){
+  if(phInRiver()){ const C=PHN.ctxR||(PHN.ctxR=phCtxRiver()); const p=C.from(player.position.x,player.position.z); if(p[0]>C.b[0]-30&&p[0]<C.b[1]+30&&p[1]>C.b[2]-60&&p[1]<C.b[3]+40) return C; return PHN.ctxW||(PHN.ctxW=phCtxRoad()); }
+  return PHN.ctxT||(PHN.ctxT=phCtxTown()); }
+function phMe(C){ if(area==="town"){ const p=C.from(player.position.x,player.position.z); if(C.id==="town") PHN.lastTown=p; return p; } return PHN.lastTown||[0,5]; }
+function phCtxTown(){ return { id:"town", b:[-118,146,-96,76], from:(x,z)=>[x,z], to:(x,y)=>[x,y],
+  places:()=>mapPlaces().map(p=>Object.assign({ st:p.hub?"hub":"y"+p.yr },p)),
+  roads:[["High Street",-74,0,63,0,14],["Modern Boulevard",-78,-35,64,-35,13],["Airport Road",-118,-62,62,-62,14],["Station Avenue",-72,4,-72,-62,10],["Park Avenue",0,42,0,80,11]],
+  paths:[[0,7,0,42,7],[0,-7,0,-28,5],[104,-58,104,58,5],[62,0,140,0,5],[14,-72,14,-86,6],[-92,-12,-92,14,5],[70,-30,104,-30,2.5],[41,7,41,21,3]] }; }
+function phCtxRiver(){ const E=_rvAt(RIVER.TOT), h=E[2], s=Math.sin(h), k=Math.cos(h), to=(a,b)=>[E[0]+k*a+s*b,E[1]-s*a+k*b], P=(ic,name,x,y,st)=>({ ic, name, x, z:y, ax:x, az:y-3, st:st||"hub", open:true, river:true });
+  return { id:"river", b:[-190,275,-40,150], to, from:(x,z)=>{ const dx=x-E[0], dz=z-E[1]; return [k*dx-s*dz,s*dx+k*dz]; },
+    places:()=>[P("\u{1F366}","Riverside Gelato",12,59.8),P("\u{1F366}","Lemon Tree Gelato",-96,59.8),P("\u{1F366}","Beach Ice Cream",176,59.8),P("\u{1F32D}","Tony's Hot Dogs",-12,60),P("\u{1F32D}","Big Joe's",-56,60),P("\u{1F32D}","Sunny Dogs",132,60),P("\u{1F4AA}","Fitness area",70,58),P("\u{1F68C}","Bus stop",20,42),P("\u{1F686}","Riverside Station",-66,-6),P("\u{1F3D6}\uFE0F","The beach",228,58),P("\u{1F17F}\uFE0F","Car park",0,20)],
+    roads:[["Riverside Drive",0,-60,0,30,14]], paths:[[-190,65,200,65,8],[-60,39,60,39,4],[0,41,0,62,3]] }; }
+/* in viaggio: l'autostrada attorno alla citta' */
+function phCtxRoad(){ const L=[]; for(let s=0;s<=RIVER.TOT;s+=60){ const p=_rvAt(s); L.push([p[0],p[1]]); } return { id:"road", b:[-1300,1300,-1300,1300], from:(x,z)=>[x,z], to:(x,y)=>[x,y], places:()=>[{ ic:"\u{1F3D9}\uFE0F", name:"QuestTown", x:0, z:0, st:"hub" },{ ic:"\u{1F30A}", name:"Riverside", x:L[L.length-1][0], z:L[L.length-1][1], st:"hub" }], roads:[], paths:[], line:L }; }
+function phPlaces(){ const C=phCtx(); return C.places(); }
+function phPan(dx,dy){ const v=PHN.gps.view, r=v.rot||0, x=-dx/v.z, y=dy/v.z; if(v.follow){ const m=phMe(phCtx()); v.x=m[0]; v.y=m[1]; v.follow=false; } v.x+=x*Math.cos(r)+y*Math.sin(r); v.y+=-x*Math.sin(r)+y*Math.cos(r); const b=phCtx().b; v.x=phCl(v.x,b[0],b[1]); v.y=phCl(v.y,b[2],b[3]); }
+/* --- il percorso a piedi: griglia da 1 m sui solidi veri, le carreggiate costano di piu' --- */
+function phGrid(C){ const now=Date.now(); if(C.grid && now-C.gt<60000) return C.grid; const x0=C.b[0], y0=C.b[2], nx=C.b[1]-x0+1, ny=C.b[3]-y0+1, g=new Uint8Array(nx*ny).fill(10), R=0.95;
+  C.roads.forEach(r=>{ const w=r[5]/2, ax=Math.min(r[1],r[3])-(r[1]===r[3]?w:0), bx=Math.max(r[1],r[3])+(r[1]===r[3]?w:0), ay=Math.min(r[2],r[4])-(r[2]===r[4]?w:0), by=Math.max(r[2],r[4])+(r[2]===r[4]?w:0);
+    for(let i=Math.max(0,Math.ceil(ax-x0));i<=Math.min(nx-1,bx-x0);i++) for(let j=Math.max(0,Math.ceil(ay-y0));j<=Math.min(ny-1,by-y0);j++) g[i*ny+j]=22; });
+  const mark=(a,b,c,d,k)=>{ for(let i=Math.max(0,Math.ceil(a-x0));i<=Math.min(nx-1,Math.floor(b-x0));i++) for(let j=Math.max(0,Math.ceil(c-y0));j<=Math.min(ny-1,Math.floor(d-y0));j++) if(k===0||g[i*ny+j]) g[i*ny+j]=k===0?0:Math.max(k,g[i*ny+j]); };
+  const S=[]; solids.forEach(s=>{ if(s.area!=="town") return; const A=C.from(s.x0,s.z0), B=C.from(s.x1,s.z1), r=[Math.min(A[0],B[0]),Math.max(A[0],B[0]),Math.min(A[1],B[1]),Math.max(A[1],B[1])]; if(r[1]<x0||r[0]>C.b[1]||r[3]<y0||r[2]>C.b[3]) return; S.push(r); });
+  S.forEach(r=>mark(r[0]-1.6,r[1]+1.6,r[2]-1.6,r[3]+1.6,14)); S.forEach(r=>mark(r[0]-R,r[1]+R,r[2]-R,r[3]+R,0));
+  if(C.id==="town") for(let i=0;i<nx;i++) for(let j=0;j<ny;j++) if(Math.hypot(x0+i-118,y0+j+34)<15.5) g[i*ny+j]=0;                // il lago
+  C.sol=S; C.gt=now; return C.grid={ g, nx, ny, x0, y0 }; }
+function phFree(G,x,y){ let i=Math.round(x-G.x0), j=Math.round(y-G.y0); const ok=(a,b)=>a>=0&&b>=0&&a<G.nx&&b<G.ny&&G.g[a*G.ny+b]; if(ok(i,j)) return [i,j]; for(let r=1;r<14;r++){ let best=null, bd=1e9; for(let a=-r;a<=r;a++) for(let b=-r;b<=r;b++) if(Math.max(Math.abs(a),Math.abs(b))===r && ok(i+a,j+b)){ const d=a*a+b*b; if(d<bd){ bd=d; best=[i+a,j+b]; } } if(best) return best; } return null; }
+function phPath(C,from,to){ const G=phGrid(C), A=phFree(G,from[0],from[1]), B=phFree(G,to[0],to[1]); if(!A||!B) return null; const ny=G.ny, N=G.nx*ny, g=G.g, cost=new Float32Array(N).fill(1e9), prev=new Int32Array(N).fill(-1), done=new Uint8Array(N), hp=[], hk=[];
+  const push=(n,f)=>{ let i=hp.length; hp.push(n); hk.push(f); while(i){ const p=(i-1)>>1; if(hk[p]<=f) break; hp[i]=hp[p]; hk[i]=hk[p]; i=p; } hp[i]=n; hk[i]=f; };
+  const pop=()=>{ const r=hp[0], n=hp.pop(), f=hk.pop(), L=hp.length; if(L){ let i=0; for(;;){ let c=2*i+1; if(c>=L) break; if(c+1<L&&hk[c+1]<hk[c]) c++; if(hk[c]>=f) break; hp[i]=hp[c]; hk[i]=hk[c]; i=c; } hp[i]=n; hk[i]=f; } return r; };
+  const s=A[0]*ny+A[1], t=B[0]*ny+B[1], H=n=>{ const a=Math.abs(((n/ny)|0)-B[0]), b=Math.abs(n%ny-B[1]); return 10*(Math.max(a,b)+0.414*Math.min(a,b)); }; cost[s]=0; push(s,H(s)); let ok=false;
+  while(hp.length){ const n=pop(); if(done[n]) continue; done[n]=1; if(n===t){ ok=true; break; } const i=(n/ny)|0, j=n%ny;
+    for(let a=-1;a<=1;a++) for(let b=-1;b<=1;b++){ if(!a&&!b) continue; const x=i+a, y=j+b; if(x<0||y<0||x>=G.nx||y>=ny) continue; const m=x*ny+y; if(!g[m]||done[m]) continue; if(a&&b&&(!g[i*ny+y]||!g[x*ny+j])) continue; const q=cost[n]+g[m]*(a&&b?1.414:1); if(q<cost[m]){ cost[m]=q; prev[m]=n; push(m,q+H(m)); } } }
+  if(!ok) return null; let P=[]; for(let n=t;n>=0;n=prev[n]) P.push([((n/ny)|0),n%ny]); P.reverse();
+  /* si tira il filo: un tratto dritto vale se e' libero e non costa piu' del percorso a griglia */
+  const line=(p,q)=>{ const d=Math.max(1,Math.ceil(Math.hypot(q[0]-p[0],q[1]-p[1])*2)); let c=0; const L=Math.hypot(q[0]-p[0],q[1]-p[1]); for(let k=1;k<=d;k++){ const v=g[Math.round(p[0]+(q[0]-p[0])*k/d)*ny+Math.round(p[1]+(q[1]-p[1])*k/d)]; if(!v) return 1e9; c+=v; } return c/d*L; };
+  const O=[P[0]]; let i=0; while(i<P.length-1){ let b=i+1; for(let j=Math.min(P.length-1,i+90);j>i+1;j-=(j>i+12?3:1)){ if(line(P[i],P[j])<=(cost[P[j][0]*ny+P[j][1]]-cost[P[i][0]*ny+P[i][1]])*1.04+1){ b=j; break; } } O.push(P[b]); i=b; }
+  const R=O.map(p=>[p[0]+G.x0,p[1]+G.y0]); R[0]=from.slice(); if(Math.hypot(R[R.length-1][0]-to[0],R[R.length-1][1]-to[1])<2) R[R.length-1]=to.slice();
+  /* via i gomiti piccolissimi */
+  for(let k=R.length-2;k>0;k--){ const a=R[k-1], b=R[k], c=R[k+1], L=Math.hypot(c[0]-a[0],c[1]-a[1])||1, h=Math.abs((c[0]-a[0])*(a[1]-b[1])-(a[0]-b[0])*(c[1]-a[1]))/L; if(h<1.1 && line([Math.round(a[0]-G.x0),Math.round(a[1]-G.y0)],[Math.round(c[0]-G.x0),Math.round(c[1]-G.y0)])<1e9) R.splice(k,1); }
+  return R; }
+/* il nome dentro una frase inglese: «your house», «Central Station» (senza articolo), «the Town Hall» */
+function phThe(n){ if(/^home$/i.test(n)) return "your house"; if(/^the /i.test(n)) return "the "+n.slice(4);
+  if(/^(Tony|Big Joe|City Airport|Central Station|Riverside|City Life|TechLab|QuestTown|Lemon Tree|Sunny Dogs)/.test(n)) return n; if(/^Shoes &/.test(n)) return "the shoe shop"; if(/Fire Stn/.test(n)) return "the fire station"; return "the "+n; }
+function phM(d){ return d>=100?Math.round(d/10)*10:Math.max(5,Math.round(d/5)*5); }
+function phRoute(dest){ const C=phCtx(); if(C.id==="road"||area!=="town") return null; const me=phMe(C), P=phPath(C,me,[dest.ax,dest.az]); if(!P||P.length<2) return null; const S=[0]; for(let i=1;i<P.length;i++) S.push(S[i-1]+Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));
+  const pl=C.places(), T=[]; for(let i=1;i<P.length-1;i++){ const h0=Math.atan2(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]), h1=Math.atan2(P[i+1][0]-P[i][0],P[i+1][1]-P[i][1]); let d=h1-h0; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; if(Math.abs(d)<0.42) continue;
+    const L=T[T.length-1]; if(L && S[i]-L.s<7){ L.a+=d; L.s2=S[i]; if(Math.abs(L.a)<0.42) T.pop(); else L.k=(Math.abs(L.a)<0.85?"s":"")+(L.a>0?"right":"left"); continue; }
+    let at=null, bd=17; pl.forEach(p=>{ if(p.name===dest.name||p.hub&&p.name==="Park") return; const q=Math.min(Math.hypot(p.x-P[i][0],p.z-P[i][1]),Math.hypot(p.ax-P[i][0],p.az-P[i][1])); if(q<bd){ bd=q; at=p; } }); T.push({ s:S[i], s2:S[i], a:d, k:(Math.abs(d)<0.85?"s":"")+(d>0?"right":"left"), at }); }
+  const last=P[P.length-1], pr=P[P.length-2], hh=Math.atan2(last[0]-pr[0],last[1]-pr[1]), dx=dest.x-last[0], dy=dest.z-last[1]; let side=""; if(Math.hypot(dx,dy)>2){ let d=Math.atan2(dx,dy)-hh; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; side=Math.abs(d)<0.7?"in front of you":(d>0?"on your right":"on your left"); }
+  return { P, S, T, C, tot:S[S.length-1], side, dest, s:0, off:0 }; }
+const PH_TURN={ left:["Turn left","Gira a sinistra"], right:["Turn right","Gira a destra"], sleft:["Go slightly left","Tieni leggermente la sinistra"], sright:["Go slightly right","Tieni leggermente la destra"] };
+function phSteps(R){ const L=[]; let s=R.s; R.T.forEach(t=>{ if(t.s<R.s-1) return; if(t.s-s>14) L.push({ k:"straight", en:"Go straight on for "+phM(t.s-s)+" metres.", it:"Vai dritto per "+phM(t.s-s)+" metri." }); L.push({ k:t.k, en:PH_TURN[t.k][0]+(t.at?" at "+phThe(t.at.name):"")+".", it:PH_TURN[t.k][1]+(t.at?" ("+t.at.name+")":"")+"." }); s=t.s2; });
+  if(R.tot-s>10) L.push({ k:"straight", en:"Go straight on for "+phM(R.tot-s)+" metres.", it:"Vai dritto per "+phM(R.tot-s)+" metri." }); const w=phThe(R.dest.name); L.push({ k:"flag", en:w.charAt(0).toUpperCase()+w.slice(1)+" is "+(R.side||"right here")+".", it:R.dest.name+": "+({ "on your right":"alla tua destra", "on your left":"alla tua sinistra", "in front of you":"davanti a te" }[R.side]||"sei arrivato")+"." }); return L; }
+function phGuide(p){ const G=PHN.gps; G.sel=p; G.mode="card"; G.view.rot=0; G.route=null; phRouteTo(p); }
+function phRouteTo(p){ const G=PHN.gps; G.route=phRoute(p); G.mode=G.route?"route":"card"; PHN.scroll.steps=0; if(G.route) phFit(G.route.P); else { G.view.follow=false; G.view.x=p.x; G.view.y=p.z; } PHN.dirty=true; }
+function phFit(P){ let a=1e9,b=-1e9,c=1e9,d=-1e9; P.forEach(p=>{ a=Math.min(a,p[0]); b=Math.max(b,p[0]); c=Math.min(c,p[1]); d=Math.max(d,p[1]); }); const v=PHN.gps.view; v.follow=false; v.rot=0; v.z=phCl(Math.min(290/Math.max(8,b-a),240/Math.max(8,d-c)),1.1,9); v.x=(a+b)/2; v.y=(c+d)/2-85/v.z; }
+function phStart(){ const G=PHN.gps; if(!G.route) return; G.mode="nav"; G.view.follow=true; G.view.z=6; G.say=-1; G.near=-1; G.arr=0; PHN.st="hold"; phDom(); phVoice("Let's go!"); }
+function phStop(){ const G=PHN.gps; G.mode="map"; G.route=null; G.sel=null; G.view.rot=0; G.view.follow=true; G.view.z=3.4; PHN.dirty=true; }
+function phVoice(t){ const G=PHN.gps; if(!G.voice) return; try{ if(TTS._busy){ G.vq=t; return; } }catch(e){} phSay(t); }
+/* ogni 200 ms: a che punto del percorso sei, la prossima svolta, ricalcolo se esci di strada */
+function phGpsTick(){ const G=PHN.gps, R=G.route; if(G.vq && !TTS._busy){ const t=G.vq; G.vq=null; phSay(t); } if(G.mode!=="nav"||!R) return;
+  if(area!=="town"||phCtx()!==R.C){ return; } const me=phMe(R.C); let bd=1e9, bs=0; for(let i=1;i<R.P.length;i++){ const a=R.P[i-1], b=R.P[i], dx=b[0]-a[0], dy=b[1]-a[1], L=dx*dx+dy*dy||1, u=phCl(((me[0]-a[0])*dx+(me[1]-a[1])*dy)/L,0,1), d=Math.hypot(me[0]-a[0]-dx*u,me[1]-a[1]-dy*u), s=R.S[i-1]+Math.sqrt(L)*u; if(d+Math.abs(s-R.s)*0.02<bd){ bd=d+Math.abs(s-R.s)*0.02; bs=s; R.d=d; } }
+  if(R.d>8){ const n=performance.now(); if(!G.re||n-G.re>2500){ G.re=n; const q=phRoute(R.dest); if(q){ G.route=q; G.say=-1; G.near=-1; phVoice("Finding a new way."); PHN.dirty=true; } } return; }
+  R.s=bs; const left=R.tot-bs; if(left<3.5||Math.hypot(me[0]-R.dest.ax,me[1]-R.dest.az)<3.5){ G.mode="done"; const w=phThe(R.dest.name); phVoice("You have arrived. "+w.charAt(0).toUpperCase()+w.slice(1)+" is "+(R.side||"right here")+"."); PHN.dirty=true; return; }
+  const i=R.T.findIndex(t=>t.s2>bs+1), t=i<0?null:R.T[i], d=(t?t.s:R.tot)-bs; G.next=t; G.nd=Math.max(0,d);
+  if(G.say!==i){ G.say=i; G.near=-1; if(d>14) phVoice(t?"Go straight on for "+phM(d)+" metres. Then "+PH_TURN[t.k][0].toLowerCase()+(t.at?" at "+phThe(t.at.name):"")+".":"Go straight on for "+phM(d)+" metres."); }
+  if(t && d<9 && G.near!==i){ G.near=i; phVoice(PH_TURN[t.k][0]+(t.at?" at "+phThe(t.at.name):"")+"."); } PHN.dirty=true; }
+/* --- disegno della carta --- */
+const PH_MAPC={ d:{ land:"#d9efcf", town:"#eceef2", road:"#ffffff", edge:"#cdd3dc", path:"#f7f3e9", bld:"#d6dae3", bld2:"#c3c9d5", water:"#9fd3f6", sand:"#f6e4b0", pitch:"#a9dc97", txt:"#475467", halo:"rgba(255,255,255,.92)", street:"#7b8597", route:"#2b7bf3", rc:"#1657c0" },
+  n:{ land:"#1c3430", town:"#232c3d", road:"#43506a", edge:"#192132", path:"#343f55", bld:"#35415a", bld2:"#222b3e", water:"#1d4a72", sand:"#5e5640", pitch:"#27583d", txt:"#dbe3f0", halo:"rgba(18,25,40,.9)", street:"#a3aec4", route:"#4c9bff", rc:"#1a4fa8" } };
+function phMap(x0,y0,w,h,o){
+  const c=PHN.c, G=PHN.gps, v=G.view, C=phCtx(), K=PH_MAPC[phNight()?"n":"d"], me=phMe(C); if(G.cid!==C.id){ G.cid=C.id; if(G.mode!=="map" && G.cid0) phStop(); G.cid0=1; v.follow=true; v.z=C.id==="road"?0.16:3.4; } if(v.follow){ v.x=me[0]; v.y=me[1]; }
+  if(C.id!=="road") phGrid(C); const nav=G.mode==="nav"; let rot=0; if(nav){ const t=phHeading(); let d=t-(v.rot||0); while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; v.rot=(v.rot||0)+d*0.45; rot=v.rot; } else rot=v.rot=0;
+  const cx=x0+w/2, cy=y0+h*(o.cy||0.5), z=v.z, cr=Math.cos(rot), sr=Math.sin(rot), X=(a,b)=>{ const dx=(a-v.x)*z, dy=(b-v.y)*z; return [cx+dx*cr-dy*sr,cy-(dx*sr+dy*cr)]; };
+  c.save(); c.beginPath(); c.rect(x0,y0,w,h); c.clip(); c.fillStyle=K.land; c.fillRect(x0,y0,w,h);
+  const poly=(P,f,s,lw)=>{ c.beginPath(); P.forEach((p,i)=>{ const q=X(p[0],p[1]); i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1]); }); c.closePath(); if(f){ c.fillStyle=f; c.fill(); } if(s){ c.strokeStyle=s; c.lineWidth=lw||1; c.stroke(); } }, rc=(a,b,d,e,f,s,lw)=>poly([[a,d],[b,d],[b,e],[a,e]],f,s,lw);
+  const ln=(a,b,d,e,wd,col,cap)=>{ const p=X(a,b), q=X(d,e); c.strokeStyle=col; c.lineWidth=wd; c.lineCap=cap||"butt"; c.beginPath(); c.moveTo(p[0],p[1]); c.lineTo(q[0],q[1]); c.stroke(); }, disc=(a,b,r,f,s)=>{ const p=X(a,b); c.beginPath(); c.arc(p[0],p[1],r*z,0,7); c.fillStyle=f; c.fill(); if(s){ c.strokeStyle=s; c.lineWidth=1.2; c.stroke(); } };
+  if(C.id==="town"){ rc(-80,84,-54,24,K.town); rc(-116,64,-96,-54,K.town); rc(-17,17,24,44,K.town); rc(-110,-80,-14,14,K.town); rc(22,38,46,66,K.town); rc(66,96,-66,-44,K.town);
+    rc(97,127,20,46,K.pitch,phNight()?"#7fbf95":"#fff",1.5); { const p=X(112,33); c.beginPath(); c.arc(p[0],p[1],5*z,0,7); c.stroke(); ln(112,20,112,46,1.5,phNight()?"#7fbf95":"#fff"); }
+    disc(118,-34,17.5,K.sand); disc(118,-34,16,K.water); }
+  else if(C.id==="river"){ rc(-190,275,69,150,K.water); rc(200,262,49,77,K.sand); rc(-50,50,0,37,K.town); rc(-78,-62,-26,9,K.town); rc(-190,200,62,69,K.town); for(let a=-45;a<46;a+=6) ln(a,14,a,19.5,1,K.edge); }
+  else { c.lineJoin="round"; [[13,K.edge],[9,"#ffd25e"]].forEach(([lw,k])=>{ c.strokeStyle=k; c.lineWidth=lw; c.beginPath(); C.line.forEach((p,i)=>{ const q=X(p[0],p[1]); i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1]); }); c.stroke(); }); disc(0,0,130,K.town); }
+  C.paths.forEach(p=>ln(p[0],p[1],p[2],p[3],p[4]*z,K.path));
+  C.roads.forEach(r=>ln(r[1],r[2],r[3],r[4],r[5]*z+2.5,K.edge)); const RB=C.id==="town"&&typeof ROUNDABOUTS!=="undefined"?ROUNDABOUTS.filter(r=>r.cx>-150&&r.cx<150&&Math.abs(r.cz)<100):[]; RB.forEach(r=>disc(r.cx,r.cz,r.rApr+1.2/z,K.edge)); C.roads.forEach(r=>ln(r[1],r[2],r[3],r[4],r[5]*z,K.road)); RB.forEach(r=>{ disc(r.cx,r.cz,r.rApr,K.road); disc(r.cx,r.cz,r.rIsl,K.pitch,K.edge); });
+  if(z>2.2) C.roads.forEach(r=>{ c.setLineDash([3*z,3*z]); ln(r[1],r[2],r[3],r[4],Math.max(1,0.22*z),K.edge); c.setLineDash([]); });
+  /* gli edifici: la pianta vera, con un filo di volume */
+  (C.sol||[]).forEach(r=>{ const a=r[1]-r[0], b=r[3]-r[2]; if(a<3.5||b<3.5) return; const e=1.1; poly([[r[0],r[2]-e],[r[1],r[2]-e],[r[1],r[3]-e],[r[0],r[3]-e]],K.bld2); rc(r[0],r[1],r[2],r[3],K.bld,K.bld2,1); });
+  /* nomi delle strade, lungo la strada */
+  const used=[]; if(z>1.7) C.roads.forEach(r=>{ const vert=r[1]===r[3], a0=vert?Math.min(r[2],r[4]):Math.min(r[1],r[3]), a1=vert?Math.max(r[2],r[4]):Math.max(r[1],r[3]); let m=phCl(vert?v.y:v.x,a0+14,a1-14); if(!vert) m=phCl(m+(m<v.x+1&&!nav?-26/Math.max(1,z/3):0),a0+14,a1-14); const p=X(vert?r[1]:m,vert?m:r[2]); if(p[0]<x0-40||p[0]>x0+w+40||p[1]<y0-20||p[1]>y0+h+20) return;
+      if(!nav){ const b=vert?[p[0]-9,p[1]-46,p[0]+9,p[1]+46]:[p[0]-46,p[1]-9,p[0]+46,p[1]+9]; if(used.some(u=>b[0]<u[2]&&b[2]>u[0]&&b[1]<u[3]&&b[3]>u[1])) return; used.push(b); }
+      c.save(); c.translate(p[0],p[1]); let g=vert?-Math.PI/2-rot:-rot; while(g>Math.PI/2) g-=Math.PI; while(g<-Math.PI/2) g+=Math.PI; c.rotate(g); c.font="650 12.5px "+PH_FONT; c.textAlign="center"; c.lineWidth=3.5; c.lineJoin="round"; c.strokeStyle=K.road; c.strokeText(r[0],0,4.5); c.fillStyle=K.street; c.fillText(r[0],0,4.5); c.restore(); });
+  /* il percorso */
+  const R=G.route; if(R && R.C===C){ const Q=[]; if(nav){ Q.push(me); for(let i=0;i<R.P.length;i++) if(R.S[i]>R.s+0.5) Q.push(R.P[i]); } else R.P.forEach(p=>Q.push(p)); c.lineJoin="round"; c.lineCap="round"; [[11,K.rc],[7.5,K.route]].forEach(([lw,k])=>{ c.strokeStyle=k; c.lineWidth=lw; c.beginPath(); Q.forEach((p,i)=>{ const q=X(p[0],p[1]); i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1]); }); c.stroke(); }); }
+  /* i luoghi: prima il segnaposto, poi i nomi che ci stanno */
+  const L=C.places().map(p=>({ p, q:X(p.x,p.z), d:Math.hypot(p.x-v.x,p.z-v.y) })).filter(e=>e.q[0]>x0-20&&e.q[0]<x0+w+20&&e.q[1]>y0-20&&e.q[1]<y0+h+30).sort((a,b)=>a.d-b.d), col={ y1:"#c9772b", y2:"#2a86a0", y3:"#7257c9", hub:"#3c9654" }, dn=G.sel&&G.sel.name, rr=z<1.9?10:14;
+  L.slice().reverse().forEach(e=>{ if(e.p.name===dn) return; const [a,b]=e.q; c.save(); c.shadowColor="rgba(10,20,40,.35)"; c.shadowBlur=5*PHN.S; c.shadowOffsetY=2*PHN.S; c.fillStyle="#fff"; c.beginPath(); c.arc(a,b,rr,0,7); c.fill(); c.restore(); c.fillStyle=e.p.open===false?"#98a2b3":col[e.p.st]; c.beginPath(); c.arc(a,b,rr-2,0,7); c.fill(); phEmo(e.p.ic,a,b,rr*1.05); used.push([a-rr,b-rr,a+rr,b+rr]); if(!o.still) phHit(a-20,b-20,40,40,()=>{ G.sel=e.p; G.mode="card"; G.route=null; v.follow=false; v.x=e.p.x; v.y=e.p.z-60/z; }); });
+  c.font="680 12.5px "+PH_FONT; L.forEach(e=>{ if(e.p.name===dn) return; const n=e.p.name, tw=c.measureText(n).width, tries=[[e.q[0]-tw/2,e.q[1]+rr+14],[e.q[0]-tw/2,e.q[1]-rr-6],[e.q[0]+rr+4,e.q[1]+4],[e.q[0]-rr-4-tw,e.q[1]+4]]; for(const t of tries){ const b=[t[0]-3,t[1]-12,t[0]+tw+3,t[1]+4]; if(used.some(u=>b[0]<u[2]&&b[2]>u[0]&&b[1]<u[3]&&b[3]>u[1])) continue; used.push(b); c.textAlign="left"; c.lineWidth=3.5; c.lineJoin="round"; c.strokeStyle=K.halo; c.strokeText(n,t[0],t[1]); c.fillStyle=K.txt; c.fillText(n,t[0],t[1]); break; } });
+  if(G.sel){ const s=G.sel, e=X(R&&nav?s.ax:s.x,R&&nav?s.az:s.z), [a,b]=e; c.save(); c.shadowColor="rgba(10,20,40,.4)"; c.shadowBlur=8*PHN.S; c.shadowOffsetY=3*PHN.S; c.fillStyle="#e5393b"; c.beginPath(); c.arc(a,b-32,19,Math.PI*0.82,Math.PI*0.18); c.quadraticCurveTo(a+8,b-12,a,b); c.quadraticCurveTo(a-8,b-12,a-16,b-22); c.fill(); c.restore(); c.fillStyle="#fff"; c.beginPath(); c.arc(a,b-32,14.5,0,7); c.fill(); phEmo(s.ic||"\u{1F4CD}",a,b-32,17); }
+  /* tu */
+  { const [a,b]=X(me[0],me[1]), hd=phHeading()-rot; c.save(); c.translate(a,b); c.rotate(hd); if(!nav){ const g=c.createRadialGradient(0,0,6,0,0,46); g.addColorStop(0,"rgba(43,123,243,.5)"); g.addColorStop(1,"rgba(43,123,243,0)"); c.fillStyle=g; c.beginPath(); c.moveTo(0,0); c.arc(0,0,46,-Math.PI/2-0.5,-Math.PI/2+0.5); c.fill(); c.shadowColor="rgba(10,20,40,.4)"; c.shadowBlur=6*PHN.S; c.fillStyle="#fff"; c.beginPath(); c.arc(0,0,11,0,7); c.fill(); c.shadowColor="transparent"; c.fillStyle="#2b7bf3"; c.beginPath(); c.arc(0,0,7.8,0,7); c.fill(); }
+    else { c.shadowColor="rgba(10,20,40,.45)"; c.shadowBlur=8*PHN.S; c.shadowOffsetY=3*PHN.S; c.fillStyle="#fff"; c.beginPath(); c.arc(0,0,20,0,7); c.fill(); c.shadowColor="transparent"; c.fillStyle="#2b7bf3"; c.beginPath(); c.moveTo(0,-13); c.lineTo(10,10); c.quadraticCurveTo(0,4,-10,10); c.closePath(); c.fill(); } c.restore(); }
+  c.restore(); }
+function phRound(x,y,ic,fn,col){ phBtn(x,y,46,46,23,"#fff",fn,{ sh:true }); phIco(ic,x+23,y+23,23,col||"#344054",2.1); }
+function phScrMaps(){
+  const c=PHN.c, W=PHN.W, H=PHN.H, G=PHN.gps, inside=area!=="town", C=phCtx();
+  if(G.mode==="search") return phMapSearch(C);
+  phHit(0,0,W,H,()=>{ if(G.mode==="card"){ G.mode="map"; G.sel=null; } },{ map:true, quiet:true });
+  const nav=G.mode==="nav"||G.mode==="done"; phMap(0,0,W,H,{ cy:nav?0.64:(G.mode==="map"?0.52:0.5), still:nav });
+  if(nav){ const R=G.route, dn=G.mode==="done", t=G.next, k=dn?"flag":(t?t.k:"straight"); const g=c.createLinearGradient(0,50,W,190); g.addColorStop(0,dn?"#1d9a5b":"#1f6fe5"); g.addColorStop(1,dn?"#0f7a44":"#1450b8"); phBox(12,52,W-24,122,26,g,"rgba(10,40,100,.4)");
+    phIco(k,58,106,50,"#fff",2.3); const far=t&&G.nd>=9; phT(dn?"You have arrived!":(t?(far?"In "+phM(G.nd)+" metres":"Now"):"Go straight on"),102,88,15.5,"rgba(255,255,255,.92)",{ b:600 });
+    phT(dn?R.dest.name:(t?PH_TURN[t.k][0]:phM(G.nd||0)+" metres"),102,121,29,"#fff",{ b:780, w:W-130, fit:19 }); phT(inside?"You're indoors: go out to continue.":(dn?"It's "+(R.side||"right here")+".":(t&&t.at?"at "+phThe(t.at.name):"to "+phThe(R.dest.name))),102,148,15.5,"rgba(255,255,255,.95)",{ b:500, w:W-130 });
+    phBox(12,H-118,W-24,88,26,phNight()?"#1b2434":"#fff",true); const ink=phNight()?"#fff":"#101828", lf=Math.max(0,R.tot-R.s); if(dn){ phT("Well done!",32,H-66,24,ink,{ b:750 }); } else { phT(Math.max(1,Math.round(lf/75))+" min",32,H-72,27,"#1d9a5b",{ b:780 }); phT(phM(lf)+" m · "+R.dest.name,32,H-48,14.5,phNight()?"#b7c2d6":"#667085",{ w:190 }); }
+    phBtn(W-176,H-98,48,48,24,phNight()?"#2c3950":"#eef1f6",()=>{ G.voice=!G.voice; if(!G.voice) try{ TTS.stop&&TTS.stop(); }catch(e){} }); phIco(G.voice?"spk":"mute",W-152,H-74,24,ink,2.1); phBtn(W-120,H-98,90,48,24,dn?"#1d9a5b":"#e5393b",phStop); phT(dn?"Done":"End",W-75,H-68,17,"#fff",{ a:"center", b:720 }); phStatus(phNight()?"#fff":"#101828"); phBar(phNight()?"#fff":"#101828"); return; }
+  /* cerca + bottoni */
+  if(G.mode!=="route"){ phBtn(14,56,W-28,52,26,"#fff",()=>{ G.mode="search"; PHN.mq=""; PHN.scroll.mlist=0; },{ sh:true }); phIco("search",42,82,22,"#1f6fe5",2.4); phT("Where do you want to go?",64,88,17,"#667085",{ b:450 }); phAppIcon("maps",W-56,67,30); }
+  if(inside){ phBox(14,118,W-28,42,21,"rgba(16,24,40,.86)"); phT("You're indoors. This is your last position.",W/2,144,14,"#fff",{ a:"center", b:550 }); }
+  const by=G.mode==="map"?H-92:(G.mode==="card"?H-300:H-436); if(G.mode==="map"){ phRound(W-62,by-122,"plus",()=>{ G.view.z=phCl(G.view.z*1.35,1.1,14); }); phRound(W-62,by-68,"minus",()=>{ G.view.z=phCl(G.view.z/1.35,1.1,14); }); }
+  if(!G.view.follow && G.mode!=="route") phRound(W-62,by-10,"loc",()=>{ G.view.follow=true; G.view.z=Math.max(G.view.z,3.4); if(G.mode==="card"){ G.mode="map"; G.sel=null; } },"#1f6fe5");
+  if(G.mode==="card" && G.sel){ const p=G.sel, me=phMe(C), d=Math.hypot(p.ax-me[0],p.az-me[1])*1.15, y=H-236; phBox(8,y,W-16,226,30,"#fff",true); phHit(8,y,W-16,226,()=>{},{ quiet:true }); phBox(W/2-20,y+9,40,4.5,2,"#d0d5dd"); phBox(24,y+28,58,58,18,{ y1:"#fdebd9", y2:"#dcf0f5", y3:"#e9e3fb" }[p.st]||"#def3e2"); phEmo(p.ic,53,y+57,31);
+    phT(p.name,96,y+54,23,"#101828",{ b:760, w:W-150, fit:16 }); const s=p.qid&&SYLLABUS.find(z=>z.id===p.qid); phT((s?"Year "+s.yr+" · ":"")+phM(d)+" m · "+Math.max(1,Math.round(d/75))+" min walk",96,y+78,14.5,"#667085",{ w:W-130 }); phIco("x",W-38,y+38,18,"#667085",2.3); phHit(W-62,y+16,50,46,()=>{ G.mode="map"; G.sel=null; });
+    const ro=C.id==="road"||inside, tx=C.id==="town"&&!inside; const bw=tx?(W-58)/2:W-48; phBtn(24,y+104,bw,54,27,ro?"#c3cad6":"#1f6fe5",()=>{ if(!ro){ phRouteTo(p); if(!G.route){ toast("\u{1F5FA}\uFE0F No walking route from here. \u00b7 Nessun percorso a piedi da qui",3000); } } }); phIco("walk",24+bw/2-52,y+131,24,"#fff",2.1); phT("Directions",24+bw/2-34,y+137,17,"#fff",{ b:720 });
+    if(tx){ let fr=true, pr=""; try{ fr=moneyOff()||taxiQuestFree({ x:p.ax, z:p.az }); pr=gbp(taxiFare({ x:p.ax, z:p.az })); }catch(e){} phBtn(34+bw,y+104,bw,54,27,"#ffce3d",()=>{ phClose(); phStop(); setTimeout(()=>taxiTo({ name:p.name, x:p.ax, z:p.az, face:p.face, inter:p.inter }),350); }); phEmo("\u{1F695}",34+bw+28,y+131,22); phT("Taxi "+(fr?"free":pr),34+bw+46,y+137,17,"#3a2c00",{ b:720, w:bw-56, fit:13 }); }
+    const w=phThe(p.name); phT("\u201cHow do I get to "+w+"?\u201d",W/2,y+190,15,"#667085",{ a:"center", it:true, w:W-50 }); }
+  if(G.mode==="route" && G.route){ const R=G.route, L=phSteps(R), y=H-376; phBox(8,y,W-16,366,30,"#fff",true); phHit(8,y,W-16,366,()=>{},{ quiet:true }); phBtn(18,58,44,44,22,"#fff",()=>{ G.mode="card"; G.route=null; },{ sh:true }); phIco("back",39,80,24,"#344054",2.5);
+    phT(Math.max(1,Math.round(R.tot/75))+" min",28,y+46,29,"#1d9a5b",{ b:780 }); phT(phM(R.tot)+" m to "+phThe(R.dest.name),28,y+70,14.5,"#667085",{ w:210 }); phBtn(W-128,y+22,100,50,25,"#1f6fe5",phStart); phIco("dir",W-105,y+47,22,"#fff",1.9); phT("Start",W-88,y+53,17.5,"#fff",{ b:740 });
+    const y0=y+88, y1=H-30, o=phScroll("steps",y0,y1,L.length*62+8); c.fillStyle="#eaecf0"; c.fillRect(24,y0-1,W-48,1); phClip(y0,y1,()=>L.forEach((s,i)=>{ const q=y0+i*62-o; if(q<y0-62||q>y1) return; phBox(24,q+11,40,40,20,s.k==="flag"?"#e3f5ea":"#e8f0fe"); phIco(s.k,44,q+31,23,s.k==="flag"?"#1d9a5b":"#1f6fe5",2.3); phT(s.en,76,q+28,15.5,"#101828",{ b:640, w:W-136, fit:12.5 }); phT(s.it,76,q+47,12.5,"#98a2b3",{ w:W-136 }); phIco("spk",W-40,q+31,19,"#1f6fe5",2); phHit(20,q,W-40,60,()=>phSay(s.en),{ quiet:true }); if(i) { c.fillStyle="#f0f2f5"; c.fillRect(76,q,W-100,1); } })); }
+  phStatus(phNight()?"#fff":"#101828"); phBar(G.mode==="map"&&phNight()?"#fff":"#101828"); }
+function phMapSearch(C){ const c=PHN.c, W=PHN.W, H=PHN.H, G=PHN.gps; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); phIco("back",28,88,24,"#1f6fe5",2.6); phHit(6,66,48,46,()=>{ G.mode="map"; PHN.kb=false; }); phT("Where to?",50,97,27,"#101828",{ b:770 }); phField(114,PHN.mq,"Search a place…","mq");
+  const me=phMe(C), k=phNorm(PHN.mq||""), L=C.places().map(p=>({ p, d:Math.hypot(p.ax-me[0],p.az-me[1])*1.15 })).filter(e=>!k||phNorm(e.p.name).indexOf(k)>=0).sort((a,b)=>a.d-b.d), bot=PHN.kb?H-262:H-26, o=phScroll("mlist",170,bot,L.length*67+10), col={ y1:"#fdebd9", y2:"#dcf0f5", y3:"#e9e3fb", hub:"#def3e2" };
+  if(!L.length) phT("No places found.",W/2,240,17,"#667085",{ a:"center" });
+  phClip(170,bot,()=>L.forEach((e,i)=>{ const y=172+i*67-o; if(y<90||y>bot) return; const p=e.p; if(PHN.press&&PHN.press.row===p.name) phBox(10,y+2,W-20,62,14,"#e6eaf1"); phBox(20,y+9,48,48,14,col[p.st]); phEmo(p.ic,44,y+33,26); phT(p.name,80,y+30,17.5,"#101828",{ b:680, w:W-170, fit:14 }); phT((p.yr&&!p.hub?"Year "+p.yr+(p.open===false?" · closed for now":""):"Place to visit"),80,y+51,14,"#667085"); phT(phM(e.d)+" m",W-24,y+39,15,"#1f6fe5",{ a:"right", b:650 }); phHit(10,y,W-20,66,()=>{ G.sel=p; G.mode="card"; PHN.kb=false; const v=G.view; v.follow=false; v.z=4.2; v.x=p.x; v.y=p.z-60/v.z; },{ row:p.name }); c.fillStyle="#e8ebf0"; c.fillRect(80,y+66,W-100,1); }));
+  if(PHN.kb) phKeys(); else phBar("#101828"); phStatus("#101828"); }
+/* ------------------------------ il bottone e l'acquisto ------------------------------ */
+(function(){
+  const b=document.createElement("button"); b.id="ph-btn"; b.type="button"; b.title="Mobile phone (U)"; b.textContent="\u{1F4F1}"; b.onclick=e=>{ e.stopPropagation(); phToggle(); try{ b.blur(); }catch(x){} };
+  b.style.cssText="position:fixed;z-index:15;top:102px;right:14px;width:42px;height:42px;border-radius:12px;border:none;display:none;background:rgba(251,247,236,.94);font-size:21px;line-height:1;cursor:pointer;padding:0;box-shadow:0 4px 14px rgba(20,30,40,.18);touch-action:manipulation;";
+  document.body.appendChild(b); let was=null;
+  const chk=()=>{ let o=false; try{ o=!!started && phHas(); }catch(e){} b.style.display=o?"block":"none"; const h=document.getElementById("kb-phone"); if(h) h.style.display=o?"":"none"; was=o; };
+  setInterval(chk,2000); PHN.chk=chk; })();
+/* dalla cassa del Corner Shop: pagato = tuo (in Open Day solo per questa volta) */
+function phBought(){ try{ if(moneyOff()) PHN.demo=true; }catch(e){} setTimeout(()=>{ try{ PHN.chk(); }catch(e){} },300);
+  return IS_TOUCH?"\u{1F4F1} Tocca il bottone \u{1F4F1} per tirarlo fuori: mappa GPS e dizionario.":"\u{1F4F1} Premi <b>U</b> per tirarlo fuori: mappa GPS e dizionario. Con <b>O</b> lo vedi in mano."; }
 </script>
 </body>
 </html>
