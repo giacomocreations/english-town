@@ -35511,7 +35511,7 @@ function posPlayerGesture(kind,mid,then){
    bancone. I soldi non bloccano mai: se ci si allontana troppo (o dopo 90
    s) si paga senza gesto.
    ===================================================================== */
-const POS_GO={ t:null };
+const POS_GO={ t:null, walk:null };           // walk: i passi fino al lettore (posStepTo)
 function posApproach(kind,then){
   clearInterval(POS_GO.t); POS_GO.t=null;
   if(posPlayerBusy() || window.__posNoApproach) return then();
@@ -35535,18 +35535,40 @@ function posApproach(kind,then){
     if(Date.now()-tSay>9000){ tSay=Date.now(); say(); }
     if(Date.now()-t0>90000 || Math.hypot(R.x-player.position.x,R.z-player.position.z)>25){
       clearInterval(POS_GO.t); POS_GO.t=null; then(); } },200); }
-/* l'ultimo passo, dritto, fino davanti al lettore (se il punto e' libero) */
+/* gli ultimi passi fino davanti al lettore. 23 dic 2026 (Giacomo: «quando paga e si avvicina al POS di qualunque
+   locale, per arrivarci se non e' di fronte, scivola!»): prima la posizione andava dritta al punto in 0,42 s, col
+   corpo gia' girato verso il lettore e le gambe ferme. Ora CAMMINA: si gira verso dove va, fa il passo (POS_GO.walk
+   = clip Walk nel ciclo principale), aggira sgabelli e spigoli (npcPathFind) e solo in fondo si gira verso il
+   lettore. Per un passetto sotto i 35 cm resta girato al lettore. Vale per tutti i locali (moneyPay) e per i
+   chioschi del fiume. L'ultimo tratto non guarda gli ostacoli: gli sgabelli danno per occupato il punto davanti al banco. */
+const POS_WALK_V=1.3, POS_TURN_V=9;          // metri al secondo (misurato: il piede in appoggio della clip Walk va a 1,1-1,4, cosi' non pattina) e radianti al secondo
 function posStepTo(spot,R,then){
-  const P=player.position, x0=P.x, z0=P.z, T=420, t0=performance.now();
-  const face=()=>{ try{ player.rotation.y=Math.atan2(R.x-P.x,R.z-P.z); player.computeWorldMatrix(true); }catch(e){} };
-  /* niente controllo degli ostacoli: e' l'ultimo passo, corto, davanti al bancone
-     (gli sgabelli lo davano per occupato) */
-  if(Math.hypot(spot.x-x0,spot.z-z0)<0.05){ face(); return then(); }
-  try{ moveTarget=null; }catch(e){}
+  const P=player.position, a0=area, av=avatarRoot, D=(x,z)=>Math.hypot(x-P.x,z-P.z);
+  const yawTo=(x,z)=>Math.atan2(x-P.x,z-P.z);
+  /* gira di al massimo «m» radianti verso y e dice quanto manca */
+  const turn=(y,m)=>{ const g=Math.atan2(Math.sin(y-player.rotation.y),Math.cos(y-player.rotation.y)), k=Math.max(-m,Math.min(m,g));
+    player.rotation.y+=k; return Math.abs(g-k); };
+  try{ DialogueBox.close(); }catch(e){}      // mentre cammina non si deve poter scegliere (e pagare) due volte
+  try{ moveTarget=null; pendingInteract=null; tapMark.setEnabled(false); }catch(e){}
+  const near=D(spot.x,spot.z)<0.35; let pts=[spot];
+  if(!near) try{ const L=npcPathFind(P.x,P.z,spot.x,spot.z,{ cell:0.25, pad:3 });
+    if(L && L.length>1) pts=L.slice(0,-1).concat([spot]); }catch(e){}
+  const me=POS_GO.walk={ on:D(spot.x,spot.z)>=0.05 }; let tt=0, i=me.on?0:pts.length;
+  const end=ok=>{ scene.onBeforeRenderObservable.remove(obs); if(POS_GO.walk===me) POS_GO.walk=null;
+    if(ok) player.computeWorldMatrix(true); setTimeout(then,120); };
   const obs=scene.onBeforeRenderObservable.add(()=>{
-    const k=Math.min(1,(performance.now()-t0)/T);
-    P.x=x0+(spot.x-x0)*k; P.z=z0+(spot.z-z0)*k; face();
-    if(k>=1){ scene.onBeforeRenderObservable.remove(obs); setTimeout(then,120); } }); }
+    if(area!==a0 || avatarRoot!==av) return end(false);
+    const dt=Math.min((engine.getDeltaTime()||16)/1000,0.1);
+    if((tt+=dt)>6){ P.x=spot.x; P.z=spot.z; player.rotation.y=yawTo(R.x,R.z); return end(true); }   // il pagamento non resta mai appeso
+    let st=POS_WALK_V*dt;
+    while(i<pts.length){ const q=pts[i], d=D(q.x,q.z); if(d<0.02){ i++; continue; }
+      const off=turn(near?yawTo(R.x,R.z):yawTo(q.x,q.z),POS_TURN_V*dt);
+      const go=Math.min(d,near?st:st*Math.max(0,Math.cos(off))), x=P.x, z=P.z;      // finche' non e' girato non avanza: niente passi di lato
+      P.x+=(q.x-x)/d*go; P.z+=(q.z-z)/d*go;
+      if(go>0){ try{ SFX.walked(go,false); }catch(e){} try{ crowdPush((q.x-x)/d,(q.z-z)/d); }catch(e){} }
+      return; }
+    me.on=false;                              // arrivato: le gambe si fermano e si gira verso il lettore
+    if(turn(yawTo(R.x,R.z),POS_TURN_V*dt)<0.02) end(true); }); }
 /* le righe del pagamento per gli scontrini: CASH / CHANGE o CARD, BALANCE */
 function payLinesHtml(tot,res){
   if(!res || res.od) return "";
@@ -68750,6 +68772,7 @@ scene.registerBeforeRender(()=>{
   if(keys["d"]){mx+=right.x;mz+=right.z;} if(keys["a"]){mx-=right.x;mz-=right.z;}
   if(stickVec.x||stickVec.y){mx+=fwd.x*(-stickVec.y)+right.x*stickVec.x; mz+=fwd.z*(-stickVec.y)+right.z*stickVec.x;}
   }
+  if(POS_GO.walk){ mx=0; mz=0; moveTarget=null; pendingInteract=null; }      // 💳 sta andando al lettore: ci va da solo
   if(FK.aim){ mx=0; mz=0; moveTarget=null; pendingInteract=null; }          // ⚽ in mira: si sta fermi sul dischetto
   /* 23 dic (Giacomo: «il workout s'interrompe, non arriva ai 15 secondi»): vedi rvFitHold */
   if(typeof RV_FIT!=="undefined" && RV_FIT.on){ moveTarget=null; pendingInteract=null;
@@ -68818,7 +68841,7 @@ scene.registerBeforeRender(()=>{
   /* 💃 chi balla e poi cammina smette di ballare (vedi PDANCE) */
   if(PDANCE.on && (kbMove||moveTarget)) danceStop();
   if(!FK.aim) playAvatarAnim(RIDE.on ? IDLE_ANIM      // in sella le gambe stanno ferme: va la tavola (⚽ in mira decide la punizione)
-    : (kbMove||moveTarget) ? (running&&(kbMove||tgtMove)?"Run":"Walk") : (PDANCE.on?PDANCE.anim:((typeof RV_FIT!=="undefined"&&RV_FIT.on)?RV_FIT.anim:(_cyMeGes()?"Interact":IDLE_ANIM))));   // 🎤 v545: rappa nel cypher
+    : (POS_GO.walk&&POS_GO.walk.on) ? "Walk" : (kbMove||moveTarget) ? (running&&(kbMove||tgtMove)?"Run":"Walk") : (PDANCE.on?PDANCE.anim:((typeof RV_FIT!=="undefined"&&RV_FIT.on)?RV_FIT.anim:(_cyMeGes()?"Interact":IDLE_ANIM))));   // 🎤 v545: rappa nel cypher
   // CINEMA: l\u0027avatar segue il dislivello (sale sulle gradinate, non sprofonda)
   if(area==="cinema"){
     _gTmp.set(player.position.x, player.position.y+8, player.position.z);
