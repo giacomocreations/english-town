@@ -12143,6 +12143,20 @@ function _tcPathClear(c,dmax){ const n=c.loop.length, i=_tcSeg(c,c.s), px=c.root
     for(let q=1;q<240;q++){ const ix=(i+q)%n, g=(c.L[ix]-c.s+c.tot)%c.tot; if(g>dmax) break; if(g<1.2) continue;
       const P=c.loop[ix], dx=op.x-P[0], dz=op.z-P[1]; if(dx*dx+dz*dz<2.6) return false; } }
   return true; }
+/* 23 dic sera (Giacomo: «gli spostamenti laterali delle macchine che guidi sono troppo bruschi e innaturali»). Prima l'auto
+   prendeva subito tutta la velocita' di lato (5-6 m/s dal primo fotogramma) e poi rallentava. Ora lo spostamento e' un quintico:
+   parte e arriva con velocita' e accelerazione laterali a zero, in T secondi; se la meta cambia a meta' strada si riparte da
+   posizione, velocita' e accelerazione del momento, senza strappi. S = stato, x = dov'e' adesso. */
+function _latStep(S,x,to,T,dt){
+  if(S.x==null || Math.abs(S.x-x)>1e-4){ S.x=x; S.v=0; S.a=0; S.to=null; }              // spostata da qualcun altro: si riparte da ferma
+  if(S.to!==to){ S.to=to; S.t=0; S.T=T; const D=to-S.x, v=S.v*T, a=S.a*T*T;
+    S.c=[S.x,v,a/2,10*D-6*v-1.5*a,-15*D+8*v+1.5*a,6*D-3*v-0.5*a]; }
+  S.t=Math.min(S.T,S.t+dt); const u=S.t/S.T, c=S.c;
+  if(u>=1){ S.x=to; S.v=S.a=0; return to; }
+  S.x=c[0]+u*(c[1]+u*(c[2]+u*(c[3]+u*(c[4]+u*c[5]))));
+  S.v=(c[1]+u*(2*c[2]+u*(3*c[3]+u*(4*c[4]+u*5*c[5]))))/S.T;
+  S.a=(2*c[2]+u*(6*c[3]+u*(12*c[4]+u*20*c[5])))/(S.T*S.T);
+  return S.x; }
 const OVT_OFF=6.0;           // v506 (Giacomo: «deve spostarsi di piu' verso l'altra corsia»): tutto dentro la corsia opposta
 /* v614: le auto della flotta (Nelson 1, The Beast) ferme FUORI dal traffico */
 const AUTO_BLOCK_S=30; let AUTO_BLOCK_T=0;
@@ -12185,14 +12199,14 @@ function _tcOvertake(c,dt,gap,gapO,slowAt){
   if(!c.ovt){
     /* v511: la corsia opposta libera per ~4 s di strada alla mia velocita' (a 200 km/h 110 m bastavano per meno di 2 s) */
     const clearL=Math.max(110,(c.cv||0)*TRAFFIC_SPEED*4);
-    if(c.canOvt && !c.ovWait && gapO && gap<slowAt+8 && (gapO.cv||0)<c.v*0.85 && !stopNear && straight(55) && !nodeNear(60) && corridor(-12,clearL)==null){
+    if(c.canOvt && !c.ovWait && gapO && gap<slowAt+8+(c.cv||0)*TRAFFIC_SPEED*0.7 && (gapO.cv||0)<c.v*0.85 && !stopNear && straight(55) && !nodeNear(60) && corridor(-12,clearL)==null){
       c.ovt=1; c.ovCar=gapO; c.ovT=0; try{ tlAutoOvertakeNote(c); }catch(e){} }
   } else {
     c.ovT=(c.ovT||0)+dt;
     const oc=c.ovCar; let passed=true;
     if(oc && oc.root){ const dx=oc.root.position.x-c.root.position.x, dz=oc.root.position.z-c.root.position.z; passed=(dx*fx+dz*fz)<-10; }
     /* v506: a sorpasso fatto si rientra solo quando si e' DAVVERO nell'altra corsia (prima rientrava a meta' strada) */
-    if(c.ovt===1 && ((passed && c.ovo>OVT_OFF*0.9) || corridor(-3,Math.max(50,(c.cv||0)*TRAFFIC_SPEED*1.6))!=null || nodeNear(18) || !straight(16) || c.ovT>10 || stopNear)) c.ovt=2;
+    if(c.ovt===1 && ((passed && c.ovo>OVT_OFF*0.9) || corridor(-3,Math.max(62,(c.cv||0)*TRAFFIC_SPEED*2.3))!=null || nodeNear(18) || !straight(16) || c.ovT>11 || stopNear)){ c.ovt=2; c.ovRush=!passed; }
     if(c.ovt===2 && c.ovo<0.08){ c.ovt=0; c.ovCar=null; c.ovWait=2.5; c.ovHold=0; }
   }
   /* v511 (Giacomo: «in alcuni sorpassi le macchine si intersecano»). Un
@@ -12205,13 +12219,13 @@ function _tcOvertake(c,dt,gap,gapO,slowAt){
   let beside=false;
   if(c.ovt===2 && c.ovCar && c.ovCar.root){ const oc=c.ovCar, a=(oc.root.position.x-c.root.position.x)*fx+(oc.root.position.z-c.root.position.z)*fz;
     if(a>-5.5 && a<5.5){ c.ovHold=(c.ovHold||0)+dt; beside=c.ovHold<2.5; } else c.ovHold=0; }
-  const want=(c.ovt===1)?OVT_OFF:(beside?Math.max(c.ovo,2.4):0), prev=c.ovo;
-  /* spostamento a velocita' laterale limitata (2,6 m/s), con partenza e arrivo dolci */
-  /* v506: si sposta piu' deciso: 4,2 m/s, e piu' va forte piu' cambia corsia in fretta (a 150 km/h i 6 m in ~40 m di strada) */
-  const dv=want-c.ovo, maxStep=Math.max(4.2,0.17*(c.cv||0)*TRAFFIC_SPEED)*dt*Math.min(1,0.35+Math.abs(dv)/1.5);
-  c.ovo+=Math.max(-maxStep,Math.min(maxStep,dv*Math.min(1,dt*2.2)*2));
+  /* di fianco a quella superata si resta dove si e' (con lo slancio che si ha), almeno a 2,4 m */
+  if(beside){ if(c.ovKeep==null) c.ovKeep=Math.min(OVT_OFF,Math.max(2.4,c.ovo+(c.ovS?c.ovS.v:0)*0.5)); } else c.ovKeep=null;
+  const want=(c.ovt===1)?OVT_OFF:(beside?c.ovKeep:0), prev=c.ovo, kv=Math.max(0,Math.min(1,((c.cv||0)*TRAFFIC_SPEED-20)/30));
+  /* i 6 m in 3 s in citta', 2,4 s a 180 km/h o se si rientra in fretta (per questo chi arriva di fronte si guarda da piu' lontano) */
+  c.ovo=Math.max(0,_latStep(c.ovS||(c.ovS={}),c.ovo,want,c.ovt===2&&c.ovRush?2.4:3-0.6*kv,dt));
   const lat=(c.ovo-prev)/Math.max(dt,1e-3);
-  c.ovLat=(c.ovLat||0)+(lat-(c.ovLat||0))*Math.min(1,dt*6);
+  c.ovLat=(c.ovLat||0)+(lat-(c.ovLat||0))*Math.min(1,dt*12);        // lo spostamento ora e' gia' morbido: il muso lo segue da vicino
   c.ovR=[rx,rz];
   if(c.ovt===1){ const a=corridor(0,30); return a==null?(c.ovo>2.5?1e9:gap):Math.max(0,a-4.4); }   // in sorpasso: chi e' nella corsia opposta (e, finche' si e' ancora in corsia, chi c'e' davanti)
   if(beside) return 7.6;                                          // di fianco a quella superata: si frena, per rientrarle dietro
@@ -87988,9 +88002,9 @@ function tlAutoPullOver(tc,why){
   const x0=root.position.x, z0=root.position.z, fx=Math.sin(h), fz=Math.cos(h), t0=performance.now();
   /* v513: di lato quanto basta, ma mai sopra aiuole, cespugli o paletti: si
      prova 2,4 m e si accorcia finche' l'impronta dell'auto e' libera */
-  let off=2.4;
+  let off=2.4, fw=4;
   { const C=AUTO.car, hl=(C&&C.HL)||2.2, hw=(C&&C.HW)||0.95;
-    const free=o=>{ const cx=x0+fx*4+nx*side*o, cz=z0+fz*4+nz*side*o;
+    const free=(o,F)=>{ const cx=x0+fx*F+nx*side*o, cz=z0+fz*F+nz*side*o;
       for(const a of [-hl*0.9,0,hl*0.9]) for(const b of [-hw*0.9,hw*0.9]){ const x=cx+fx*a+nx*b, z=cz+fz*a+nz*b;
         try{ if(insideSolid(x,z,0.2) || (typeof isVegAt==="function" && isVegAt(x,z))) return false; }catch(e){} }
       /* v515 (Giacomo: «al cinema l'avatar scende dentro l'edificio»): fra
@@ -87999,12 +88013,18 @@ function tlAutoPullOver(tc,why){
       if(why==="drop"||why==="pickup"){ const x=cx+nx*side*(hw+0.95), z=cz+nz*side*(hw+0.95);
         try{ if(insideSolid(x,z,0.45)) return false; }catch(e){} }
       return true; };
-    for(const o of [2.4,2.0,1.6,1.2,0.9]){ off=o; if(free(o)) break; } }
+    /* 23 dic sera (Giacomo: «gli spostamenti laterali sono troppo bruschi e innaturali»): accostava 2,4 m di lato in soli 4 m di strada,
+       scivolando come un granchio. Se davanti c'e' posto (strada dritta, nessuna auto) si accosta in 8 o 6 m */
+    const room=F=>{ try{ if(tc.loop){ const a=carLoopPos(tc,tc.s+F), b=carLoopPos(tc,tc.s+F+3); if(Math.abs(tlAngTo(0,Math.atan2(b[0]-a[0],b[1]-a[1])-h))>0.12) return false; }
+        return !_trafficCars.some(o=>{ if(o===tc||!o.root) return false; const dx=o.root.position.x-x0, dz=o.root.position.z-z0, a=dx*fx+dz*fz, l=(dx*nx+dz*nz)*side; return a>0 && a<F+6.5 && l>-2 && l<4.6; }); }catch(e){ return false; } };
+    const Fs=[8,6].filter(room).concat(4);
+    out: for(const o of [2.4,2.0,1.6,1.2,0.9]) for(const F of Fs){ off=o; fw=F; if(free(o,F) && (F===4 || free(o*0.5,F*0.5))) break out; } }
+  const T=1400+fw*230; let u0=0;
   const ob=scene.onBeforeRenderObservable.add(()=>{
-    const q=Math.min(1,(performance.now()-t0)/1800), u=q*q*(3-2*q);
-    root.position.x=x0+fx*4*u+nx*side*off*u; root.position.z=z0+fz*4*u+nz*side*off*u;
-    root.rotation.y=h+TRAFFIC_YAW+side*0.3*Math.sin(q*Math.PI);
-    tc.cv=(1-q)*2.5;
+    const q=Math.min(1,(performance.now()-t0)/T), u=q*q*(3-2*q), w=u*u*u*(10+u*(-15+6*u));      // avanti u, di lato w: una S che parte e arriva dritta
+    root.position.x=x0+fx*fw*u+nx*side*off*w; root.position.z=z0+fz*fw*u+nz*side*off*w;
+    root.rotation.y=h+TRAFFIC_YAW+side*Math.min(0.5,Math.atan(30*u*u*(1-u)*(1-u)*off/fw));      // il muso segue la strada che fa davvero
+    { const ds=fw*(u-u0); u0=u; tc.cv=ds/Math.max(0.001,engine.getDeltaTime()/1000)/TRAFFIC_SPEED; if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,ds/W.wheels[0].r)*W.sgn; W.wheels.forEach(o=>{ o.piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/o.r)); }); } }
     if(q>=1){ scene.onBeforeRenderObservable.remove(ob); tc.cv=0;
       /* fuori dalla corsia: ora puo' uscire dal traffico */
       const k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
@@ -91974,7 +91994,7 @@ function _rvTick(){
   const tv=target/3.6, dv=tv-RIVER.v, v0=RIVER.v; RIVER.v+=Math.max(-(arrB||bendB?11:7)*dt,Math.min((RIVER.boostT>0?10:3.6)*dt,dv));
   if((arrB||bendB) && dt>0 && (v0-RIVER.v)/dt>6.5 && RIVER.v>6){ try{ SFX.screech(Math.min(1,RIVER.v/22)); }catch(e){} }   // come in citta' in beast mode
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
-  RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
+  RIVER.laneO=_latStep(RIVER.latS||(RIVER.latS={}),RIVER.laneO,RIVER.laneT,RIVER.laneT<RIVER.laneO?(RIVER.laneK||3):3.2,dt);      // una corsia in ~3 s, come un'auto vera
   tc.cv=RIVER.v/TRAFFIC_SPEED; AUTO.kmh=Math.round(RIVER.v*3.6); rvRaceTick(dt);
   if(tc.wh){ const W=tc.wh; W.ang+=Math.min(WHEEL_STEP,RIVER.v*dt/W.wheels[0].r)*W.sgn;
     for(let q=0;q<W.wheels.length;q++){ W.wheels[q].piv.rotationQuaternion=BABYLON.Quaternion.RotationAxis(W.axis,W.ang*(W.wheels[0].r/W.wheels[q].r)); } }       // v660c: le ruote girano come in citta'
@@ -92414,7 +92434,7 @@ function _htPlayerStep(sMe,want){
      che si sposta (lontano dal parcheggio); al parcheggio si cede solo a chi sta davvero imboccando l'ingresso. */
   if(sf.l && sf.l.g<Math.max(200,60+Math.pow(Math.max(0,pe.v-sf.l.o.v),2)/4) && sf.l.o.v*3.6+5<want && Math.abs(RIVER.laneO-RIVER.laneT)<0.2 && HT.pcd<=0 && pe.s<T-450){
     const cur=Math.round(RIVER.laneT); let done=false;
-    for(const l of [cur-1,cur+1]){ if(l>=0 && l<=3 && _htFreeL(pe,l,L)){ RIVER.laneT=l; RIVER.pass=true; HT.pcd=1.5; done=true; try{ toast("\u{1F697} Overtaking! · Sorpasso!",1600); }catch(e){} break; } }
+    for(const l of [cur-1,cur+1]){ if(l>=0 && l<=3 && _htFreeL(pe,l,L)){ RIVER.laneT=l; RIVER.pass=true; HT.pcd=1.5; done=true; RIVER.laneK=Math.max(1.9,Math.min(3,0.5*sf.l.g/Math.max(1,pe.v-sf.l.o.v))); try{ toast("\u{1F697} Overtaking! · Sorpasso!",1600); }catch(e){} break; } }
     if(!done){ const o=sf.l.o; if(o && o.mode==="road" && o.s<T-450 && Math.abs(o.lo-o.lt)<0.15){ const oc=Math.round(o.lt);
         for(const l of [oc+1,oc-1]){ if(l>=0 && l<=3 && Math.abs(l-RIVER.laneT)>0.9 && _htFreeL(o,l,L)){ o.lt=l; o.lcT=_htR(4,7); HT.pcd=0.8; break; } } } } }
   /* negli ultimi 1500 m le NPC che vanno a parcheggiare si mettono in coda nelle corsie 2-3: il giocatore passa in corsia 1
