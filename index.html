@@ -67229,6 +67229,7 @@ scene.onPointerObservable.add(pi=>{
   if(typeof _dlgOpen==="function" && _dlgOpen()){              // v301: col popup aperto il tocco sullo schermo non fa camminare (si gira solo la visuale)
     try{ _dlgOkAdvance(); }catch(e){}                          // ...ma un messaggio con il solo OK va avanti (vedi okSolo)
     return; }
+  if(typeof RV_FIT!=="undefined" && RV_FIT.on){ rvFitTapHint(); return; }   // 23 dic: durante il workout un tocco (per girare la visuale) non fa scendere dall'attrezzo
   const pick=scene.pick(scene.pointerX,scene.pointerY);
   const doorTap=maxD=>{ try{ const p2=scene.pick(scene.pointerX,scene.pointerY,m=>m.__doorTap===true && m.isEnabled() && !!m.__inter && m.__inter.enabled && m.__inter.area===area);
       if(p2 && p2.hit && p2.distance<=maxD) return p2.pickedMesh.__inter; }catch(e){} return null; };
@@ -68332,6 +68333,9 @@ scene.registerBeforeRender(()=>{
   if(stickVec.x||stickVec.y){mx+=fwd.x*(-stickVec.y)+right.x*stickVec.x; mz+=fwd.z*(-stickVec.y)+right.z*stickVec.x;}
   }
   if(FK.aim){ mx=0; mz=0; moveTarget=null; pendingInteract=null; }          // ⚽ in mira: si sta fermi sul dischetto
+  /* 23 dic (Giacomo: «il workout s'interrompe, non arriva ai 15 secondi»): vedi rvFitHold */
+  if(typeof RV_FIT!=="undefined" && RV_FIT.on){ moveTarget=null; pendingInteract=null;
+    if(rvFitHold(mx,mz)){ mx=0; mz=0; } else rvFitStop(false); }
   const len=Math.hypot(mx,mz); let kbMove=false;
   const runWant=!!((keys["shift"]||keys["shiftleft"]||keys["shiftright"])||touchRunHeld||stickRunning());
   /* v589: a energia (o fame) zero non si corre — mai con una quest in corso (Needs.canRun) */
@@ -68395,7 +68399,6 @@ scene.registerBeforeRender(()=>{
   Needs.run=!!(running && (kbMove||tgtMove));      // v589: per i metri di corsa (Needs.tick)
   /* 💃 chi balla e poi cammina smette di ballare (vedi PDANCE) */
   if(PDANCE.on && (kbMove||moveTarget)) danceStop();
-  if(typeof RV_FIT!=="undefined" && RV_FIT.on && (kbMove||moveTarget)) rvFitStop(false);    // 🏋️ v662: camminando si scende dall'attrezzo
   if(!FK.aim) playAvatarAnim(RIDE.on ? IDLE_ANIM      // in sella le gambe stanno ferme: va la tavola (⚽ in mira decide la punizione)
     : (kbMove||moveTarget) ? (running&&(kbMove||tgtMove)?"Run":"Walk") : (PDANCE.on?PDANCE.anim:((typeof RV_FIT!=="undefined"&&RV_FIT.on)?RV_FIT.anim:(_cyMeGes()?"Interact":IDLE_ANIM))));   // 🎤 v545: rappa nel cypher
   // CINEMA: l\u0027avatar segue il dislivello (sale sulle gradinate, non sprofonda)
@@ -89532,10 +89535,10 @@ function _rvFitness(W,hE,rx,rz,fx,fz,solid,rect,RM){
      lo occupa: la P dice chi lo sta usando e si aspetta. Vedi rvFitWho. */
   RV_FIT.walkers.forEach((aw,i)=>{ const spot=aw.spot=P(aw.a,aw.b+0.02); aw.hE=hE;
     aw.inter=addInteract({ id:"rv_airwalker"+(i?"2":""), label:"Air walker", area:"town", radius:1.9, prio:2, pos:()=>new BABYLON.Vector3(spot.x,0,spot.z),
-      prompt:()=>{ const o=rvFitWho(aw); if(o && o.k==="me") return '\u{1F3C3} Walk to stop';
+      prompt:()=>{ const o=rvFitWho(aw); if(o && o.k==="me") return '\u{1F3C3} Press <b>P</b> or walk to stop';
         if(o) return '\u23F3 <b>'+o.name+'</b> is using this air walker: wait until '+o.pr;
         return '\u{1F3C3} Press <b>P</b> to <b>work out</b> on the air walker'; },
-      interact:()=>{ const o=rvFitWho(aw); if(o && o.k==="me"){ rvFitStop(false); return; }
+      interact:()=>{ const o=rvFitWho(aw); if(o && o.k==="me"){ if(performance.now()-RV_FIT.t0>1200) rvFitStop(false); return; }   /* un doppio P per sbaglio non fa scendere */
         if(o){ toast('\u23F3 '+o.name+' is using this air walker. Wait until '+o.pr+'!',2600); return; }
         if(RV_FIT.on) rvFitStop(false);
         rvFitStart(aw,spot,hE); } }); });
@@ -89586,9 +89589,23 @@ function rvFitStart(aw,spot,hE){
   try{ standUpAll(); }catch(e){}
   moveTarget=null; pendingInteract=null;
   player.position.x=spot.x; player.position.z=spot.z; player.rotation.y=hE;
-  RV_FIT.on=true; RV_FIT.t=0; RV_FIT.n=-1; RV_FIT.cur=aw; RV_FIT.baseY=avatarRoot.position.y; avatarRoot.position.y=RV_FIT.baseY+0.24;
+  RV_FIT.on=true; RV_FIT.t0=RV_FIT.last=performance.now(); RV_FIT.armed=false; RV_FIT.pushT=0; RV_FIT.t=0; RV_FIT.n=-1; RV_FIT.cur=aw; RV_FIT.baseY=avatarRoot.position.y; avatarRoot.position.y=RV_FIT.baseY+0.24;
   try{ TTS.say("Ready, steady, go!",{ gender:"f" }); }catch(e){}
-  toast("\u{1F3C3} Air walker: 15 seconds! (walk to stop)",2400); }
+  toast("\u{1F3C3} Air walker: 15 seconds! (P or walk to stop)",2400); }
+/* 23 dic (Giacomo: «il workout s'interrompe, non arriva ai 15 secondi!»). Tre cause, provate una per una:
+   1) un tocco o un clic sullo schermo (anche solo per girare la visuale) valeva «cammina li'» e faceva scendere;
+   2) chi arrivava camminando e premeva P coi tasti (o la levetta) ancora giu' scendeva al fotogramma dopo;
+   3) il cronometro contava al massimo 0,05 s per fotogramma: a 5-10 fps i 15 secondi ne duravano 30 o 60.
+   Ora: i tocchi non contano; il passo tenuto dall'arrivo non conta finche' non lo si lascia, e poi si scende solo
+   camminando per un terzo di secondo; il tempo e' quello vero (rvFitTick). true = si resta sull'attrezzo. */
+function rvFitHold(mx,mz){
+  const now=performance.now();
+  if(Math.hypot(mx,mz)<0.05){ RV_FIT.armed=true; RV_FIT.pushT=0; return true; }
+  if(!RV_FIT.armed) return true;
+  if(!RV_FIT.pushT){ RV_FIT.pushT=now; return true; }
+  return now-RV_FIT.pushT<330; }
+function rvFitTapHint(){ const now=performance.now(); if(now<(RV_FIT.hintT||0)) return; RV_FIT.hintT=now+6000;
+  toast("\u{1F4AA} Keep going! (P or walk to stop) · Continua! P o cammina per scendere",2200); }
 function rvFitStop(done){
   if(!RV_FIT.on) return; RV_FIT.on=false;
   if(avatarRoot && RV_FIT.baseY!=null) avatarRoot.position.y=RV_FIT.baseY;
@@ -89727,7 +89744,8 @@ function rvFitTick(){
     if(!on){ w.legs[0].rotation.x*=0.9; w.legs[1].rotation.x*=0.9; return; }
     w.legs[0].rotation.x=sw; w.legs[1].rotation.x=-sw; });
   if(!RV_FIT.on) return;
-  RV_FIT.t+=dt; const s=Math.floor(RV_FIT.t);
+  { const pn=performance.now(); RV_FIT.t+=Math.min(1,Math.max(0,(pn-(RV_FIT.last||pn))/1000)); RV_FIT.last=pn; }   // il tempo vero (max 1 s: scheda nascosta)
+  const s=Math.floor(RV_FIT.t);
   if(s!==RV_FIT.n && s>=1 && s<=15){ RV_FIT.n=s; if(s%3===0||s>=13){ try{ TTS.say(RV_NUM[s-1]+"!",{ gender:"f" }); }catch(e){} } }
   if(RV_FIT.t>=RV_FIT.dur) rvFitStop(true); }
 /* I PASSANTI DEL FIUME: chi corre e chi passeggia lungo la passeggiata (e uno sul pier). Sono pedoni come quelli di
