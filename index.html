@@ -88814,6 +88814,41 @@ CUSTOM_FRAGMENT_UPDATE_DIFFUSE:
 "  baseColor.rgb=mix(baseColor.rgb,vec3(0.92,0.93,0.91),clamp(foam,0.0,0.9)); }\n"+
 "#endif\n" }; }
 }
+/* 23 dic: le onde del battello (RVW, modulo delle attrazioni) entrano nel materiale del fiume: piegano la normale, quindi
+   riflessi e luccichii del sole si muovono con loro, e portano la schiuma. Un campionamento solo, e solo dentro la griglia. */
+class RvWakePlugin extends BABYLON.MaterialPluginBase{
+  constructor(material){ super(material,"RvWake",215,{RVWAKE:false}); this._enable(true); }
+  getClassName(){ return "RvWakePlugin"; }
+  prepareDefines(defines){ defines.RVWAKE=true; }
+  getSamplers(samplers){ samplers.push("wkT"); }
+  getUniforms(){ return { ubo:[{name:"wkE",size:4,type:"vec4"},{name:"wkS",size:4,type:"vec4"}], fragment:"#ifdef RVWAKE\nuniform vec4 wkE;uniform vec4 wkS;\n#endif" }; }
+  bindForSubMesh(ubo){ const W=RVW; ubo.updateFloat4("wkE",W.ex||0,W.ez||0,W.ec==null?1:W.ec,W.es||0); ubo.updateFloat4("wkS",W.NX*W.D,W.NZ*W.D,W.on?1:0,W.t||0); ubo.setTexture("wkT",rvwTex()); }
+  getCustomCode(shaderType){ if(shaderType!=="fragment") return null;
+    return {
+CUSTOM_FRAGMENT_DEFINITIONS:`#ifdef RVWAKE
+uniform sampler2D wkT;
+float wkH(vec2 p){ vec3 q=fract(vec3(p.xyx)*0.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+float wkN(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(wkH(i),wkH(i+vec2(1.0,0.0)),f.x),mix(wkH(i+vec2(0.0,1.0)),wkH(i+vec2(1.0,1.0)),f.x),f.y); }
+#endif`,
+CUSTOM_FRAGMENT_BEFORE_LIGHTS:`float wkF=0.0; float wkL=0.0; float wkB=1.0;
+#ifdef RVWAKE
+if(wkS.z>0.5){ vec2 kd=vPositionW.xz-wkE.xy; vec2 kp=vec2(kd.x*wkE.z-kd.y*wkE.w,kd.x*wkE.w+kd.y*wkE.z); vec2 ku=kp/wkS.xy;
+  if(ku.x>0.0 && ku.x<1.0 && ku.y>0.0 && ku.y<1.0){
+    vec4 kw=texture2D(wkT,ku); vec2 kg=(kw.rg-0.502)*2.0; float kh=(kw.a-0.502)*2.0;
+    normalW=normalize(normalW-0.85*vec3(kg.x*wkE.z+kg.y*wkE.w,0.0,-kg.x*wkE.w+kg.y*wkE.z));
+    wkL=clamp(kh*0.35+dot(kg,vec2(0.62,0.70))*1.1,-0.55,0.45);
+    vec2 kq=kp+vec2(0.12*sin(wkS.w*1.3+kp.y*2.0),0.12*sin(wkS.w*1.1+kp.x*2.3));
+    float kn=0.55*wkN(kq*2.3)+0.30*wkN(kq*6.1+7.0)+0.15*wkN(kq*15.0+3.0);
+    float kr=1.0-abs(2.0*wkN(kq*3.7+vec2(11.0,wkS.w*0.35))-1.0), ks=1.0-abs(2.0*wkN(kq*8.3-vec2(wkS.w*0.3,5.0))-1.0);
+    float lace=smoothstep(0.62,0.96,max(kr,ks*0.96));                    /* i fili di schiuma fra una bolla e l'altra */
+    float thick=smoothstep(kn+0.05,kn+0.55,kw.b*1.35), thin=smoothstep(0.03,0.40,kw.b)*lace;
+    wkF=clamp(max(thick,thin*0.85),0.0,1.0); wkB=0.92+0.45*kn+0.25*lace;
+    normalW=normalize(mix(normalW,vec3(0.0,1.0,0.0),wkF*0.7)); } }
+#endif`,
+CUSTOM_FRAGMENT_BEFORE_FOG:`#ifdef RVWAKE
+if(wkF>0.0 || wkL!=0.0){ color.rgb*=1.0+wkL; color.rgb=mix(color.rgb,vec3(0.86,0.97,1.04)*wkB*clamp(diffuseBase,0.0,1.15),wkF*0.88); color.a=mix(color.a,1.0,wkF); }
+#endif` }; }
+}
 function _rvSwashOn(Z,mats){
   const S=RV_SWASH; S.E=[Z.E[0],Z.E[1]]; S.c=Math.cos(Z.hE); S.s=Math.sin(Z.hE);
   mats.forEach(m=>{ if(m && !m.__swash) m.__swash=new RvSwashPlugin(m); });
@@ -89168,6 +89203,7 @@ function _rvZone(){
      chilometri e la nebbia (si spegne a ~310 m) li vela fino all'orizzonte. Si cammina solo nella zona di prima. */
   const HZA=3000;
   if(lakeM.bumpTexture){ lakeM.bumpTexture.uScale=2*HZA/3.2; lakeM.bumpTexture.vScale=65/3.2; }
+  try{ lakeM.__wake=new RvWakePlugin(lakeM); }catch(e){ console.warn("[river] onde",e); }
   const wat=rect("rzWater",-HZA,HZA,WAT_B0,WAT_B1,-0.28,lakeM,2*HZA,65,false); wat.alphaIndex=2; wat.receiveShadows=true;   // 21 dic: anche le ombre delle nuvole passano sul fiume
   { const dm=new BABYLON.StandardMaterial("rvDeep",scene); dm.diffuseColor=BABYLON.Color3.FromHexString("#1f5f88"); dm.specularColor=new BABYLON.Color3(0,0,0); dm.backFaceCulling=false;
     rect("rzDeep",-HZA,HZA,WAT_B0,WAT_B1,-1.1,dm,10,10,false); }
@@ -111300,19 +111336,58 @@ function rvaBoatHull(){
       for(let i=0;i<=16;i++) K.ball("lamp",0.09,s*1.9,D+H-0.09-0.05*Math.sin(Math.PI*((i*0.25)%1)),z0+0.1+(z1-z0-0.2)*i/16); }); }
   RVA.hull=K.flush("hull",{ always:true, recv:true }); if(RVA.hull.glass) RVA.hull.glass.alphaIndex=6;
   rvaWake(); }
-/* la scia: due baffi di schiuma dalla prua e il ribollire dell'elica, che compaiono con la velocita' */
+/* 23 dic (Giacomo: «quando arriva e quando si muove deve formare delle ondine come nella realta', ora sembra scivolare»).
+   Prima la scia era un disegno incollato alla barca. Ora l'acqua attorno e' simulata: una griglia ferma nel fiume (celle da
+   28 cm, 67 x 38 m) dove lo scafo sposta l'acqua che occupa; le onde lunghe corrono piu' delle corte, come in un fiume
+   vero (per questo prima di ogni passo l'altezza si sfuma: W.g), e dietro la barca si apre il ventaglio di creste. La V di prua, le onde di poppa, i cerchi quando rallenta e
+   quelle che vanno verso il pier quando accosta vengono da sole, e restano nell'acqua dopo che la barca e' passata.
+   La schiuma e' un secondo strato: prua, elica, eliche di manovra. Tutto finisce in una texture sopra l'acqua. */
+var RVW={ NX:240, NZ:136, D:0.28, C:4.7, AL:0.41, K:0.55, GAIN:4.5, i0:null, k0:0, acc:0, en:0 };
 function rvaWake(){
-  const dt=new BABYLON.DynamicTexture("rva_wakeT",{width:512,height:1024},scene,true), c=dt.getContext(), rnd=_seedRand("rva-wake"); c.clearRect(0,0,512,1024);
-  /* fondo: due nastri morbidi che si aprono a V e la striscia chiara dell'elica; sopra, la schiuma a chiazze */
-  for(let y=0;y<1024;y+=2){ const v=y/1024, w=46+v*180, th=16+v*46; [-1,1].forEach(s=>{ const x=256+s*w, g=c.createLinearGradient(x-th,0,x+th,0), a=0.62*Math.pow(1-v,1.1)*Math.min(1,v*16); g.addColorStop(0,"rgba(255,255,255,0)"); g.addColorStop(0.5,"rgba(255,255,255,"+a.toFixed(3)+")"); g.addColorStop(1,"rgba(255,255,255,0)"); c.fillStyle=g; c.fillRect(x-th,y,2*th,2); });
-    if(v>0.44){ const u=(v-0.44)/0.56, tw=60+u*50, a=0.75*Math.pow(1-u,1.2)*Math.min(1,u*20), g=c.createLinearGradient(256-tw,0,256+tw,0); g.addColorStop(0,"rgba(255,255,255,0)"); g.addColorStop(0.3,"rgba(240,250,255,"+a.toFixed(3)+")"); g.addColorStop(0.7,"rgba(240,250,255,"+a.toFixed(3)+")"); g.addColorStop(1,"rgba(255,255,255,0)"); c.fillStyle=g; c.fillRect(256-tw,y,2*tw,2); } }
-  for(let i=0;i<4200;i++){ const v=rnd(), y=v*1024, k=rnd(); let x, al;
-    if(k<0.6){ const s=rnd()<0.5?-1:1; x=256+s*(46+v*180)+(rnd()+rnd()-1)*(14+v*40); al=(1-v)*Math.min(1,v*14); }
-    else { x=256+(rnd()+rnd()-1)*(56+v*50); al=v>0.44?1-(v-0.44)/0.56:0; }
-    const r0=1.5+rnd()*rnd()*9; c.fillStyle="rgba(255,255,255,"+(al*(0.35+rnd()*0.65)).toFixed(3)+")"; c.beginPath(); c.ellipse(x,y,r0,r0*0.55,rnd()*3,0,7); c.fill(); }
-  c.globalCompositeOperation="destination-out"; for(let i=0;i<900;i++){ const r0=2+rnd()*9; c.fillStyle="rgba(0,0,0,"+(0.25+rnd()*0.5).toFixed(2)+")"; c.beginPath(); c.ellipse(rnd()*512,rnd()*1024,r0,r0*0.5,rnd()*3,0,7); c.fill(); } c.globalCompositeOperation="source-over";
-  dt.hasAlpha=true; dt.update(); const m=new BABYLON.StandardMaterial("rva_wakeM",scene); m.diffuseTexture=dt; m.useAlphaFromDiffuseTexture=true; m.emissiveColor=new BABYLON.Color3(0.42,0.45,0.46); m.specularColor=BABYLON.Color3.Black(); m.backFaceCulling=false; m.zOffset=-2;
-  const p=RVA.wake=BABYLON.MeshBuilder.CreateGround("rva_wake",{width:11,height:24},scene); p.material=m; p.parent=RVA.bg; p.position.set(0,0.035,-5.0); p.alphaIndex=4; p.isPickable=false; p.visibility=0; p.setEnabled(false); }
+  const W=RVW, n=W.NX*W.NZ, F=()=>new Float32Array(n);
+  W.h=F(); W.v=F(); W.g=F(); W.f=F(); W.f2=F(); W.p=F(); W.tmp=F(); W.edge=F();
+  for(let k=0;k<W.NZ;k++) for(let i=0;i<W.NX;i++){ const e=Math.min(i,W.NX-1-i,k,W.NZ-1-k)/16; W.edge[k*W.NX+i]=Math.max(0,Math.min(1,e-0.1)); }
+  W.hb=new Float32Array(160); for(let q=0;q<160;q++) W.hb[q]=rvaHB(-7.5+15.08*q/159);
+  RVA.wake=true; rvwTex(); }
+/* pendenza (rosso e verde), schiuma (blu), altezza (trasparenza): le legge RvWakePlugin nel materiale del fiume */
+function rvwTex(){ const W=RVW; if(!W.tx){ const n=W.NX*W.NZ*4; W.px=new Uint8Array(n); for(let q=0;q<n;q+=4){ W.px[q]=W.px[q+1]=W.px[q+3]=128; }
+    const T=W.tx=new BABYLON.RawTexture(W.px,W.NX,W.NZ,BABYLON.Engine.TEXTUREFORMAT_RGBA,scene,false,false,BABYLON.Texture.BILINEAR_SAMPLINGMODE); T.wrapU=T.wrapV=BABYLON.Texture.CLAMP_ADDRESSMODE; } return W.tx; }
+/* la griglia segue la barca a scatti di celle intere: le onde restano dove sono */
+function rvaWaveMove(ci,ck){ const W=RVW, NX=W.NX, NZ=W.NZ; if(W.i0==null || Math.abs(ci-W.i0)>=NX || Math.abs(ck-W.k0)>=NZ){ [W.h,W.v,W.f,W.p].forEach(A=>A.fill(0)); W.fresh=true; }
+  else { const di=ci-W.i0, dk=ck-W.k0; if(Math.abs(di)<8 && Math.abs(dk)<8) return;
+    [W.h,W.v,W.f,W.p].forEach(A=>{ const B=W.tmp; B.fill(0); const x0=Math.max(0,-di), x1=Math.min(NX,NX-di); for(let k=Math.max(0,-dk);k<Math.min(NZ,NZ-dk);k++){ const o=(k+dk)*NX+di; B.set(A.subarray(o+x0,o+x1),k*NX+x0); } A.set(B); }); }
+  W.i0=ci; W.k0=ck; const p=RVA.Z.W(ci*W.D,ck*W.D); W.ex=p.x; W.ez=p.z; W.ec=Math.cos(RVA.Z.hE); W.es=Math.sin(RVA.Z.hE); }
+function rvaWaves(dt){
+  const W=RVW, B=RVA.boat, g=RVA.bg; if(!RVA.wake) return; const far=rvaFar2(g.position), on=far<230 && (B.st!=="dock" || W.en>0.01 || far<70);
+  W.on=on; if(!on){ W.i0=null; W.en=0; return; }
+  W.acc=Math.min(0.1,W.acc+dt); const st=1/30; if(W.acc<st) return;
+  const Z=RVA.Z, NX=W.NX, NZ=W.NZ, D=W.D, o=Z.W(0,0), ce=Math.cos(Z.hE), se=Math.sin(Z.hE), dx=g.position.x-o.x, dz=g.position.z-o.z, a=dx*ce-dz*se, b=dx*se+dz*ce, r=g.rotation.y-Z.hE, cr=Math.cos(r), sr=Math.sin(r), back=B.st==="dock"?0:14*Math.min(1,B.v/3);
+  rvaWaveMove(Math.round((a-sr*back)/D-NX/2),Math.round((b-cr*back)/D-NZ/2));
+  const h=W.h, v=W.v, f=W.f, p=W.p, x0=a-W.i0*D, z0=b-W.k0*D;                      // la barca, in metri dentro la griglia
+  let n=0; while(W.acc>=st && n<3){ W.acc-=st; n++; }
+  const t=performance.now()/1000, crab=B.st!=="dock" && B.P && (B.s<B.P.l0+4 || B.s>B.P.tot-B.P.l1-4), sp=B.v, slow=1+2.2*(1-Math.min(1,sp/3)), bob=0.006*Math.sin(t*2.6)+0.005*Math.sin(t*3.9+1);      // slow: piano si vede lo stesso l'onda che si allarga
+  /* l'acqua spostata: quanto scafo c'e' in ogni cella adesso, meno quanto ce n'era prima */
+  const i0=Math.max(2,Math.floor((x0-10.5)/D)), i1=Math.min(NX-3,Math.ceil((x0+10.5)/D)), k0=Math.max(2,Math.floor((z0-10.5)/D)), k1=Math.min(NZ-3,Math.ceil((z0+10.5)/D)), first=W.fresh; W.fresh=false;
+  for(let k=k0;k<=k1;k++) for(let i=i0;i<=i1;i++){ const q=k*NX+i, ex=i*D-x0, ez=k*D-z0, lx=Math.abs(ex*cr-ez*sr), lz=ex*sr+ez*cr; let u=0, side=9;
+      if(lz>-8.4 && lz<8.4){ const hw=W.hb[Math.max(0,Math.min(159,((lz+7.5)/15.08*159)|0))]; side=lx-hw; u=Math.min(1,Math.max(0,Math.min((hw+0.45-lx)/0.9,(lz+8.0)/0.9,(7.9-lz)/0.9))); }
+      if(!first){ const e=u-p[q]; if(e) v[q]+=e*W.K*slow; if(u>0.05 && u<0.95) v[q]+=bob; } p[q]=u;
+      if(sp>0.25 && !crab){ if(side>-0.3 && side<0.6 && lz>0.5) f[q]+=0.10*Math.min(1.4,sp/3)*(0.25+0.75*lz/7.5); if(lx<1.25 && lz>-9.6 && lz<-7.3) f[q]+=0.13*Math.min(1.3,sp/2.6)*(1-lx/1.5); }
+      else if(crab && sp>0.1){ if(side>-0.2 && side<0.9 && Math.abs(Math.abs(lz)-4.6)<1.0) f[q]+=0.05; if(lx<1 && lz>-9 && lz<-7.4) f[q]+=0.05; } }
+  /* le onde: la superficie tira verso la media dei vicini; si smorzano piano, ai bordi della griglia subito */
+  const c2=W.C*W.C/(D*D)*st, E=W.edge; let en=0;
+  for(let s=0;s<n;s++){
+    const g1=W.g, al=W.AL, be=1-al;
+    for(let k=0;k<NZ;k++){ const o=k*NX; let y=h[o]; for(let q=o;q<o+NX;q++) g1[q]=y=al*h[q]+be*y; for(let q=o+NX-1;q>=o;q--) g1[q]=y=al*g1[q]+be*y; }
+    for(let q=NX;q<g1.length;q++) g1[q]=al*g1[q]+be*g1[q-NX]; for(let q=g1.length-NX-1;q>=0;q--) g1[q]=al*g1[q]+be*g1[q+NX];
+    for(let k=1;k<NZ-1;k++) for(let q=k*NX+1,e=k*NX+NX-1;q<e;q++) v[q]=(v[q]+(g1[q-1]+g1[q+1]+g1[q-NX]+g1[q+NX]-4*g1[q])*c2)*(0.9955-0.10*(1-E[q]));
+    for(let q=NX;q<h.length-NX;q++) h[q]=(h[q]+v[q]*st)*0.9992;
+    const G=W.f2; for(let k=1;k<NZ-1;k++) for(let q=k*NX+1,e=k*NX+NX-1;q<e;q++) G[q]=(f[q]*0.92+(f[q-1]+f[q+1]+f[q-NX]+f[q+NX])*0.02)*0.984; W.f2=f; W.f=G; f.set(G); W.f=f; W.f2=G; }
+  /* per il materiale: pendenze, schiuma e altezza, ognuna in un canale */
+  const px=W.px, KG=W.GAIN*127, KH=W.GAIN*40; W.t=t%3600;
+  for(let k=1;k<NZ-1;k++) for(let i=1,q=k*NX+1,o4=q*4;i<NX-1;i++,q++,o4+=4){ const e=E[q], sx=(h[q+1]-h[q-1])*KG*e, sz=(h[q+NX]-h[q-NX])*KG*e, y=h[q]*KH*e, m=Math.abs(sx)+Math.abs(sz); if(m>en) en=m;
+    px[o4]=sx>127?255:(sx<-127?1:128+sx); px[o4+1]=sz>127?255:(sz<-127?1:128+sz); px[o4+2]=f[q]>1?255:f[q]*255; px[o4+3]=y>127?255:(y<-127?1:128+y); }
+  en/=127;
+  W.en=en; W.tx.update(px); }
 function rvaBoatInside(){
   const D=RVA_B.DECK, K=rvaKit(RVA.bg);
   RVA_SEATZ.forEach(z=>[-1,1].forEach(s=>{ const x=s*1.24; for(let i=0;i<4;i++) K.box("wood",1.2,0.035,0.095,x,D+0.445,z-0.16+i*0.11); for(let i=0;i<3;i++) K.box("wood",1.2,0.09,0.03,x,D+0.60+i*0.13,z-0.24-i*0.025,-0.18);
@@ -111542,8 +111617,8 @@ function rvaBoatTick(dt){
     if(B.s>=P.tot-0.02){ B.s=0; B.st="dock"; B.dw=0; B.v=0; const mine=RVA.ride==="boat"; if(mine) rvaBoatEnd(); rvaUnload(mine?2.4:0.6); } }
   const P=rvaBoatPath(), p=busPathAt(P,B.s), a=busPathAt(P,Math.min(P.tot-P.l1,B.s+3)), b=busPathAt(P,Math.max(P.l0,B.s-3)); let h=(B.st==="dock"||B.s<=P.l0+0.05||B.s>=P.tot-P.l1-0.05)?RVA.Z.hE:Math.atan2(a.x-b.x,a.z-b.z);
   B.h=B.h==null?h:tlAngTo(B.h,h); const h0=g.rotation.y; g.rotation.y=B.h; let dh=tlAngTo(0,B.h-h0); B.roll=(B.roll||0)+((Math.max(-0.05,Math.min(0.05,dh/Math.max(dt,1e-3)*0.28)))-(B.roll||0))*Math.min(1,dt*1.5);
-  g.position.set(p.x,RVA_B.WY+0.022*Math.sin(t*0.9)+0.012*Math.sin(t*1.7+1),p.z); g.rotation.x=0.006*Math.sin(t*0.7)-B.v*0.0035; g.rotation.z=0.010*Math.sin(t*0.55)+B.roll; g.computeWorldMatrix(true);
-  const k=Math.min(1,B.v/RVA_B.V); if(RVA.wake){ const on=k>0.05; if(RVA.wake.isEnabled(false)!==on) RVA.wake.setEnabled(on); RVA.wake.visibility=0.85*k; RVA.wake.scaling.set(0.8+0.2*k,1,0.55+0.45*k); RVA.wake.position.z=5.6-12*(0.55+0.45*k); }
+  g.position.set(p.x,RVA_B.WY+0.022*Math.sin(t*0.9)+0.012*Math.sin(t*1.7+1)+0.006*B.v*Math.sin(t*2.3),p.z); g.rotation.x=0.006*Math.sin(t*0.7)-B.v*0.0035+0.0014*B.v*Math.sin(t*2.3+1.2); g.rotation.z=0.010*Math.sin(t*0.55)+B.roll; g.computeWorldMatrix(true);
+  rvaWaves(dt);
   if(RVA.flag && rvaFar2(g.position)<60){ const F=RVA.flag, q=F.p.slice(); for(let i=0;i<q.length;i+=3){ const u=(q[i]+0.55)/1.1; q[i+1]=0.09*u*Math.sin(u*6-t*7); } F.m.updateVerticesData("position",q); }
   const op=RVA.ride==="boat"&&(RVA.st==="in"||RVA.st==="out"); if(RVA.gate){ const y=op?-1.75:0; RVA.gate.rotation.y+=(y-RVA.gate.rotation.y)*Math.min(1,dt*4); if(RVA.plank) RVA.plank.setEnabled(B.st==="dock"); } }
 function rvaFar2(p){ return Math.hypot(player.position.x-p.x,player.position.z-p.z); }
