@@ -95602,7 +95602,7 @@ function rapTick(dt){
   if(RAP.hold && now-RAP.holdT>16000) rapRelease();                             // il bus non aspetta per sempre
   /* si arriva: si alza e va alla porta, scende per primo */
   if(v.ride && v.saidNext && ["stand","ask","rap","toSeat","idle","seated"].indexOf(st)>=0 && !((st==="ask"||st==="rap") && !rapLate())){ rapToDoor(); return; }
-  rapGesture(now); if(RAP.turn>0) rapLook(dt);
+  rapGesture(now); if(st==="rap") rapClock(now); if(RAP.turn>0) rapLook(dt);
   if(st==="seated"){ c.position.copyFrom(rapL2W(RAP.q.l.x,RAP.q.l.y,RAP.q.l.z)); c.rotation.y=rapHead()+RAP.q.dry; return; }
   let done=false; const W=RAP.W; if(!W) return;
   if(W.k<W.pts.length) done=_vbStep(W,dt);
@@ -95666,45 +95666,71 @@ function rapMicMesh(){
   add(MB.CreateBox("rapMicS",{ width:0.007, height:0.018, depth:0.006 },scene),dark,0.03).position.z=0.0165;
   add(MB.CreateCylinder("rapMicP",{ diameter:0.0215, height:0.008, tessellation:18 },scene),gold,-0.113);
   return { root, ms, mats }; }
-/* le due pose: destra col microfono alla bocca, sinistra bassa (A) o in aria (B): rapGesture ci va avanti e indietro a tempo */
+/* 23 dic (Giacomo: «la mano che regge il mic e' troppo piegata e dovrebbe essere piu' in basso, senza rimanere cosi'
+   rigido»). La mano continua la linea dell'avambraccio (gomito basso, polso dritto), la griglia sta sotto la bocca e
+   quando ascolta il microfono scende al petto. Cinque pose intere (busto, braccia, mani): rapGesture passa dall'una
+   all'altra. side/fwd/twist = il busto; dn/out = microfono piu' in basso / piu' avanti; tilt = quanto e' in piedi;
+   lu/lf = braccio e avambraccio sinistri [giu'-su, avanti, in fuori]. */
+const RAP_POSE=[
+  { side:0.035, fwd:0.02, twist:0.05, dn:0.17, out:0.06, tilt:0.80, lu:[-1,0.05,0.16], lf:[-1,0.35,0.02] },        // ascolta
+  { side:-0.04, fwd:0.0, twist:-0.06, dn:0.20, out:0.05, tilt:0.86, lu:[-1,0.12,0.20], lf:[-0.75,0.75,-0.10] },
+  { side:0.05, fwd:0.05, twist:0.10, dn:0.0, out:0.0, tilt:0.62, lu:[-1,0.25,0.30], lf:[-0.10,0.95,0.05] },         // rappa
+  { side:-0.06, fwd:0.09, twist:-0.12, dn:0.015, out:0.0, tilt:0.56, lu:[-0.85,0.50,0.40], lf:[0.60,0.80,0.15] },
+  { side:0.03, fwd:-0.02, twist:0.16, dn:-0.005, out:0.01, tilt:0.68, lu:[-0.80,0.20,0.62], lf:[0.12,0.70,0.65] } ];
 function rapMicOn(){
   const n=RAP.n; if(!n || RAP.mic) return;
   try{
-    const V=BABYLON.Vector3, up=new V(0,1,0), root=n.holder, yaw=n.carrier.rotation.y, f=new V(Math.sin(yaw),0,Math.cos(yaw));
-    const H=_eatHandOf(root), pins=_restPinsFor(root,_CARRY_RE); if(!H || !pins.length || !_handBasis(H)) return;
+    const V=BABYLON.Vector3, up=new V(0,1,0), root=n.holder, yaw=n.carrier.rotation.y, f=new V(Math.sin(yaw),0,Math.cos(yaw)), rt=V.Cross(up,f);
+    const H=_eatHandOf(root), arms=_restPinsFor(root,_CARRY_RE); if(!H || !arms.length || !_handBasis(H)) return;
+    const body=_restPinsFor(root,/^(Abdomen|Torso|Chest|Neck)$/), pins=body.concat(arms), spine=body.filter(k=>/(^|_)(Abdomen|Torso)$/.test(k.tn.name)).map(k=>k.tn);
     n.carrier.computeWorldMatrix(true); _sitRefresh(n.carrier);
-    const hd=root.getDescendants(false).find(d=>/(^|_)Head$/.test(d.name)), cp=n.carrier.getAbsolutePosition(), hp=hd?_eatChain(hd):cp;
-    const mouth=new V(hp.x,cp.y+RAP.cr.h*RAP_MIC.h,hp.z).add(f.scale(RAP_MIC.f)), A=up.scale(0.74).subtract(f.scale(0.67)).normalize();
-    const grip=mouth.subtract(A.scale(0.115));
+    const hd=root.getDescendants(false).find(d=>/(^|_)Head$/.test(d.name)), cp=n.carrier.getAbsolutePosition();
     const saved=pins.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():null, p:k.tn.position.clone() }));
-    let mic=null;
-    const pose=g=>{
-      _applyPins(pins); _sitRefresh(root); const ik={}, sg=_palmSign(H);
-      const arm=(o,ctx)=>ik.R||(ik.R=(()=>{ const pn=V.Cross(o,A).normalize(), t=V.Dot(pn,f)>0?pn.scale(-1):pn;      // il palmo guarda verso di lui
-        ik.n=t; ik.d=o.scale(-1).add(up.scale(0.12)); ik.d=ik.d.subtract(A.scale(V.Dot(ik.d,A)*0.6)).normalize();
-        const w=grip.subtract(t.scale(0.032)).subtract(ik.d.scale(RAP_MIC.k)); return _eatIK(ctx.pU,ctx.l1,ctx.l2,w,o.scale(0.55).subtract(up)); })());
-      _armPose(root,pins.map(k=>k.tn),f,
-        (o,sd,ctx)=>sd==="R"?arm(o,ctx).e.subtract(ctx.pU):up.scale(-1).add(f.scale(0.25+0.35*g)).add(o.scale(0.28+0.12*g)),
-        (o,sd,ctx)=>{ if(sd==="R"){ const r=arm(o,ctx); return r.w.subtract(r.e); } return f.scale(0.95).add(up.scale(-0.25+0.85*g)).add(o.scale(-0.15+0.4*g)); },
-        (o,sd)=>sd==="R"?{ d:ik.d, n:ik.n.scale(sg) }:null);
-      _sitRefresh(root); const hb=_handBasis(H), gp=hb.c.add(ik.n.scale(0.028));
-      _wrapFingers(H,gp,A,()=>0.0155,0.008);
-      if(!mic){ mic=rapMicMesh(); const q=new BABYLON.Quaternion(); BABYLON.Quaternion.FromUnitVectorsToRef(up,A,q); mic.root.rotationQuaternion=q; mic.root.position.copyFrom(gp); mic.root.computeWorldMatrix(true); _eatChain(H); mic.root.setParent(H); }
-      /* le dita vere valgono anche per le mani omonime degli altri pezzi (la giacca ha il suo scheletro) */
-      const F={}; H.getDescendants(false).forEach(d=>{ if(d.rotationQuaternion) F[_boneKey(d.name)]=d.rotationQuaternion.clone(); });
-      return pins.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:(F[_boneKey(k.tn.name)]||k.tn.rotationQuaternion).clone() })); };
-    const P0=pose(0), P1=pose(1);
+    let mic=null, hy=null, F=null;
+    const vec=(a,o)=>up.scale(a[0]).add(f.scale(a[1])).add(o.scale(a[2]));
+    const pose=P=>{
+      _applyPins(pins); _sitRefresh(root);
+      const h0=hd?_eatChain(hd):cp.add(up.scale(RAP.cr.h*0.85)); if(hy==null) hy=h0.y;
+      /* il busto si inclina un po' per osso; la testa (e la bocca) vanno con lui */
+      const k=1/2, lean=up.add(rt.scale(P.side*k)).add(f.scale(P.fwd*k)), tw=f.add(rt.scale(P.twist*k));
+      ["Abdomen","Torso"].forEach(b=>{ spine.filter(t=>new RegExp("(^|_)"+b+"$").test(t.name)).forEach(t=>{ _sitWorldRot(t,t.getAbsolutePosition().clone(),up,lean); _sitRefresh(root); _sitWorldRot(t,t.getAbsolutePosition().clone(),f,tw); _sitRefresh(root); }); });
+      const hp=hd?_eatChain(hd):h0, A=up.scale(P.tilt).subtract(f.scale(Math.sqrt(1-P.tilt*P.tilt))).normalize();
+      const ball=new V(hp.x,cp.y+RAP.cr.h*RAP_MIC.h+(hp.y-hy)-P.dn,hp.z).add(f.scale(RAP_MIC.f+P.out)), grip=ball.subtract(A.scale(0.115)), sg=_palmSign(H);
+      let R=null;
+      const arm=(o,ctx)=>{ if(R) return R;
+        let d=o.scale(-0.5).add(up.scale(0.6)).add(f.scale(0.5)), r=null, t=null;
+        for(let i=0;i<6;i++){ d=d.subtract(A.scale(V.Dot(d,A))).normalize(); t=V.Cross(d,A).normalize(); if(V.Dot(t,o)>0) t.scaleInPlace(-1);      // il palmo guarda verso il centro
+          r=_eatIK(ctx.pU,ctx.l1,ctx.l2,grip.subtract(t.scale(0.032)).subtract(d.scale(RAP_MIC.k)),o.scale(0.42).subtract(up)); if(i<5) d=r.w.subtract(r.e).normalize(); }
+        return (R={ e:r.e, w:r.w, d, n:t }); };
+      _armPose(root,pins.map(q=>q.tn),f,
+        (o,sd,ctx)=>sd==="R"?arm(o,ctx).e.subtract(ctx.pU):vec(P.lu,o),
+        (o,sd,ctx)=>sd==="R"?arm(o,ctx).w.subtract(arm(o,ctx).e):vec(P.lf,o),
+        (o,sd)=>sd==="R"?{ d:R.d, n:R.n.scale(sg) }:null);
+      _sitRefresh(root);
+      if(!mic){ const hb=_handBasis(H), gp=hb.c.add(R.n.scale(0.028)); _wrapFingers(H,gp,A,()=>0.0155,0.008);
+        mic=rapMicMesh(); const q=new BABYLON.Quaternion(); BABYLON.Quaternion.FromUnitVectorsToRef(up,A,q); mic.root.rotationQuaternion=q; mic.root.position.copyFrom(gp); mic.root.computeWorldMatrix(true); _eatChain(H); mic.root.setParent(H);
+        /* le dita chiuse valgono in tutte le pose, anche per le mani omonime degli altri pezzi (la giacca ha il suo scheletro) */
+        F={}; H.getDescendants(false).forEach(d=>{ if(d.rotationQuaternion && d!==mic.root) F[_boneKey(d.name)]=d.rotationQuaternion.clone(); }); }
+      return pins.map(q=>(F[_boneKey(q.tn.name)]||q.tn.rotationQuaternion).clone()); };
+    const L=RAP_POSE.map(pose);
     saved.forEach(k=>{ if(k.q) k.tn.rotationQuaternion.copyFrom(k.q); k.tn.position.copyFrom(k.p); });
-    RAP.mic=mic; mic.P0=P0; mic.P1=P1; mic.mix=P0.map(k=>({ tn:k.tn, p:k.p, s:k.s, q:k.q.clone() })); mic.g=0; n.pins=n.__standPins.concat(mic.mix); _rvReg(mic.ms);
+    RAP.mic=mic; mic.L=L; mic.from=L[0].map(q=>q.clone()); mic.i=0; mic.t0=0; mic.dur=1; mic.amp=1; mic.sing=null;
+    mic.mix=pins.map((k,i)=>({ tn:k.tn, p:k.p, s:k.s, q:L[0][i].clone() }));
+    const own=new Set(pins.map(k=>k.tn)); n.pins=n.__standPins.filter(k=>!own.has(k.tn)).concat(mic.mix); _rvReg(mic.ms);
   }catch(e){ console.warn("[rap] microfono",e); rapMicOff(); } }
-const RAP_MIC={ h:0.885, f:0.15, k:0.075 };                                       // bocca (quota/altezza, metri avanti), polso -> palmo
+const RAP_MIC={ h:0.838, f:0.165, k:0.075 };                                      // la griglia (quota/altezza, metri avanti): sotto la bocca; polso -> palmo
 function rapMicOff(){ const m=RAP.mic; RAP.mic=null; if(!m) return; const n=RAP.n;
   if(n && n.__standPins && !n.__seated) n.pins=n.__standPins;
   try{ _rvUnreg(m.ms); m.root.dispose(false,false); m.mats.forEach(x=>x.dispose()); m.mats.dt.dispose(); }catch(e){} }
-/* la mano libera a tempo quando rappa, giu' quando ascolta */
+/* da una posa all'altra, mai due volte la stessa: a tempo quando rappa, lento quando ascolta */
 function rapGesture(now){ const m=RAP.mic; if(!m || (RAP.st!=="ask" && RAP.st!=="rap")) return;
-  const to=RAP.sing?0.5-0.5*Math.cos(now*0.0066):0; m.g+=(to-m.g)*0.18; if(Math.abs(to-m.g)<0.002 && !RAP.sing) return;
-  for(let i=0;i<m.mix.length;i++) BABYLON.Quaternion.SlerpToRef(m.P0[i].q,m.P1[i].q,m.g,m.mix[i].q); }
+  const Q=BABYLON.Quaternion, sing=!!RAP.sing; let u=(now-m.t0)/m.dur;
+  if(sing!==m.sing || u>=1){
+    m.mix.forEach((k,i)=>m.from[i].copyFrom(k.q)); m.t0=now; u=0;
+    const C=(sing?[2,3,4]:[0,1]).filter(i=>i!==m.i); m.i=C[Math.floor(Math.random()*C.length)];
+    m.dur=sing!==m.sing?520:(sing?480+Math.random()*280:1700+Math.random()*900); m.amp=0.8+Math.random()*0.2; m.sing=sing; }
+  const e=u*u*(3-2*u)*m.amp, L=m.L[m.i];
+  for(let i=0;i<m.mix.length;i++) Q.SlerpToRef(m.from[i],L[i],e,m.mix[i].q); }
 function rapSetQ(Q){ const v=rapV(); RAP.Q=Q; v.q=Q; rapDraw(); }
 function rapVoice(steps){ const g=++RAP.gen; let p=Promise.resolve();
   steps.forEach(([t,bar])=>{ p=p.then(()=>{ if(g!==RAP.gen || !RAP.n) return; try{ if(Mic.listening()) return; }catch(e){}
@@ -95723,7 +95749,18 @@ function rapNext(){
   if(RAP.k>=RAP.lines.length){ rapFinish(); return; } if(rapYield()) return;
   const L=RAP.lines[RAP.k];
   rapSetQ({ rap:"line", L, tries:0, out:[], o:_qqShuffle([L[2],L[3],L[4]]), ok:L[2] });
-  rapVoice([[L[0],true],[L[1]+" …",true]]); }
+  const Q=RAP.Q; Q.t0=Q.tk=performance.now(); rapVoice([[L[0],true],[L[1]+" …",true]]).then(()=>{ if(Q.left==null) Q.left=RAP_WAIT; }); }
+/* 23 dic (Giacomo): 15 secondi per rispondere, da quando ha finito di dirla; poi la rima la chiude lui. Dopo un errore
+   ripartono (c'e' la spiegazione da leggere); fermi se intanto e' aperto un dialogo */
+const RAP_WAIT=15;
+function rapClock(now){ const Q=RAP.Q; if(!Q || Q.rap!=="line" || Q.shut || rapV().q!==Q) return;
+  const dt=Math.min(0.5,(now-Q.tk)/1000); Q.tk=now;
+  if(Q.left==null){ if(now-Q.t0<9000) return; Q.left=RAP_WAIT; }                       // la voce non risponde: si parte lo stesso
+  if(!_dlgOpen()) Q.left-=dt;
+  const b=document.getElementById("rap-tm"); if(b){ b.style.transform="scaleX("+Math.max(0,Q.left/RAP_WAIT).toFixed(3)+")"; b.classList.toggle("hot",Q.left<5); }
+  if(Q.left<=0){ Q.late=true; rapClose(Q,"⏱️ Time's up! "+Q.L[5]); } }
+/* la chiude il rapper: la risposta giusta, il perche' e avanti */
+function rapClose(Q,why){ const L=Q.L; Q.shut=true; RAP.res[RAP.k]=0; Q.out[Q.o.indexOf(Q.ok)]="ok"; Q.fb=["no",why]; rapDraw(); rapThen(rapVoice([[L[1]+" "+L[2],true]]),3600); }
 function rapAnswer(i){
   const Q=RAP.Q, v=rapV(); if(!Q || v.q!==Q || Q.shut) return; const w=Q.o[i];
   if(Q.rap==="ask"){ if(i===0){ RAP.st="rap"; rapNext(); } else rapEnd("No problem! Peace!"); return; }
@@ -95735,8 +95772,8 @@ function rapAnswer(i){
     rapDraw(); rapThen(rapVoice([[L[1]+" "+L[2],true]]),1800); return; }
   Q.tries++; Q.out[i]="no"; try{ SFX.wrong(); }catch(e){}
   const why=w===L[3]?"grammatica: "+L[5]:"la grammatica va bene, ma non fa rima con «"+rapLast(L[0])+"»";
-  if(Q.tries>=2){ Q.shut=true; RAP.res[RAP.k]=0; Q.out[Q.o.indexOf(Q.ok)]="ok"; Q.fb=["no",L[5]]; rapDraw(); rapThen(rapVoice([[L[1]+" "+L[2],true]]),3600); }
-  else { Q.fb=["no","Try again! "+why]; rapDraw(); } }
+  if(Q.tries>=2) rapClose(Q,L[5]);
+  else { if(Q.left!=null) Q.left=RAP_WAIT; Q.fb=["no","Try again! "+why]; rapDraw(); } }
 /* la prossima quando ha finito di dirla, e non prima di ms */
 function rapThen(p,ms){ const g=RAP.gen; Promise.all([p,new Promise(r=>setTimeout(r,ms))]).then(()=>{ if(g===RAP.gen && RAP.st==="rap"){ RAP.k++; rapNext(); } }); }
 function rapFinish(){
@@ -95804,6 +95841,7 @@ function rapCss(){ if(document.getElementById("rap-css")) return; const st=docum
     +".rap-opt{min-height:44px;padding:7px 12px;border-radius:11px;border:1.5px solid rgba(255,255,255,.34);background:rgba(255,255,255,.1);color:#fff;font:700 15px/1.2 system-ui,sans-serif;cursor:pointer;text-shadow:none;transition:background .15s,border-color .15s,transform .1s}"
     +"@media (hover:hover){.rap-opt:not(:disabled):hover{background:rgba(255,210,63,.2);border-color:#ffd23f}}.rap-opt:not(:disabled):active{transform:scale(.97)}.rap-opt:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}"
     +".rap-opt.go{background:#ffd23f;border-color:#ffd23f;color:#1b1621}@media (hover:hover){.rap-opt.go:not(:disabled):hover{background:#ffde6e}}.rap-opt:disabled{cursor:default;opacity:.55}.rap-opt.ok{background:#2f9e63;border-color:#7fe0aa;opacity:1}.rap-opt.no{border-color:#ff6b4a;text-decoration:line-through;opacity:.5}"
+    +".rapc-t{height:4px;margin-top:8px;border-radius:2px;background:rgba(255,255,255,.16);overflow:hidden}.rapc-t i{display:block;height:100%;border-radius:2px;background:#ffd23f;transform-origin:left}.rapc-t i.hot{background:#ff6b4a}"
     +"#rap-fb{margin-top:8px;min-height:19px;font:600 14px/1.35 system-ui,sans-serif;color:#cfc8d6}#rap-fb.ok{color:#8ff0b8}#rap-fb.no{color:#ffb3a1}"
     +".rapc-s{font:800 italic 38px/1 system-ui,sans-serif;color:#ffd23f;margin:10px 0 4px}"
     +".rapc.in{animation:rapIn .32s cubic-bezier(.2,.8,.3,1)}@keyframes rapIn{from{opacity:0;transform:translateY(9px)}}"
@@ -95823,6 +95861,7 @@ function rapHtml(Q){
     h+='<div class="rapc-l">'+_escHtml(A.slice(0,at))+'<u>'+_escHtml(w)+'</u>'+_escHtml(A.slice(at+w.length))+'<br>'+_escHtml(Q.L[1])+' <span class="rapc-g'+(Q.shut?' full':'')+'">'+(Q.shut?_escHtml(Q.ok):'?')+'</span></div>'; }
   else h+=(Q.rap==="end"?'<div class="rapc-s">'+RAP.good+'/'+N+'</div>':'')+'<div class="rapc-l"'+(Q.rap==="end"?' style="margin-top:0"':'')+'>'+_escHtml(Q.en)+'</div>';
   if(Q.o.length) h+='<div class="rapc-o">'+Q.o.map((t,i)=>{ const o=Q.out&&Q.out[i]; return '<button type="button" class="rap-opt'+(Q.rap==="ask"&&!i?' go':'')+(o?' '+o:'')+'" data-i="'+i+'"'+(o||Q.shut?' disabled':'')+'>'+_escHtml(t)+'</button>'; }).join("")+'</div>';
+  if(line) h+='<div class="rapc-t" aria-hidden="true"><i id="rap-tm"'+(Q.shut?' style="transform:scaleX(0)"':Q.left!=null?' style="transform:scaleX('+Math.max(0,Q.left/RAP_WAIT).toFixed(3)+')"'+(Q.left<5?' class="hot"':''):'')+'></i></div>';
   const fb=Q.fb||["",line?"Close the rhyme! Deve fare rima e la grammatica deve essere giusta.":Q.rap==="ask"?Q.it:"rime chiuse al primo colpo"];
   return h+'<div id="rap-fb" class="'+fb[0]+'" aria-live="polite">'+_escHtml(fb[1])+'</div></div>'; }
 function rapBind(d){ d.querySelectorAll(".rap-opt").forEach(b=>{ b.onclick=()=>rapAnswer(+b.getAttribute("data-i")); }); }
