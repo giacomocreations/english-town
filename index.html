@@ -112226,8 +112226,8 @@ function phBuild(){
   const add=(m,mt,x,y,zz)=>{ m.parent=root; m.material=mt; m.isPickable=false; if(x!=null) m.position.set(x,y,zz); m.receiveShadows=false; m.alwaysSelectAsActiveMesh=true; ms.push(m); return m; };
   const frame=pbr("phFrame","#8f9bb0",0.95,0.28), back=pbr("phBack","#27406b",0.25,0.34), glass=pbr("phGlass","#05070b",0.0,0.08), isl=pbr("phIsl","#1d3156",0.3,0.22), lens=pbr("phLens","#0a0d14",0.2,0.05), ringM=pbr("phRing","#b9c3d4",1,0.2);
   add(phSlab("phBody",D.w,D.h,D.r,[[0.0011,-z],[0.0004,-z+0.0004],[0,-z+0.0012],[0,z-0.0012],[0.0004,z-0.0004],[0.0011,z]],true,true),frame);
-  add(phSlab("phGlassF",D.w-0.0018,D.h-0.0018,D.r-0.0009,[[0,-z-0.00012]],true,false),glass);
-  add(phSlab("phGlassB",D.w-0.0022,D.h-0.0022,D.r-0.0011,[[0,z+0.00012]],false,true),back);
+  add(phSlab("phGlassF",D.w-0.0018,D.h-0.0018,D.r-0.0009,[[0,-z-0.0006]],true,false),glass);   // 23 dic: strati a 0,6-0,7 mm l'uno dall'altro. Al fiume le coordinate sono ~1000 m e i float32 della GPU sbagliano di 0,1-0,2 mm: con strati piu' vicini il nero del vetro bucava lo schermo (Giacomo, sulla ruota)
+  add(phSlab("phGlassB",D.w-0.0022,D.h-0.0022,D.r-0.0011,[[0,z+0.0006]],false,true),back);
   /* fotocamere, flash, marchio, tasti laterali */
   const ix=D.w/2-0.0215, iy=D.h/2-0.0225;
   add(phSlab("phIslM",0.034,0.036,0.009,[[0.0006,z],[0,z+0.0008],[0.0005,z+0.0016]],false,true),isl,ix,iy,0);
@@ -112249,9 +112249,9 @@ function phBuild(){
     +"void main(){vec3 s=texture2D(tx,vU).rgb*br,x=s;float k=max(co-1.0,0.0);for(int i=0;i<3;i++)x-=(mix(x,x*x*(3.0-2.0*x),k)-s)/(1.0-k+k*6.0*x*(1.0-x));"
     +"vec3 c=clamp(iO*pow(max(x,0.0),vec3(2.2)),0.0,0.985),a=1.0-0.983729*c,b=0.0245786-0.432951*c,d=-(0.000090537+0.238081*c);"
     +"vec3 v=(-b+sqrt(max(b*b-4.0*a*d,0.0)))/(2.0*a);gl_FragColor=vec4(max(iI*v,0.0)/ex,1.0);}";
-  const sm=new BABYLON.ShaderMaterial("phScreenM",scene,"phScr",{ attributes:["position","uv"], uniforms:["worldViewProjection","ex","co","br"], samplers:["tx"] }); sm.setTexture("tx",tx); sm.backFaceCulling=false; sm.zOffset=-1;
+  const sm=new BABYLON.ShaderMaterial("phScreenM",scene,"phScr",{ attributes:["position","uv"], uniforms:["worldViewProjection","ex","co","br"], samplers:["tx"] }); sm.setTexture("tx",tx); sm.backFaceCulling=false; sm.zOffset=-1; PHN.gm=glass; PHN.sm=sm;
   sm.onBindObservable.add(()=>{ const e=sm.getEffect(); if(e){ e.setFloat("ex",pipe.imageProcessing.exposure); e.setFloat("co",pipe.imageProcessing.contrast); e.setFloat("br",0.965-0.145*(PHN.k||0)); } });
-  PHN.scr=add(phSlab("phScreen",PHN.sw,PHN.sh,D.r-D.bz,[[0,-z-0.0003]],true,false),sm);
+  PHN.scr=add(phSlab("phScreen",PHN.sw,PHN.sh,D.r-D.bz,[[0,-z-0.0013]],true,false),sm);
   ms.forEach(m=>{ m.applyFog=false; try{ glowL.addExcludedMesh(m); }catch(e){} });
   try{ _rvReg(ms); }catch(e){}
   root.scaling.setAll(PH_K); root.rotationQuaternion=new BABYLON.Quaternion(); root.setEnabled(false); }
@@ -112340,6 +112340,7 @@ function phTick(){
   const seen=avatarRoot && avatarRoot.isEnabled() && !(POV.on && POV.lean>=0.03);
   PHN.root.setEnabled(!!seen);
   if(PHN.mode!==phIs3D()){ PHN.mode=phIs3D(); PHN.dirty=true; phDom(); }
+  { const u=phIs3D()?1:0; if(PHN.zu!==u && PHN.sm){ PHN.zu=u; PHN.gm.zOffsetUnits=-1500*u; PHN.sm.zOffsetUnits=-3500*u; } }   // solo da vicino: da lontano lo schermo si vedrebbe attraverso la mano
   if(seen){ const A=phPose(); PHN.ax=A; phHand(A.P,A,PHN.up);
     PHN.root.position.copyFrom(A.P); BABYLON.Quaternion.RotationQuaternionFromAxisToRef(A.x,A.y,A.z,PHN.root.rotationQuaternion);
     /* il fumetto o il giornale piegato passa nella mano sinistra */
@@ -112884,12 +112885,15 @@ function phBadge(){ const b=document.getElementById("ph-btn"); if(!b) return; co
 /* ogni 2 s, col telefono in tasca o in mano: arriva qualcosa? sei all'appuntamento? */
 function phNews(){
   const now=performance.now(), R=PHN.ring;
+  /* 23 dic (Giacomo: «quando sei sopra che fai quest, niente telefonate»): in viaggio (ruota, battello, bus, treno) e con una finestra aperta non squilla; se stava squillando smette e resta fra le perse */
+  let trip=false; try{ trip=!!(RVA.ride||BUS.ride||TRN.ride); }catch(e){}
+  if(R && !(PHN.call&&PHN.call.st!=="ring") && (trip||_dlgOpen())){ PHN.ring=null; if(PHN.call){ PHN.call=null; PHN.app="calls"; } PHN.dirty=true; phBadge(); return; }
   if(R){ if(now>R.end){ PHN.ring=null; if(PHN.call&&PHN.call.st==="ring"){ PHN.call=null; PHN.app="calls"; PHN.dirty=true; } toast("\u{1F4DE} Missed call: "+R.c.who+" \u00b7 Chiamata persa",3600); phBadge(); } else if(!TTS._busy) phTone([[660,0,0.25],[880,0.28,0.25],[660,0.56,0.25],[880,0.84,0.3]]); return; }
   if(area==="town" && !AUTO.on && !paxSeated()) for(const c of PH_CHAT){ if(!c.go || phGet("c",c.u)!==3) continue; const p=(PHN.ctxT||(PHN.ctxT=phCtxTown())).places().find(q=>q.name===c.go); if(p && Math.hypot(p.ax-player.position.x,p.az-player.position.z)<7){ phPut("c",c.u,4); const g=phStars(5,"appuntamento"); phTone([[880,0,0.18],[1175,0.13,0.3]]); toast("\u{1F4AC} "+c.who+": \u201cYou're here! Great to see you!\u201d"+(g?" +"+g+" \u2B50":""),4800); PHN.dirty=true; break; } }
   if(!PHN.next){ PHN.next=now+80000; phBadge(); return; } if(now<PHN.next || document.hidden) return;
-  let busy=true; try{ busy=_dlgOpen()||phHide()||TTS._busy||!!Quest.unit||!!phBlock()||!!(PHN.on&&(PHN.kb||PHN.call||PHN.gps.mode==="nav"))||(paxSeated()&&ptBusy()); }catch(e){} if(busy){ PHN.next=now+15000; return; }
+  let busy=true; try{ busy=!!RVA.ride||_dlgOpen()||phHide()||TTS._busy||!!Quest.unit||!!phBlock()||!!(PHN.on&&(PHN.kb||PHN.call||PHN.gps.mode==="nav"))||(paxSeated()&&ptBusy()); }catch(e){} if(busy){ PHN.next=now+15000; return; }
   PHN.next=now+240000+Math.random()*120000; if(phUnread()-phCmUn()+phMissed()>=3) return;                   // non si accumulano
-  PHN.turn=(PHN.turn||0)+1; const c=PHN.turn%3===0?phNext("t"):phNext("m"); if(c){ PHN.turn%3===0?phRingUp(c):phDeliver(c); } else { const d=PHN.turn%3===0?phNext("m"):phNext("t"); if(d) PHN.turn%3===0?phDeliver(d):phRingUp(d); } }
+  if(trip && (PHN.turn||0)%3===2){ PHN.next=now+15000; return; } PHN.turn=(PHN.turn||0)+1; const c=PHN.turn%3===0?phNext("t"):phNext("m"); if(c){ PHN.turn%3===0?phRingUp(c):phDeliver(c); } else { const d=PHN.turn%3===0?phNext("m"):(trip?null:phNext("t")); if(d) PHN.turn%3===0?phDeliver(d):phRingUp(d); } }
 /* --- disegno --- */
 function phFace(who,x,y,r){ const c=PHN.c, w=PH_WHO[who], g=c.createLinearGradient(x-r,y-r,x+r,y+r); g.addColorStop(0,w[3]); g.addColorStop(1,w[4]); c.fillStyle=g; c.beginPath(); c.arc(x,y,r,0,7); c.fill(); phEmo(w[1],x,y,r*1.15); }
 function phDot(x,y,n){ const t=String(n); phBox(x-10,y-10,20,20,10,"#e5393b"); phT(t,x,y+4.5,12.5,"#fff",{ a:"center", b:750 }); }
