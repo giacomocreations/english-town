@@ -92208,8 +92208,8 @@ function busW2L(p){ const M=BUS.inner.computeWorldMatrix(true).clone(); M.invert
    allargano quanto basta a non sfarfallare e quelle piccole diventano un velo. Su «Low» niente goccioline fini.
    VRAIN: w = quanto e' bagnato il vetro (sale in ~4 s, asciuga in ~20), run = quanta acqua scorre, t = strada fatta
    dai rivoli (m), age = orologio delle gocce, vx/vz = velocita' nel mondo. In galleria non piove: i rivoli si fermano. */
-const VRAIN={ bus:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, trn:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null },
-  car:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null }, on:false, box:[] };
+const VRAIN={ bus:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null, wipe:{ t:1000, T:1000, n:0 } }, trn:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null, wipe:{ t:1000, T:1000, n:0 } },
+  car:{ w:0, run:0, t:0, age:0, vx:0, vz:0, p:null, wipe:{ t:1000, T:1000, n:0 } }, on:false, box:[] };
 const VEH_RAIN_GLSL=`#ifdef VEHGLASS
 varying vec3 vgP;varying vec3 vgN;varying vec2 vgS;
 vec2 vgH(vec2 p){ vec3 a=fract(vec3(p.xyx)*vec3(0.1031,0.1030,0.0973)); a+=dot(a,a.yzx+33.33); return fract((a.xx+a.yz)*a.zy); }
@@ -92237,6 +92237,19 @@ vec3 vgRun(vec2 p,float yp,float W,float L,float dens,float px,float seed){
   vec2 n=m>t?d/R:vec2(dx/max(w,0.0005),0.0);
   return vec3(n,max(m,t)*min(1.0,R/(px*0.6+0.0001))); }
 #endif`;
+/* la pulizia dei tergicristalli (auto, bus, treno): vedi carRainSet */
+const VEH_WIPE_GLSL=`/* secondi dall'ultima passata (x) e numero della passata (y); 1000 = mai pulito */
+vec2 wAge(vec2 p,vec2 c){ vec2 d=p-c; float r=length(d); float s=(atan(d.y,d.x)-wpB.z)/(wpB.w-wpB.z);
+  if(r<wpB.x||r>wpB.y||s<0.0||s>1.0) return vec2(1000.0,0.0);
+  float t1=wpT.y*acos(1.0-2.0*s)/3.14159265; float t2=2.0*wpT.y-t1;
+  return wpT.x>=t2?vec2(wpT.x-t2,2.0*wpT.w+1.0):wpT.x>=t1?vec2(wpT.x-t1,2.0*wpT.w):vec2(wpT.x+wpT.z-t2,2.0*wpT.w-1.0); }
+/* una goccia per cella che cade a caso nei secondi dopo la passata */
+vec3 wDrop(vec2 p,float cell,float dens,float px,float seed,vec2 a){
+  vec2 q=p/cell; q.y+=vgH(vec2(floor(q.x),seed)).x*7.0; vec2 id=floor(q); vec2 h=vgH(id+seed+a.y*7.7); vec2 k=vgH(id+seed+57.3+a.y*3.1);
+  float r=cell*(0.11+0.21*h.x*h.x)*smoothstep(0.0,0.10,a.x-h.y*mix(9.0,1.9,vgRn.y));
+  vec2 d=(fract(q)-(0.32+0.36*k))*cell; float l=length(d);
+  float m=(1.0-smoothstep(r-px*0.5,r+px,l))*step(k.x*0.999+0.001,dens)*step(0.0002,r);
+  return vec3(d/max(r,0.0005),m*min(1.0,r/(px+0.0001))); }`;
 const VEH_RAIN_MAIN=`#ifdef VEHGLASS
 if(vgRn.x>0.004){
   float ax=abs(vgP.x); float side=(ax>1.2||ax<0.05)&&abs(vgN.x)>0.7&&vgN.x*vgP.x>0.0?1.0:0.0;
@@ -92246,16 +92259,21 @@ if(vgRn.x>0.004){
     float dist=distance(vPositionW,vEyePosition.xyz); float px=dist*0.0011;
     bool sd=side>0.5&&fr<0.5; vec2 p=sd?vgP.zy:vec2(vgP.x+3.0+sign(vgP.x)*fr*max(0.0,vgS.y-vgP.z),vgP.y);   // sugli spigoli tondi si misura lungo la curva
     float sh=sd?clamp(vgS.x*0.085,-1.7,1.7):0.0; vec2 q=vec2(p.x-sh*(p.y-1.9),p.y);
+    vec2 ag=vec2(1000.0,0.0);                                                       // 23 dic: dove passano i tergicristalli
+    if(fr>0.5){ vec2 c=vec2(vgP.x,(vgP.y-wpY.x)*wpY.y); vec2 a1=wAge(c,wpA.xy); vec2 a2=wAge(c,wpA.zw); ag=a1.x<a2.x?a1:a2; }
+    bool wiped=ag.x<60.0;
     vec3 a=vgRun(q,p.y,0.055,0.62,vgRn.y*0.75,px,3.0);
     if(vgSk.w>0.5){ vec3 b=vgRun(q+vec2(0.021,0.0),p.y,0.083,0.94,vgRn.y*0.6,px,11.0); if(b.z>a.z) a=b; }
+    if(wiped) a.z*=smoothstep(5.0,9.0,ag.x);
     float near=1.0-smoothstep(3.0,7.0,dist);
     if(near>0.0){
-      vec3 b=vgDrop(p,0.021,vgRn.x*0.62,px,1.0); b.z*=near; if(b.z>a.z) a=b;
-      if(vgSk.w>0.5){ b=vgDrop(p+0.37,0.0095,vgRn.x*0.7,px,5.0); b.z*=near*(1.0-smoothstep(1.2,3.0,dist))*0.85; if(b.z>a.z) a=b; } }
+      vec3 b=wiped?wDrop(p,0.019,0.35+vgRn.x*0.55,px,1.0,ag):vgDrop(p,0.021,vgRn.x*0.62,px,1.0); b.z*=near; if(b.z>a.z) a=b;
+      if(vgSk.w>0.5){ b=wiped?wDrop(p+0.37,0.0092,0.3+vgRn.x*0.6,px,5.0,ag):vgDrop(p+0.37,0.0095,vgRn.x*0.7,px,5.0); b.z*=near*(1.0-smoothstep(1.2,3.0,dist))*0.85; if(b.z>a.z) a=b; } }
     float rr=clamp(length(a.xy),0.0,1.0);
     float lum=mix(0.30,1.12,smoothstep(-0.7,0.75,-a.y))*(1.0-0.35*smoothstep(0.7,1.0,rr));
     lum+=0.7*(1.0-smoothstep(0.08,0.3,length(a.xy-vec2(-0.32,0.42))));
     float dA=a.z*(0.42+0.36*rr); float hz=vgRn.x*(0.07+0.07*(1.0-near));
+    if(wiped) hz=hz*smoothstep(0.0,6.0,ag.x)+vgRn.x*0.06*exp(-ag.x*3.0);
     vec3 dC=vgSk.rgb*lum;
     float a1=hz+color.a*(1.0-hz); vec3 c1=(vgSk.rgb*0.85*hz+color.rgb*color.a*(1.0-hz))/max(a1,0.001);
     float a2=dA+a1*(1.0-dA); color.rgb=(dC*dA+c1*a1*(1.0-dA))/max(a2,0.001); color.a=a2; } }
@@ -92280,6 +92298,7 @@ function vehRainTick(){
     S.w+=(tw-S.w)*(1-Math.exp(-dt/(tw>S.w?4:20))); if(!tw && S.w<0.01) S.w=0;
     S.run+=(Math.min(1,fu*1.15)-S.run)*(1-Math.exp(-dt/(fu>0?3:7)));
     S.t=(S.t+dt*(0.05+0.13*S.run+0.016*Math.min(30,Math.hypot(S.vx,S.vz))))%1000;
+    if(k!=="car"){ const D=VEH_WIPER[k], u=wipeStep(S.wipe,S,dt); if(D.L && Math.hypot(x-player.position.x,z-player.position.z)<120) D.L.forEach(W=>W.set(W.th0+(W.th1-W.th0)*u)); }
     if(fu>0) S.age=(S.age+dt*(0.5+fu))%5000;
     /* le gocce che cadono (rainBuild) non attraversano il tetto: i riquadri dei veicoli vicini al giocatore */
     if(k==="car"){ if(f>0 && V.fid!=="scarlet") VRAIN.box.push({ m:V.kit.getWorldMatrix().clone().invert().m, hw:V.HW, y1:Math.max(V.H,1.62), z0:-V.HL*0.8, z1:V.HL*0.5 }); }   // Scarlet e' scoperta: li' piove dentro
@@ -92300,7 +92319,18 @@ function vehRainInside(p){ const L=VRAIN.box;
    · LA PULIZIA la calcola lo shader senza memoria: dalla legge del moto (coseno, mezza corsa in h secondi) si sa quando
      la spazzola e' passata su ogni punto; da li' le gocce ricominciano a cadere una alla volta, ogni volta in posti
      diversi. Fuori dall'arco restano gocce e rivoli. */
-const CAR_WIPE_H=0.72;
+const CAR_WIPE_H=0.72, CAR_WIPE_TH=[0.05,1.85];
+/* bus e treno (23 dic): il parabrezza parte da y0, a z = zF, e arretra di b per metro; piatto fino a |x| = fx, poi gira con raggio 0,55 */
+const VEH_WIPER={ bus:{ y0:1.12, zF:5.2, b:-0.129, fx:0.725, len:0.79, piv:[[-0.66,-0.02],[0.05,-0.02]] },
+                  trn:{ y0:1.40, zF:6.2, b:-0.5, fx:0.85, len:0.98, piv:[[-0.74,-0.02],[0.06,-0.02]] } };
+function vehWiper(k,par){ const D=VEH_WIPER[k], ul=Math.hypot(1,D.b), W={ len:D.len, lin:D.len*0.2, th0:CAR_WIPE_TH[0], th1:CAR_WIPE_TH[1], piv:D.piv, a:-1 };
+  const at=(u,v,h)=>new BABYLON.Vector3(u,D.y0+v/ul-D.b/ul*h,D.zF+D.b*v/ul+h/ul);
+  const hAt=(u,v)=>{ const e=Math.min(0.54,Math.max(0,Math.abs(u)-D.fx)); return (Math.sqrt(0.3025-e*e)-0.55)/ul; };
+  (D.L=D.L||[]).push(wiperMesh(W,par,at,hAt)); return W.mesh; }
+/* il ritmo: si parte quando il vetro e' bagnato, si finisce sempre la passata. Ritorna la posizione (0 = a riposo, 1 = in cima) */
+function wipeStep(Q,S,dt){ Q.t=Math.min(1000,Q.t+dt); const gap=S.run<0.5?4.0:S.run<0.85?1.1:0.02;
+  if(S.run>0.12 && S.w>0.2 && Q.t>=2*CAR_WIPE_H+gap){ Q.T=Q.t; Q.t=0; Q.n++; }
+  return Q.t<2*CAR_WIPE_H?0.5-0.5*Math.cos(Math.PI*Q.t/CAR_WIPE_H):0; }
 const CAR_RAIN_VS=`precision highp float;
 attribute vec3 position;attribute vec2 uv;uniform mat4 world;uniform mat4 viewProjection;varying vec3 vgP;varying vec2 cU;
 void main(void){ vgP=position; cU=uv; gl_Position=viewProjection*world*vec4(position,1.0); }`;
@@ -92308,18 +92338,7 @@ const CAR_RAIN_FS=`precision highp float;
 #define VEHGLASS
 uniform vec4 vgRn;uniform vec4 vgSk;uniform vec3 eyeL;uniform float kind;uniform float shear;uniform vec4 wpA;uniform vec4 wpB;uniform vec4 wpT;varying vec2 cU;
 ${VEH_RAIN_GLSL}
-/* secondi dall'ultima passata (x) e numero della passata (y); 1000 = mai pulito */
-vec2 wAge(vec2 p,vec2 c){ vec2 d=p-c; float r=length(d); float s=(atan(d.y,d.x)-wpB.z)/(wpB.w-wpB.z);
-  if(r<wpB.x||r>wpB.y||s<0.0||s>1.0) return vec2(1000.0,0.0);
-  float t1=wpT.y*acos(1.0-2.0*s)/3.14159265; float t2=2.0*wpT.y-t1;
-  return wpT.x>=t2?vec2(wpT.x-t2,2.0*wpT.w+1.0):wpT.x>=t1?vec2(wpT.x-t1,2.0*wpT.w):vec2(wpT.x+wpT.z-t2,2.0*wpT.w-1.0); }
-/* una goccia per cella che cade a caso nei secondi dopo la passata */
-vec3 wDrop(vec2 p,float cell,float dens,float px,float seed,vec2 a){
-  vec2 q=p/cell; q.y+=vgH(vec2(floor(q.x),seed)).x*7.0; vec2 id=floor(q); vec2 h=vgH(id+seed+a.y*7.7); vec2 k=vgH(id+seed+57.3+a.y*3.1);
-  float r=cell*(0.11+0.21*h.x*h.x)*smoothstep(0.0,0.10,a.x-h.y*mix(9.0,1.9,vgRn.y));
-  vec2 d=(fract(q)-(0.32+0.36*k))*cell; float l=length(d);
-  float m=(1.0-smoothstep(r-px*0.5,r+px,l))*step(k.x*0.999+0.001,dens)*step(0.0002,r);
-  return vec3(d/max(r,0.0005),m*min(1.0,r/(px+0.0001))); }
+${VEH_WIPE_GLSL}
 void main(void){
   float dist=distance(vgP,eyeL); float px=dist*0.0011; vec2 p=cU; vec2 ag=vec2(1000.0,0.0);
   if(kind<0.5){ vec2 a1=wAge(p,wpA.xy); vec2 a2=wAge(p,wpA.zw); ag=a1.x<a2.x?a1:a2; }
@@ -92345,6 +92364,23 @@ void main(void){
 /* l'auto in uso: quella su cui sei, o quella chiamata che sta arrivando */
 function carRainNow(){ if(AUTO.on && AUTO.car) return AUTO.car;
   if(AUTO_CALL.phase==="drive" && AUTO_FLEET[AUTO_CALL.id]) return AUTO_FLEET[AUTO_CALL.id].car||null; return null; }
+/* i due tergicristalli in una mesh sola: la spazzola (striscia di 12 punti che segue il vetro) e il braccio.
+   at(u,v,h) = punto sul piano del vetro alzato di h; hAt(u,v) = quanto il vetro sporge dal piano; W.set(angolo) li muove */
+function wiperMesh(W,par,at,hAt){
+  const NB=12, NA=5, nP=2*(NB+NA), P=new Float32Array(nP*12), I=[], Cc=[];
+  let o=0; [NB,NA,NB,NA].forEach((n,s)=>{ for(let i=0;i<n;i++){ for(let c=0;c<4;c++){ const g=s%2?(c<2?0.05:0.10):(c<2?0.03:0.07); Cc.push(g,g,g*1.05,1); }
+      if(i){ const x=4*(o+i-1), y=4*(o+i); for(let c=0;c<4;c++){ const d=(c+1)%4; I.push(x+c,y+c,y+d,x+c,y+d,x+d); } } }
+    const e=4*(o+n-1), f=4*o; I.push(f,f+1,f+2,f,f+2,f+3,e,e+2,e+1,e,e+3,e+2); o+=n; });
+  const wm=new BABYLON.Mesh("carWiper",scene), wd=new BABYLON.VertexData(); wd.positions=P; wd.indices=I; wd.colors=Cc; wd.applyToMesh(wm,true);
+  wm.parent=par; wm.isPickable=false; wm.__dyn=true; wm.alwaysSelectAsActiveMesh=true; wm.hasVertexAlpha=false; wm.material=carWiperMat(); W.mesh=wm;
+  W.set=th=>{ if(Math.abs(th-W.a)<1e-4) return; W.a=th; const c=Math.cos(th), s=Math.sin(th); let q=0;
+    const put=(u,v,h,w,t)=>{ [[-w,0],[w,0],[w,t],[-w,t]].forEach(([d,e])=>{ const z=at(u-s*d,v+c*d,h+e); P[q++]=z.x; P[q++]=z.y; P[q++]=z.z; }); };
+    W.piv.forEach(pv=>{
+      for(let i=0;i<NB;i++){ const r=W.lin+(W.len-W.lin)*i/(NB-1), u=pv[0]+c*r, v=pv[1]+s*r; put(u,v,hAt(u,v)+0.005,0.0075,0.016); }
+      for(let i=0;i<NA;i++){ const f=i/(NA-1), r=(W.lin+W.len)*0.5*f, u=pv[0]+c*r, v=pv[1]+s*r; put(u,v,hAt(u,v)+0.022+0.014*Math.sin(f*Math.PI),0.010-0.004*f,0.010); } });
+    wm.updateVerticesData(BABYLON.VertexBuffer.PositionKind,P); };
+  W.set(W.th0);
+  return W; }
 /* tris = triangoli (tre punti nel sistema del kit dell'auto) con il nodo a cui appendere il velo. Ritorna i veli e i tergicristalli */
 function carRainSet(C,tris,zMax){
   const V=BABYLON.Vector3, kit=C.kit, G={ meshes:[], wiper:null }, by=new Map(), front=[];
@@ -92378,7 +92414,7 @@ function carRainSet(C,tris,zMax){
   const hAt=(u,v)=>{ const x=Math.max(0,Math.min(NU-1.001,(u/hw+1)/2*(NU-1))), y=Math.max(0,Math.min(NV-1.001,v/vH*(NV-1))), i=Math.floor(x), j=Math.floor(y), p=x-i, q=y-j;
     return (hg[j*NU+i]*(1-p)+hg[j*NU+i+1]*p)*(1-q)+(hg[(j+1)*NU+i]*(1-p)+hg[(j+1)*NU+i+1]*p)*q; };
   /* i tergicristalli: riposano sdraiati alla base verso destra e salgono verso sinistra */
-  const len=Math.min(hw*0.9,vH*0.86), W=G.wiper={ hw, vH, len, lin:len*0.2, th0:0.05, th1:1.85, piv:[[-hw*0.62,-0.015],[hw*0.05,-0.015]], a:-1 };
+  const len=Math.min(hw*0.9,vH*0.86), W=G.wiper={ hw, vH, len, lin:len*0.2, th0:CAR_WIPE_TH[0], th1:CAR_WIPE_TH[1], piv:[[-hw*0.62,-0.015],[hw*0.05,-0.015]], a:-1 };
   const at=(u,v,h)=>new V(O.x+u,O.y+up.y*v+nr.y*h,O.z+up.z*v+nr.z*h);
   /* i veli */
   by.forEach((K,par)=>{ par.computeWorldMatrix(true); const M=kitW.multiply(BABYLON.Matrix.Invert(par.getWorldMatrix()));
@@ -92389,20 +92425,7 @@ function carRainSet(C,tris,zMax){
       m.parent=par; m.isPickable=false; m.__dyn=true; m.setEnabled(false); m.material=carRainMat(k,W,par);
       try{ if(typeof glowL!=="undefined"&&glowL) glowL.addExcludedMesh(m); }catch(e){}
       G.meshes.push(m); }); });
-  /* la spazzola (striscia di 12 punti che segue il vetro) e il braccio, per i due tergicristalli, in una mesh sola */
-  const NB=12, NA=5, nP=2*(NB+NA), P=new Float32Array(nP*12), I=[], Cc=[];
-  let o=0; [NB,NA,NB,NA].forEach((n,s)=>{ for(let i=0;i<n;i++){ for(let c=0;c<4;c++){ const g=s%2?(c<2?0.05:0.10):(c<2?0.03:0.07); Cc.push(g,g,g*1.05,1); }
-      if(i){ const x=4*(o+i-1), y=4*(o+i); for(let c=0;c<4;c++){ const d=(c+1)%4; I.push(x+c,y+c,y+d,x+c,y+d,x+d); } } }
-    const e=4*(o+n-1), f=4*o; I.push(f,f+1,f+2,f,f+2,f+3,e,e+2,e+1,e,e+3,e+2); o+=n; });
-  const wm=new BABYLON.Mesh("carWiper",scene), wd=new BABYLON.VertexData(); wd.positions=P; wd.indices=I; wd.colors=Cc; wd.applyToMesh(wm,true);
-  wm.parent=front[0].par; wm.isPickable=false; wm.__dyn=true; wm.alwaysSelectAsActiveMesh=true; wm.hasVertexAlpha=false; wm.material=carWiperMat(); G.meshes.push(wm); W.mesh=wm;
-  W.set=th=>{ if(Math.abs(th-W.a)<1e-4) return; W.a=th; const c=Math.cos(th), s=Math.sin(th); let q=0;
-    const put=(u,v,h,w,t)=>{ [[-w,0],[w,0],[w,t],[-w,t]].forEach(([d,e])=>{ const z=at(u-s*d,v+c*d,h+e); P[q++]=z.x; P[q++]=z.y; P[q++]=z.z; }); };
-    W.piv.forEach(pv=>{
-      for(let i=0;i<NB;i++){ const r=W.lin+(len-W.lin)*i/(NB-1), u=pv[0]+c*r, v=pv[1]+s*r; put(u,v,hAt(u,v)+0.005,0.0075,0.016); }
-      for(let i=0;i<NA;i++){ const f=i/(NA-1), r=(W.lin+len)*0.5*f, u=pv[0]+c*r, v=pv[1]+s*r; put(u,v,hAt(u,v)+0.022+0.014*Math.sin(f*Math.PI),0.010-0.004*f,0.010); } });
-    wm.updateVerticesData(BABYLON.VertexBuffer.PositionKind,P); };
-  W.set(W.th0);
+  wiperMesh(W,front[0].par,at,hAt); G.meshes.push(W.mesh);
   return G; }
 function carWiperMat(){ let m=VRAIN.wm; if(m) return m; m=VRAIN.wm=new BABYLON.StandardMaterial("carWiperM",scene); m.disableLighting=true; m.emissiveColor=new BABYLON.Color3(1,1,1); m.diffuseColor=new BABYLON.Color3(0,0,0); m.specularColor=new BABYLON.Color3(0,0,0); m.backFaceCulling=false; return m; }
 function carRainMat(k,W,par){
@@ -92435,17 +92458,14 @@ function carRainCabin(P){
   quad([-W+0.03,B,zRW],[W-0.03,B,zRW],[W-0.10,R,zT],[-W+0.10,R,zT]);
   quad([-0.55,R+0.02,-0.82],[0.55,R+0.02,-0.82],[0.55,R+0.02,0.48],[-0.55,R+0.02,0.48],true);
   return carRainSet(P,T,2); }
-const CAR_WIPE={ t:1000, T:1000, n:0 };
+const CAR_WIPE=VRAIN.car.wipe;
 function carRainTick(C,dt){
   const last=VRAIN.carC; if(last && last!==C){ [last.rainG,last.povC&&last.povC.rainG].forEach(G=>{ if(G){ G.meshes.forEach(m=>{ if(m!==(G.wiper&&G.wiper.mesh)) m.setEnabled(false); }); if(G.wiper) G.wiper.set(G.wiper.th0); } }); CAR_WIPE.t=CAR_WIPE.T=1000; }
   VRAIN.carC=C; if(!C) return;
   const S=VRAIN.car, Q=CAR_WIPE, pov=!C.own && AUTO.on && AUTO.pov && C.povC && C.povC.ck, open=C.door && C.door.a>0.01;
   if(!C.rainG && !open) try{ C.rainG=carRainModel(C); _octDirty(); }catch(e){ console.warn("[pioggia auto]",e); C.rainG={ meshes:[], wiper:null }; }
   if(pov && (!C.povC.rainG || C.povC.rainG.ck!==C.povC.ck)) try{ C.povC.rainG=carRainCabin(C.povC); C.povC.rainG.ck=C.povC.ck; _octDirty(); }catch(e){ console.warn("[pioggia auto O]",e); C.povC.rainG={ meshes:[], wiper:null, ck:C.povC.ck }; }
-  /* il ritmo: si parte quando il vetro e' bagnato, si finisce sempre la passata */
-  Q.t=Math.min(1000,Q.t+dt); const gap=S.run<0.5?4.0:S.run<0.85?1.1:0.02;
-  if(S.run>0.12 && S.w>0.2 && Q.t>=2*CAR_WIPE_H+gap){ Q.T=Q.t; Q.t=0; Q.n++; }
-  const u=Q.t<2*CAR_WIPE_H?0.5-0.5*Math.cos(Math.PI*Q.t/CAR_WIPE_H):0, h=C.root.rotation.y-TRAFFIC_YAW;
+  const u=wipeStep(Q,S,dt), h=C.root.rotation.y-TRAFFIC_YAW;
   S.fs=S.vx*Math.sin(h)+S.vz*Math.cos(h);
   [[C.rainG,!pov],[C.povC&&C.povC.rainG,!!pov]].forEach(([G,vis])=>{ if(!G) return; const wm=G.wiper&&G.wiper.mesh;
     G.meshes.forEach(m=>{ const on=vis && (m===wm || S.w>0.004); if(m.isEnabled(false)!==on) m.setEnabled(on); if(on && m!==wm) m.material.__upd(); });
@@ -92454,9 +92474,10 @@ class VehGlassPlugin extends BABYLON.MaterialPluginBase{
   constructor(material){ super(material,"VehGlass",220,{VEHGLASS:false}); this._enable(true); }
   getClassName(){ return "VehGlassPlugin"; }
   prepareDefines(defines){ defines.VEHGLASS=true; }
-  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"},{name:"vgRn",size:4,type:"vec4"},{name:"vgVl",size:4,type:"vec4"},{name:"vgSk",size:4,type:"vec4"}],
+  getUniforms(){ return { ubo:[{name:"vgIn",size:1,type:"float"},{name:"vgRn",size:4,type:"vec4"},{name:"vgVl",size:4,type:"vec4"},{name:"vgSk",size:4,type:"vec4"},
+      {name:"wpA",size:4,type:"vec4"},{name:"wpB",size:4,type:"vec4"},{name:"wpT",size:4,type:"vec4"},{name:"wpY",size:4,type:"vec4"}],
     vertex:"#ifdef VEHGLASS\nuniform vec4 vgVl;\n#endif",
-    fragment:"#ifdef VEHGLASS\nuniform float vgIn;uniform vec4 vgRn;uniform vec4 vgSk;\n#endif" }; }
+    fragment:"#ifdef VEHGLASS\nuniform float vgIn;uniform vec4 vgRn;uniform vec4 vgSk;uniform vec4 wpA;uniform vec4 wpB;uniform vec4 wpT;uniform vec4 wpY;\n#endif" }; }
   bindForSubMesh(ubo,scene,engine,subMesh){ let inside=0;
     try{ const m=subMesh.getMesh(), K=scene.activeCamera, cp=K&&(K.globalPosition||K.position);
       if(m && cp){ const inv=m.getWorldMatrix().clone().invert(), l=BABYLON.Vector3.TransformCoordinates(cp,inv), bb=m.getBoundingInfo().boundingBox, a=bb.minimum, b=bb.maximum, e=0.04;
@@ -92464,6 +92485,9 @@ class VehGlassPlugin extends BABYLON.MaterialPluginBase{
     ubo.updateFloat("vgIn",inside);
     /* 21 dic: la pioggia sui vetri (VRAIN, sotto) */
     const R=this._vr||(this._vr=/^trn_/.test(this._material.name)?VRAIN.trn:VRAIN.bus), k=WETFX.skyH;
+    const W=R===VRAIN.trn?VEH_WIPER.trn:VEH_WIPER.bus, Q=R.wipe;
+    ubo.updateFloat4("wpA",W.piv[0][0],W.piv[0][1],W.piv[1][0],W.piv[1][1]); ubo.updateFloat4("wpB",W.len*0.2,W.len,CAR_WIPE_TH[0],CAR_WIPE_TH[1]);
+    ubo.updateFloat4("wpT",Q.t,CAR_WIPE_H,Q.T,Q.n%500); ubo.updateFloat4("wpY",W.y0,Math.hypot(1,W.b),0,0);
     ubo.updateFloat4("vgRn",R.w,R.run,R.t,R.age); ubo.updateFloat4("vgVl",R.vx,0,R.vz,R===VRAIN.trn?5.65:4.9);
     ubo.updateFloat4("vgSk",Math.max(0.13,k[0]),Math.max(0.15,k[1]),Math.max(0.18,k[2]),(typeof qLevel!=="undefined"&&qLevel==="basso")?0:1); }
   getCustomCode(shaderType){
@@ -92471,7 +92495,7 @@ class VehGlassPlugin extends BABYLON.MaterialPluginBase{
 CUSTOM_VERTEX_DEFINITIONS:"#ifdef VEHGLASS\nvarying vec3 vgP;varying vec3 vgN;varying vec2 vgS;\n#endif",
 CUSTOM_VERTEX_MAIN_END:"#ifdef VEHGLASS\nvgP=position;\n#ifdef NORMAL\nvgN=normal;\n#else\nvgN=vec3(0.0);\n#endif\nvgS=vec2(dot(normalize((finalWorld*vec4(0.0,0.0,1.0,0.0)).xyz),vgVl.xyz),vgVl.w);\n#endif" };
     if(shaderType!=="fragment") return null;
-    return { CUSTOM_FRAGMENT_DEFINITIONS:VEH_RAIN_GLSL, CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR:VEH_RAIN_MAIN,
+    return { CUSTOM_FRAGMENT_DEFINITIONS:VEH_RAIN_GLSL+"\n#ifdef VEHGLASS\n"+VEH_WIPE_GLSL+"\n#endif", CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR:VEH_RAIN_MAIN,
       "!#ifdef REFRACTIONFRESNEL":
 "#if defined(VEHGLASS) && defined(REFLECTION) && defined(REFLECTIONFRESNEL)\n"+
 "if(vgIn>0.5){ vec3 vgR=reflect(-viewDirectionW,normalW); float vgF=computeFresnelTerm(viewDirectionW,normalW,reflectionRightColor.a,reflectionLeftColor.a);\n"+
@@ -92553,7 +92577,6 @@ function busModel(){
   frontBand("dark",0.25,0.44,0.04); frontBand("grey",0.44,0.47,0.035);                       // il paraurti, che gira sugli spigoli
   [-0.56,0.56].forEach(x=>{ bx("lamp",x-0.15,x+0.15,0.62,0.76,HL,HL+0.025); bx("pole",x+(x>0?0.17:-0.23),x+(x>0?0.23:-0.17),0.66,0.73,HL,HL+0.02); });   // fari e frecce
   bx("lamp",-0.26,0.26,0.5,0.6,HL,HL+0.015);                                             // la targa (bianca davanti)
-  [-0.35,0.3].forEach(x=>{ const w=MB.CreateBox("busWip",{width:0.75,height:0.025,depth:0.025},scene); w.position.set(x,YW+0.12,HL-0.005); w.rotation.z=x<0?0.35:-0.35; add("dark",w); });   // i tergicristalli
   /* dietro: pannello pieno, lunotto in alto, fanali */
   skin("red",[{y:Y0,P:rearP(0)},{y:YR,P:rearP(0)}],out); bx("glass",-0.95,0.95,YU+0.05,YT-0.1,-HL-0.01,-HL+0.02);
   skin("dark",[{y:0.25,P:rearP(0.04)},{y:0.44,P:rearP(0.04)}],out); bx("nose",-0.26,0.26,0.5,0.6,-HL-0.015,-HL);
@@ -92646,6 +92669,7 @@ function busModel(){
   const wh={ wheels, axis:ax, ang:0, sgn:top.z>0?1:-1 };
   meshes.forEach(m=>{ m.isPickable=false; m.alwaysSelectAsActiveMesh=true; m.__dyn=true; try{ if(typeof shadowGen!=="undefined" && shadowGen && m.material!==M.glass) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} });
   BUS.meshes=meshes; BUS.M=M;
+  vehWiper("bus",inner);                                                               // i tergicristalli che si muovono
   try{ vnScreens("bus",inner,VN_BUS); }catch(e){ console.warn("[notizie] bus",e); }
   return { root, inner, wh }; }
 /* ---- il tabellone della pensilina: «R1 Riverside  2 min» ---- */
@@ -94178,7 +94202,6 @@ function trCarModel(lead){
   /* fanali (bianchi e rossi), accoppiatore, tergicristalli, il bordo nero del vetro */
   [-1,1].forEach(sd=>{ bx(lead?"head":"headOff",sd*0.62,sd*1.0,0.95,1.12,ZT-0.02,ZT+0.01); bx(lead?"tailOff":"tail",sd*0.36,sd*0.52,0.95,1.1,ZT-0.02,ZT+0.012); bx(lead?"head":"headOff",sd*0.08,sd*0.2,3.05,3.13,ZT-rk(3.09)-0.06,ZT-rk(3.09)+0.01); });
   bx("dark",-0.18,0.18,0.42,0.68,ZT,ZT+0.35); bx("steel",-0.12,0.12,0.5,0.6,ZT+0.35,ZT+0.42);
-  [-0.42,0.42].forEach(x=>{ const w=MB.CreateBox("trnWip",{width:0.7,height:0.025,depth:0.025},scene); w.position.set(x,1.62,ZT-rk(1.62)+0.02); w.rotation.z=x<0?0.45:-0.45; add("dark",w); });
   /* sotto: il fondo, le casse delle apparecchiature fra i carrelli */
   bx("under",-HW+0.05,HW-0.05,YB-0.05,YB,Z0+0.1,ZN); bx("under",-1.05,1.05,0.16,YB,-2.9,2.6);
   for(let z=-2.6;z<2.5;z+=0.55) [-1,1].forEach(sd=>bx("dark",sd*1.05-0.01,sd*1.05+0.01,0.2,YB-0.04,z,z+0.04));
@@ -94257,6 +94280,7 @@ function trCarModel(lead){
   const meshes=[];
   Object.keys(parts).forEach(k=>{ const m=BABYLON.Mesh.MergeMeshes(parts[k],true,true,undefined,false,false); if(!m) return; m.name="trn_"+k; m.material=M[k]; m.parent=root; meshes.push(m); });
   const g=meshes.find(m=>m.name==="trn_glass"); if(g) g.alphaIndex=3;
+  vehWiper("trn",root);                                                                 // i tergicristalli che si muovono
   wheels.forEach(w=>{ w.piv.parent=root; w.ms.forEach(m=>meshes.push(m)); });
   /* le porte: due ante per lato, con il finestrino e il pulsante verde fuori */
   const doors={ L:[], R:[] };
@@ -112569,8 +112593,8 @@ function phBuild(){
   const add=(m,mt,x,y,zz)=>{ m.parent=root; m.material=mt; m.isPickable=false; if(x!=null) m.position.set(x,y,zz); m.receiveShadows=false; m.alwaysSelectAsActiveMesh=true; ms.push(m); return m; };
   const frame=pbr("phFrame","#8f9bb0",0.95,0.28), back=pbr("phBack","#27406b",0.25,0.34), glass=pbr("phGlass","#05070b",0.0,0.08), isl=pbr("phIsl","#1d3156",0.3,0.22), lens=pbr("phLens","#0a0d14",0.2,0.05), ringM=pbr("phRing","#b9c3d4",1,0.2);
   add(phSlab("phBody",D.w,D.h,D.r,[[0.0011,-z],[0.0004,-z+0.0004],[0,-z+0.0012],[0,z-0.0012],[0.0004,z-0.0004],[0.0011,z]],true,true),frame);
-  add(phSlab("phGlassF",D.w-0.0018,D.h-0.0018,D.r-0.0009,[[0,-z-0.00012]],true,false),glass);
-  add(phSlab("phGlassB",D.w-0.0022,D.h-0.0022,D.r-0.0011,[[0,z+0.00012]],false,true),back);
+  add(phSlab("phGlassF",D.w-0.0018,D.h-0.0018,D.r-0.0009,[[0,-z-0.0006]],true,false),glass);   // 23 dic: strati a 0,6-0,7 mm l'uno dall'altro. Al fiume le coordinate sono ~1000 m e i float32 della GPU sbagliano di 0,1-0,2 mm: con strati piu' vicini il nero del vetro bucava lo schermo (Giacomo, sulla ruota)
+  add(phSlab("phGlassB",D.w-0.0022,D.h-0.0022,D.r-0.0011,[[0,z+0.0006]],false,true),back);
   /* fotocamere, flash, marchio, tasti laterali */
   const ix=D.w/2-0.0215, iy=D.h/2-0.0225;
   add(phSlab("phIslM",0.034,0.036,0.009,[[0.0006,z],[0,z+0.0008],[0.0005,z+0.0016]],false,true),isl,ix,iy,0);
@@ -112592,9 +112616,9 @@ function phBuild(){
     +"void main(){vec3 s=texture2D(tx,vU).rgb*br,x=s;float k=max(co-1.0,0.0);for(int i=0;i<3;i++)x-=(mix(x,x*x*(3.0-2.0*x),k)-s)/(1.0-k+k*6.0*x*(1.0-x));"
     +"vec3 c=clamp(iO*pow(max(x,0.0),vec3(2.2)),0.0,0.985),a=1.0-0.983729*c,b=0.0245786-0.432951*c,d=-(0.000090537+0.238081*c);"
     +"vec3 v=(-b+sqrt(max(b*b-4.0*a*d,0.0)))/(2.0*a);gl_FragColor=vec4(max(iI*v,0.0)/ex,1.0);}";
-  const sm=new BABYLON.ShaderMaterial("phScreenM",scene,"phScr",{ attributes:["position","uv"], uniforms:["worldViewProjection","ex","co","br"], samplers:["tx"] }); sm.setTexture("tx",tx); sm.backFaceCulling=false; sm.zOffset=-1;
+  const sm=new BABYLON.ShaderMaterial("phScreenM",scene,"phScr",{ attributes:["position","uv"], uniforms:["worldViewProjection","ex","co","br"], samplers:["tx"] }); sm.setTexture("tx",tx); sm.backFaceCulling=false; sm.zOffset=-1; PHN.gm=glass; PHN.sm=sm;
   sm.onBindObservable.add(()=>{ const e=sm.getEffect(); if(e){ e.setFloat("ex",pipe.imageProcessing.exposure); e.setFloat("co",pipe.imageProcessing.contrast); e.setFloat("br",0.965-0.145*(PHN.k||0)); } });
-  PHN.scr=add(phSlab("phScreen",PHN.sw,PHN.sh,D.r-D.bz,[[0,-z-0.0003]],true,false),sm);
+  PHN.scr=add(phSlab("phScreen",PHN.sw,PHN.sh,D.r-D.bz,[[0,-z-0.0013]],true,false),sm);
   ms.forEach(m=>{ m.applyFog=false; try{ glowL.addExcludedMesh(m); }catch(e){} });
   try{ _rvReg(ms); }catch(e){}
   root.scaling.setAll(PH_K); root.rotationQuaternion=new BABYLON.Quaternion(); root.setEnabled(false); }
@@ -112683,6 +112707,7 @@ function phTick(){
   const seen=avatarRoot && avatarRoot.isEnabled() && !(POV.on && POV.lean>=0.03);
   PHN.root.setEnabled(!!seen);
   if(PHN.mode!==phIs3D()){ PHN.mode=phIs3D(); PHN.dirty=true; phDom(); }
+  { const u=phIs3D()?1:0; if(PHN.zu!==u && PHN.sm){ PHN.zu=u; PHN.gm.zOffsetUnits=-1500*u; PHN.sm.zOffsetUnits=-3500*u; } }   // solo da vicino: da lontano lo schermo si vedrebbe attraverso la mano
   if(seen){ const A=phPose(); PHN.ax=A; phHand(A.P,A,PHN.up);
     PHN.root.position.copyFrom(A.P); BABYLON.Quaternion.RotationQuaternionFromAxisToRef(A.x,A.y,A.z,PHN.root.rotationQuaternion);
     /* il fumetto o il giornale piegato passa nella mano sinistra */
@@ -113227,12 +113252,15 @@ function phBadge(){ const b=document.getElementById("ph-btn"); if(!b) return; co
 /* ogni 2 s, col telefono in tasca o in mano: arriva qualcosa? sei all'appuntamento? */
 function phNews(){
   const now=performance.now(), R=PHN.ring;
+  /* 23 dic (Giacomo: «quando sei sopra che fai quest, niente telefonate»): in viaggio (ruota, battello, bus, treno) e con una finestra aperta non squilla; se stava squillando smette e resta fra le perse */
+  let trip=false; try{ trip=!!(RVA.ride||BUS.ride||TRN.ride); }catch(e){}
+  if(R && !(PHN.call&&PHN.call.st!=="ring") && (trip||_dlgOpen())){ PHN.ring=null; if(PHN.call){ PHN.call=null; PHN.app="calls"; } PHN.dirty=true; phBadge(); return; }
   if(R){ if(now>R.end){ PHN.ring=null; if(PHN.call&&PHN.call.st==="ring"){ PHN.call=null; PHN.app="calls"; PHN.dirty=true; } toast("\u{1F4DE} Missed call: "+R.c.who+" \u00b7 Chiamata persa",3600); phBadge(); } else if(!TTS._busy) phTone([[660,0,0.25],[880,0.28,0.25],[660,0.56,0.25],[880,0.84,0.3]]); return; }
   if(area==="town" && !AUTO.on && !paxSeated()) for(const c of PH_CHAT){ if(!c.go || phGet("c",c.u)!==3) continue; const p=(PHN.ctxT||(PHN.ctxT=phCtxTown())).places().find(q=>q.name===c.go); if(p && Math.hypot(p.ax-player.position.x,p.az-player.position.z)<7){ phPut("c",c.u,4); const g=phStars(5,"appuntamento"); phTone([[880,0,0.18],[1175,0.13,0.3]]); toast("\u{1F4AC} "+c.who+": \u201cYou're here! Great to see you!\u201d"+(g?" +"+g+" \u2B50":""),4800); PHN.dirty=true; break; } }
   if(!PHN.next){ PHN.next=now+80000; phBadge(); return; } if(now<PHN.next || document.hidden) return;
-  let busy=true; try{ busy=_dlgOpen()||phHide()||TTS._busy||!!Quest.unit||!!phBlock()||!!(PHN.on&&(PHN.kb||PHN.call||PHN.gps.mode==="nav"))||(paxSeated()&&ptBusy()); }catch(e){} if(busy){ PHN.next=now+15000; return; }
+  let busy=true; try{ busy=!!RVA.ride||_dlgOpen()||phHide()||TTS._busy||!!Quest.unit||!!phBlock()||!!(PHN.on&&(PHN.kb||PHN.call||PHN.gps.mode==="nav"))||(paxSeated()&&ptBusy()); }catch(e){} if(busy){ PHN.next=now+15000; return; }
   PHN.next=now+240000+Math.random()*120000; if(phUnread()-phCmUn()+phMissed()>=3) return;                   // non si accumulano
-  PHN.turn=(PHN.turn||0)+1; const c=PHN.turn%3===0?phNext("t"):phNext("m"); if(c){ PHN.turn%3===0?phRingUp(c):phDeliver(c); } else { const d=PHN.turn%3===0?phNext("m"):phNext("t"); if(d) PHN.turn%3===0?phDeliver(d):phRingUp(d); } }
+  if(trip && (PHN.turn||0)%3===2){ PHN.next=now+15000; return; } PHN.turn=(PHN.turn||0)+1; const c=PHN.turn%3===0?phNext("t"):phNext("m"); if(c){ PHN.turn%3===0?phRingUp(c):phDeliver(c); } else { const d=PHN.turn%3===0?phNext("m"):(trip?null:phNext("t")); if(d) PHN.turn%3===0?phDeliver(d):phRingUp(d); } }
 /* --- disegno --- */
 function phFace(who,x,y,r){ const c=PHN.c, w=PH_WHO[who], g=c.createLinearGradient(x-r,y-r,x+r,y+r); g.addColorStop(0,w[3]); g.addColorStop(1,w[4]); c.fillStyle=g; c.beginPath(); c.arc(x,y,r,0,7); c.fill(); phEmo(w[1],x,y,r*1.15); }
 function phDot(x,y,n){ const t=String(n); phBox(x-10,y-10,20,20,10,"#e5393b"); phT(t,x,y+4.5,12.5,"#fff",{ a:"center", b:750 }); }
