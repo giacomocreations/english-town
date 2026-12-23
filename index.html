@@ -12997,9 +12997,9 @@ function fragNewsTell(npc,cont){
   try{ Sync.set("et_frags",s); }catch(e){}
   const gaz=(f.ch==="gazette");
   const en=gaz?"Oh, wait! Have you read the newspaper today? There's a letter from The Architect on page four, in the Letters column. Go and read it!"
-              :"Oh, wait! Have you heard? People say The Architect left a letter in town. Where? "+f.where+". Go and look for it!";
+              :"Oh, wait! Have you heard? People say The Architect left a letter"+(fragAtRiver(f.id)?"":" in town")+". Where? "+f.where+". Go and look for it!";
   const it=gaz?"Aspetta! Hai letto il giornale di oggi? A pagina quattro, nella colonna delle lettere, c'\u00e8 una lettera dell'Architetto. Vai a leggerla!"
-              :"Aspetta! Hai sentito? Dicono che l'Architetto abbia lasciato una lettera in citt\u00e0: "+f.place+". Vai a cercarla!";
+              :"Aspetta! Hai sentito? Dicono che l'Architetto abbia lasciato una lettera"+(fragAtRiver(f.id)?"":" in citt\u00e0")+": "+f.place+". Vai a cercarla!";
   DialogueBox.open({ npc, icon:"\u{1F4DC}", sub:(npc&&npc.name?npc.name+" \u2014 ":"")+"news!",
     text:en, italian:it,
     buttons:[{ label:"\u{1F44D} Thanks! I'll look for it", cls:"primary", act:()=>{ try{ if(cont) cont(); }catch(e){} } }] });
@@ -31617,6 +31617,34 @@ const PHOTO_MISSIONS=[
           distr:["more","hot","then"],
           it:"Scrivi la didascalia: com'\u00e8 cambiato il clima?" } },
 ];
+/* 23 dic (Giacomo: «2 indizi di terza saranno portati al fiume, compreso l'ultimo finale»).
+   · f10 «The voice on the line» passa dall'altoparlante della metro a quello della stazione Riverside: la lettera parla
+     gia' della linea, dei tunnel bui e delle stazioni, ed e' quello che si e' appena fatto in treno.
+   · f12, l'ultima, non e' piu' nell'archivio dell'ospedale: li' si trova il biglietto che manda al fiume, e la lettera
+     sta in una bottiglia in fondo al pier centrale. Le dodici parole si dicono sempre all'ascensore.
+   Le lettere si spostano SOLO per chi al fiume ci puo' andare (riverOpen): agli altri restano nel posto di prima, cosi'
+   nessuno resta senza l'ultima parola. Chi le ha gia' prese le ritrova nel Diario col posto dove le ha trovate (rv). */
+const FRAG_RIVER={
+  f10:{ at:"riverstation", ch:"audio",
+    place:"all'altoparlante sul binario della stazione Riverside, al fiume (ci si arriva in treno, in bus o in auto)",
+    where:"Riverside station, the loudspeaker on the platform" },
+  f12:{ at:"riverpier", ch:"bottle",
+    place:"in una bottiglia in fondo al pier centrale, al fiume",
+    where:"Riverside, at the end of the middle pier",
+    text:"Dear new citizen,\n\nYou have walked to the end of the pier. The town stops here, but the river goes on, "
+        +"and so do you.\nTwelve words. You have them all now, and you have read every one of them in a language that "
+        +"was not yours three years ago.\nSay them at the lift. The last word is the easiest one: it has been standing "
+        +"here reading this the whole time.\nThe last word is YOU.\n\nA Friend",
+    it:"Caro nuovo cittadino, sei arrivato in fondo al pier. La città finisce qui, ma il fiume va avanti, e anche tu. "
+      +"Dodici parole. Adesso le hai tutte, e le hai lette tutte in una lingua che tre anni fa non era la tua. Dille "
+      +"all'ascensore. L'ultima parola è la più facile: è rimasta qui a leggere per tutto il tempo. L'ultima parola "
+      +"sei TU. — Un amico" } };
+function fragAtRiver(id){
+  if(!FRAG_RIVER[id]) return false;
+  try{ const g=(Sync.get("et_frags",null)||{}).got; if(g && g[id]) return !!g[id].rv; }catch(e){}
+  try{ return riverOpen(); }catch(e){ return false; } }
+FRAGMENTS.forEach(f=>{ const R=FRAG_RIVER[f.id]; if(!R) return;
+  Object.keys(R).forEach(k=>{ const base=f[k]; Object.defineProperty(f,k,{ enumerable:true, get:()=>fragAtRiver(f.id)?R[k]:base }); }); });
 const FRAG_TOT=12;   // 4 per anno × 3 anni: il Diario conta su questo, non su FRAGMENTS.length
 
 const Frag=(function(){
@@ -31644,7 +31672,8 @@ const Frag=(function(){
   function markMiss(id){ const s=st(); s.miss=s.miss||{}; s.miss[id]=1; Sync.set("et_frags",s); }
   function collect(id){
     const f=info(id); if(!f || has(id)) return false;
-    const s=st(); s.got[id]={ on:new Date().toDateString(), retry:missed(id)?1:0 };
+    const s=st(), rv=fragAtRiver(id); s.got[id]={ on:new Date().toDateString(), retry:missed(id)?1:0 };
+    if(rv) s.got[id].rv=1;                              // 23 dic: presa al fiume (il Diario mostra quel posto)
     Sync.set("et_frags",s);
     Stars.awardFragment(id, missed(id));
     return true;
@@ -70302,19 +70331,26 @@ function currentAudioIssue(){
   if(!currentMetroStation) return null;
   for(let i=0;i<AUDIO_ISSUES.length;i++){
     const row=AUDIO_ISSUES[i]; if(row.station!==currentMetroStation) continue;
+    if(fragAtRiver(row.id)) continue;                  // 23 dic: per chi va al fiume la voce e' alla stazione Riverside
     const f=Frag.info(row.id);
     if(f && !f.todo && !Frag.has(f.id) && Frag.unitsDone(f.yr)>=f.thr) return f;
     if(f && Frag.has(f.id)) return f;   // rilettura: stessa fermata, stesso annuncio
   }
   return null;
 }
-function openStationRadio(){
-  const f=currentAudioIssue();
-  const st=METRO_STATIONS.find(s=>s.id===currentMetroStation);
+/* 23 dic: la stessa voce alla stazione del fiume (vedi _rvClueRadio) */
+function riverAudioIssue(){
+  const f=Frag.info("f10"); if(f && clueOffForTeacher()) return f;      // il docente la sente sempre
+  if(!f || !fragAtRiver("f10")) return null;
+  return (Frag.has("f10") || Frag.unitsDone(f.yr)>=f.thr) ? f : null; }
+function openStationRadio(river){
+  const f=river?riverAudioIssue():currentAudioIssue();
+  const st=river?{ name:"Riverside" }:METRO_STATIONS.find(s=>s.id===currentMetroStation);
   if(!f){
     DialogueBox.open({ name:"\uD83D\uDCE2 Station radio", icon:"\uD83D\uDCE2", sub:st?st.name:"Metro",
       text:"", autoSpeak:false,
-      italian:"Il solito annuncio di stazione: prossimo treno fra 3 minuti. Niente di interessante qui.",
+      italian:river?"Solo musica e il rumore del fiume: per ora nessun annuncio per te."
+        :"Il solito annuncio di stazione: prossimo treno fra 3 minuti. Niente di interessante qui.",
       buttons:[{label:"Ok", cls:"primary", act:()=>{}}] });
     return;
   }
@@ -86980,7 +87016,8 @@ function tlAutoQuestInfo(){
   let place=goal?{ name:goal.en, at:()=>({ x:goal.x, z:goal.z }) }:null;
   if(av.length){ const f=av[0];
     msg+=" And you have a clue to collect: a letter from The Architect"+(f.ch==="gazette"?" in the newspaper (the Letters column).":". Where? "+f.where+".");
-    if(f.ch==="pickup"){ let sp=null; try{ sp=fragSpot(f); }catch(e){} if(sp && !active) place={ name:"the Architect's letter", at:()=>sp }; } }
+    if(fragAtRiver(f.id)){ if(!active && AUTO.phase!=="drive" && !_rvAtRiver()) place={ name:"the river", river:true, at:()=>null }; }
+    else if(f.ch==="pickup"){ let sp=null; try{ sp=fragSpot(f); }catch(e){} if(sp && !active) place={ name:"the Architect's letter", at:()=>sp }; } }
   else msg+=" No clues to collect right now.";
   AUTO.offer=place;
   if(place) msg+=" Shall I take you there? Say “Take me there, please”.";
@@ -88205,6 +88242,144 @@ function _rvSwashOn(Z,mats){
   const S=RV_SWASH; S.E=[Z.E[0],Z.E[1]]; S.c=Math.cos(Z.hE); S.s=Math.sin(Z.hE);
   mats.forEach(m=>{ if(m && !m.__swash) m.__swash=new RvSwashPlugin(m); });
   if(!S.obs) S.obs=scene.onBeforeRenderObservable.add(()=>{ S.t+=Math.min(0.1,engine.getDeltaTime()/1000); }); }
+/* =====================================================================
+   23 dic (Giacomo: «2 indizi di terza saranno portati al fiume, compreso l'ultimo finale»; «la grafica deve essere al top»).
+   Nascono con la zona del fiume (_rvZone), quindi all'avvio del gioco non pesano niente.
+   · _rvClueRadio: la colonnina «STATION RADIO» sul binario Riverside, con le due trombe da stazione (f10).
+   · _rvCluePier: la bricola in fondo al pier centrale, con la cima, la lanterna, la targa d'ottone e la bottiglia con la
+     lettera (f12). La bottiglia c'e' solo quando la lettera si puo' prendere; il resto e' arredo del pier.
+   ===================================================================== */
+const RV_CLUE={ bottle:null, scroll:null, halo:null, lamp:null, iR:null, iP:null, t:0, on:false, obs:null };
+function _rvClueMats(){
+  if(RV_CLUE.M) return RV_CLUE.M;
+  const C3=BABYLON.Color3, pbr=(n,hex,met,rough,cc)=>{ const m=new BABYLON.PBRMaterial(n,scene); m.albedoColor=C3.FromHexString(hex).toLinearSpace(); m.metallic=met; m.roughness=rough;
+    if(cc){ m.clearCoat.isEnabled=true; m.clearCoat.intensity=cc; m.clearCoat.roughness=0.12; } return m; };
+  const M={ iron:pbr("rcIron","#23282c",0.75,0.5), brass:pbr("rcBrass","#c9973f",1,0.28), cream:pbr("rcCream","#e9e2cf",0,0.38,0.6), chrome:pbr("rcChrome","#d5dade",1,0.16),
+    cork:pbr("rcCork","#b98a57",0,0.95), wax:pbr("rcWax","#a3161c",0,0.32,0.5), dark:pbr("rcDark","#15181a",0.1,0.9) };
+  /* il vetro: verde bottiglia, sottile, con la faccia di dietro disegnata prima (cosi' si vede lo spessore) */
+  const g=M.glass=pbr("rcGlass","#5fae8d",0,0.06); g.alpha=0.3; g.backFaceCulling=false; g.separateCullingPass=true; g.indexOfRefraction=1.5; g.environmentIntensity=1.3;
+  const lg=M.lampGlass=pbr("rcLampGl","#fff3d6",0,0.1); lg.alpha=0.28; lg.backFaceCulling=false;
+  /* la fiamma: di giorno appena accesa, di notte piena (nightLights) */
+  const fl=M.flame=new BABYLON.StandardMaterial("rcFlame",scene); fl.diffuseColor=C3.FromHexString("#ffdf9a"); fl.specularColor=C3.Black(); fl.emissiveColor=C3.Black(); fl.__nightEmissive=C3.FromHexString("#ffc766"); nightLights.push(fl);
+  /* la corda: trefoli disegnati in diagonale */
+  { const dt=new BABYLON.DynamicTexture("rcRopeT",{width:64,height:64},scene,true), c=dt.getContext(); c.fillStyle="#c6a571"; c.fillRect(0,0,64,64);
+    for(let k=-4;k<8;k++){ const x=k*16; c.strokeStyle="#84643a"; c.lineWidth=4; c.beginPath(); c.moveTo(x,64); c.lineTo(x+32,0); c.stroke(); c.strokeStyle="#e3c999"; c.lineWidth=2; c.beginPath(); c.moveTo(x+7,64); c.lineTo(x+39,0); c.stroke(); }
+    dt.update(); const m=M.rope=new BABYLON.StandardMaterial("rcRope",scene); m.diffuseTexture=dt; m.specularColor=C3.Black(); dt.uScale=40; dt.vScale=2; }
+  /* la pergamena: carta ingiallita con le righe scritte a mano */
+  { const dt=new BABYLON.DynamicTexture("rcPapT",{width:256,height:256},scene,true), c=dt.getContext(), g2=c.createLinearGradient(0,0,0,256); g2.addColorStop(0,"#d9bf86"); g2.addColorStop(0.15,"#f3e4bd"); g2.addColorStop(0.85,"#f0dfb4"); g2.addColorStop(1,"#cfb277");
+    c.fillStyle=g2; c.fillRect(0,0,256,256); for(let i=0;i<260;i++){ c.fillStyle="rgba(120,84,30,"+(0.03+_rvRand(i,970)*0.07)+")"; c.fillRect(_rvRand(i,971)*256,_rvRand(i,972)*256,1+_rvRand(i,973)*5,1+_rvRand(i,974)*3); }
+    c.strokeStyle="rgba(74,50,26,.62)"; c.lineWidth=1.5; for(let r=0;r<19;r++){ let x=14; const y=34+r*10; while(x<240){ const w=8+_rvRand(r*40+x,975)*22; c.beginPath(); c.moveTo(x,y); for(let q=0;q<=w;q+=2) c.lineTo(x+q,y+Math.sin((x+q)*1.1)*0.9); c.stroke(); x+=w+7; } }
+    dt.update(); const m=M.paper=new BABYLON.StandardMaterial("rcPaper",scene); m.diffuseTexture=dt; m.specularColor=C3.Black(); m.emissiveColor=new C3(0.12,0.1,0.05); m.backFaceCulling=false; }
+  return RV_CLUE.M=M; }
+function _rvClueKit(root,list){
+  const B=BABYLON.MeshBuilder, V=(x,y,z)=>new BABYLON.Vector3(x,y,z);
+  const put=(m,mt,x,y,z)=>{ m.parent=root; m.position.set(x,y,z); m.material=mt; m.isPickable=false; m.receiveShadows=true; m.__cast=true; list.push(m); return m; };
+  return { put, V,
+    lathe:(n,pts,mt,x,y,z,tess,twoSided)=>put(B.CreateLathe(n,{shape:pts.map(p=>V(p[0],p[1],0)),tessellation:tess||28,closed:true,sideOrientation:twoSided?BABYLON.Mesh.DOUBLESIDE:BABYLON.Mesh.DEFAULTSIDE},scene),mt,x,y,z),
+    cyl:(n,h,d0,d1,mt,x,y,z,t)=>put(B.CreateCylinder(n,{height:h,diameterTop:d1,diameterBottom:d0,tessellation:t||20},scene),mt,x,y,z),
+    tor:(n,D,t,mt,x,y,z,ts)=>put(B.CreateTorus(n,{diameter:D,thickness:t,tessellation:ts||32},scene),mt,x,y,z),
+    tube:(n,path,r,mt,ts)=>put(B.CreateTube(n,{path:path.map(p=>V(p[0],p[1],p[2])),radius:r,tessellation:ts||10,cap:BABYLON.Mesh.CAP_ALL},scene),mt,0,0,0),
+    /* lastra con gli angoli tondi e il bordo smussato, spessa d (asse z) */
+    slab:(n,w,h,d,r,mt,x,y,z)=>{ const ring=(i)=>{ const o=[], a=w/2-i, b=h/2-i, q=Math.max(0.004,r-i); [[a-q,b-q,0],[-a+q,b-q,1],[-a+q,-b+q,2],[a-q,-b+q,3]].forEach(([cx,cy,k])=>{ for(let j=0;j<=6;j++){ const t=(k+j/6)*Math.PI/2; o.push([cx+Math.cos(t)*q,cy+Math.sin(t)*q]); } }); return o; };
+      const bev=Math.min(0.012,d*0.3), L=[[bev,-d/2],[0,-d/2+bev],[0,d/2-bev],[bev,d/2]], pos=[], ind=[], N=28;
+      L.forEach(([i,zz])=>ring(i).forEach(p=>pos.push(p[0],p[1],zz)));
+      for(let l=0;l<3;l++) for(let k=0;k<N;k++){ const a=l*N+k, b=l*N+(k+1)%N; ind.push(a,a+N,b, b,a+N,b+N); }
+      [0,3].forEach(l=>{ const o=pos.length/3; ring(L[l][0]).forEach(p=>pos.push(p[0],p[1],L[l][1])); for(let k=1;k<N-1;k++) l?ind.push(o,o+k+1,o+k):ind.push(o,o+k,o+k+1); });
+      const nor=[]; BABYLON.VertexData.ComputeNormals(pos,ind,nor); const m=new BABYLON.Mesh(n,scene), vd=new BABYLON.VertexData(); vd.positions=pos; vd.indices=ind; vd.normals=nor; vd.applyToMesh(m); return put(m,mt,x,y,z); } }; }
+function _rvClueRadio(Z,W,hE){
+  const M=_rvClueMats(), A=TRN.O, PA1=A+7.65, p=W(PA1-1.09,3), list=[], g=new BABYLON.TransformNode("rcRadio",scene);
+  g.parent=townRoot; g.position.set(p.x,0.6,p.z); g.rotation.y=hE+Math.PI/2;                       // davanti (-z) verso il binario
+  const K=_rvClueKit(g,list), teal=mat("rcTeal","#0e5f66"); teal.specularColor=new BABYLON.Color3(0.25,0.25,0.25); teal.specularPower=60; teal.emissiveColor=new BABYLON.Color3(0.015,0.09,0.1);
+  K.slab("rcBody",0.46,0.80,0.13,0.06,teal,0,1.32,-0.065);
+  K.slab("rcRim",0.42,0.76,0.012,0.05,M.chrome,0,1.32,-0.132);
+  /* il frontale: insegna, griglia dell'altoparlante, istruzioni */
+  const dt=new BABYLON.DynamicTexture("rcFaceT",{width:512,height:960},scene,true), c=dt.getContext();
+  c.fillStyle="#0e5f66"; c.fillRect(0,0,512,960); c.fillStyle="#f4efe0"; c.fillRect(0,0,512,190); c.fillStyle="#0e5f66"; c.textAlign="center"; c.font="bold 82px Arial"; c.fillText("STATION",256,92); c.fillText("RADIO",256,168);
+  c.fillStyle="#0a474d"; c.beginPath(); c.arc(256,400,176,0,7); c.fill();
+  for(let r=0;r<8;r++){ const n=r?r*6:1; for(let k=0;k<n;k++){ const t=k/n*6.2832+r*0.13; c.fillStyle="#02181b"; c.beginPath(); c.arc(256+Math.cos(t)*r*22,400+Math.sin(t)*r*22,7,0,7); c.fill(); c.strokeStyle="rgba(160,220,225,.28)"; c.lineWidth=1.5; c.beginPath(); c.arc(256+Math.cos(t)*r*22,400+Math.sin(t)*r*22,7.6,0.4,2.4); c.stroke(); } }
+  c.strokeStyle="#f4efe0"; c.lineWidth=7; c.beginPath(); c.arc(256,400,180,0,7); c.stroke();
+  c.fillStyle="#f4efe0"; c.font="bold 46px Arial"; c.fillText("PRESS TO LISTEN",256,664);
+  c.strokeStyle="#7fd0d6"; c.lineWidth=7; for(let q=0;q<2;q++){ c.beginPath(); for(let x=40;x<=472;x+=6) c.lineTo(x,900+q*24+Math.sin(x*0.058+q)*8); c.stroke(); }
+  dt.update(); dt.anisotropicFilteringLevel=8;
+  const fm=new BABYLON.StandardMaterial("rcFaceM",scene); fm.diffuseTexture=dt; fm.emissiveColor=new BABYLON.Color3(0.3,0.3,0.3); fm.specularColor=new BABYLON.Color3(0.12,0.12,0.12);
+  K.put(BABYLON.MeshBuilder.CreatePlane("rcFace",{width:0.384,height:0.72},scene),fm,0,1.32,-0.148);
+  /* il pulsante, con l'anello che si accende quando c'e' la voce dell'Architetto */
+  const b1=K.cyl("rcBtR",0.02,0.105,0.105,M.chrome,0,1.095,-0.154,32), b2=K.cyl("rcBt",0.03,0.066,0.06,M.wax,0,1.095,-0.166,32);
+  const ledM=RV_CLUE.led=mat("rcLedM","#5b4a22"); const ring=K.tor("rcLed",0.088,0.011,ledM,0,1.095,-0.165,36); [b1,b2,ring].forEach(m=>m.rotation.x=-Math.PI/2);
+  /* le due trombe, una per lato del binario, sul palo della pensilina */
+  K.tube("rcArm",[[-0.24,2.42,-0.1],[-0.12,2.5,-0.1],[0.12,2.5,-0.1],[0.24,2.42,-0.1]],0.018,M.iron); K.cyl("rcArmB",0.12,0.07,0.07,M.iron,0,2.5,-0.05,16).rotation.x=Math.PI/2;
+  [-1,1].forEach(s=>{ const h=new BABYLON.TransformNode("rcHorn",scene); h.parent=g; h.position.set(s*0.24,2.42,-0.1); h.rotation.set(0,0,-s*(Math.PI/2+0.2));
+    const Q=_rvClueKit(h,list);
+    Q.lathe("rcHornB",[[0.03,0.02],[0.034,0.08],[0.048,0.15],[0.078,0.22],[0.125,0.275],[0.165,0.30],[0.172,0.298]],M.cream,0,0,0,36,true);
+    Q.tor("rcHornR",0.342,0.014,M.cream,0,0.299,0,36); Q.lathe("rcHornC",[[0,0.17],[0.03,0.165],[0.042,0.12],[0.02,0.06]],M.cream,0,0.03,0,24);
+    Q.cyl("rcHornD",0.13,0.10,0.115,M.iron,0,-0.045,0,24); });
+  RV_CLUE.iR=addInteract({ id:"rv_stationRadio", area:"town", radius:1.8, label:"Station radio", meshes:list.filter(m=>/^rc(Body|Face)/.test(m.name)), pos:()=>g.getAbsolutePosition(),
+    prompt:'\u{1F4E2} <b>Station radio</b> \u00b7 press <b>P</b>', interact:()=>openStationRadio(true) });
+  list.forEach(m=>{ if(m.name==="rcBody"||m.name==="rcFace") m.isPickable=true; });
+  RV_CLUE.radio=g; Z.meshes.push(...list); }
+function _rvCluePier(Z,W,hE,solid){
+  const M=_rvClueMats(), A=0, BB=108.75, p=W(A,BB), list=[], g=new BABYLON.TransformNode("rcPier",scene);
+  g.parent=townRoot; g.position.set(p.x,0.11,p.z); g.rotation.y=hE;                                // davanti (-z) verso chi arriva dal pier
+  const K=_rvClueKit(g,list), wood=floorMat("rcWood",{ style:"wood", hex:"#b08a5c", tile:1.2, dc:0.95, spec:0.03 },1.2,1.2);
+  /* la bricola: tronco un po' rastremato, testa smussata, due cerchi di ferro coi bulloni */
+  K.lathe("rcPost",[[0.235,0],[0.225,0.25],[0.215,0.8],[0.212,0.89],[0.19,0.925],[0,0.93]],wood,0,0,0,32);
+  [0.12,0.82].forEach(y=>{ K.lathe("rcBand",[[0.2,-0.03],[0.236,-0.027],[0.236,0.027],[0.2,0.03]],M.iron,0,y,0,32); for(let k=0;k<6;k++){ const t=k*Math.PI/3+0.3; K.put(BABYLON.MeshBuilder.CreateSphere("rcBolt",{diameter:0.028,segments:6},scene),M.iron,Math.sin(t)*0.236,y,Math.cos(t)*0.236); } });
+  /* la cima: cinque giri stretti attorno al tronco e un capo che scende fino alle assi, arrotolato */
+  { const pts=[]; for(let i=0;i<=200;i++){ const t=i/200*5*2*Math.PI; pts.push([Math.sin(t)*0.243,0.30+i/200*0.17,Math.cos(t)*0.243]); } K.tube("rcRope",pts,0.0175,M.rope,8);
+    const q=[]; for(let i=0;i<=150;i++){ const u=i/150, t=u*3.2*2*Math.PI, r=0.21-u*0.13; q.push([0.52+Math.cos(Math.PI+t)*r,0.02+u*0.012,-0.02+Math.sin(Math.PI+t)*r]); }
+    K.tube("rcRopeE",[[0.05,0.30,0.238],[0.17,0.26,0.19],[0.25,0.15,0.09],[0.285,0.05,0.02]].concat(q),0.0175,M.rope,8); }
+  /* la targa d'ottone, incisa */
+  { const dt=new BABYLON.DynamicTexture("rcPlqT",{width:512,height:256},scene,true), c=dt.getContext(), gr=c.createLinearGradient(0,0,512,256); gr.addColorStop(0,"#d9ad58"); gr.addColorStop(0.5,"#f0cf86"); gr.addColorStop(1,"#bb8a36");
+    c.fillStyle=gr; c.fillRect(0,0,512,256); c.strokeStyle="#6b4a16"; c.lineWidth=6; c.strokeRect(16,16,480,224); c.textAlign="center"; c.fillStyle="#4a3010"; c.font="italic bold 58px Georgia, serif"; c.fillText("For a new citizen",256,112); c.font="italic 46px Georgia, serif"; c.fillText("A Friend",256,190); dt.update(); dt.anisotropicFilteringLevel=8;
+    const pm=new BABYLON.StandardMaterial("rcPlqM",scene); pm.diffuseTexture=dt; pm.specularColor=new BABYLON.Color3(0.5,0.4,0.2); pm.specularPower=40; pm.emissiveColor=new BABYLON.Color3(0.3,0.24,0.13);
+    K.slab("rcPlqB",0.27,0.145,0.02,0.012,M.brass,0,0.645,-0.224); K.put(BABYLON.MeshBuilder.CreatePlane("rcPlq",{width:0.248,height:0.124},scene),pm,0,0.645,-0.240); }
+  /* la lanterna, appesa a un pastorale di ferro piantato accanto */
+  { const X=-0.42, path=[[X,0,0.05]]; for(let i=0;i<=6;i++) path.push([X,0.4+i*0.25,0.05]); for(let i=1;i<=14;i++){ const t=i/14*Math.PI*1.08; path.push([X+0.13-Math.cos(t)*0.13,1.9+Math.sin(t)*0.13,0.05]); }
+    K.tube("rcCrook",path,0.014,M.iron,10); K.cyl("rcFoot",0.02,0.16,0.13,M.iron,X,0.01,0.05,24);
+    const L=RV_CLUE.lamp=new BABYLON.TransformNode("rcLant",scene); L.parent=g; L.position.set(X+0.255,1.875,0.05);
+    const Q=_rvClueKit(L,list); Q.tor("rcLh",0.07,0.008,M.brass,0,-0.035,0,24).rotation.x=Math.PI/2;
+    Q.lathe("rcLt",[[0,-0.065],[0.022,-0.07],[0.03,-0.095],[0.085,-0.135],[0.092,-0.15],[0,-0.15]],M.brass,0,0,0,28); Q.lathe("rcLg",[[0.062,-0.15],[0.074,-0.2],[0.074,-0.28],[0.062,-0.33]],M.lampGlass,0,0,0,28).__cast=false;
+    Q.lathe("rcLb",[[0,-0.33],[0.085,-0.33],[0.09,-0.345],[0.075,-0.375],[0,-0.38]],M.brass,0,0,0,28); for(let k=0;k<4;k++){ const t=k*Math.PI/2+0.4; Q.cyl("rcLw",0.18,0.007,0.007,M.brass,Math.sin(t)*0.08,-0.24,Math.cos(t)*0.08,6); }
+    Q.lathe("rcLf",[[0,-0.31],[0.016,-0.295],[0.021,-0.27],[0.013,-0.235],[0,-0.205]],M.flame,0,0,0,14).__cast=false; Q.cyl("rcLc",0.03,0.03,0.026,M.cork,0,-0.317,0,12); }
+  /* la pozza di luce calda sulle assi, solo di notte (la stessa sfumatura dei lampioni della spiaggia) */
+  if(RIVER.poolTx){ const pm=new BABYLON.StandardMaterial("rcPoolM",scene); pm.diffuseColor=BABYLON.Color3.Black(); pm.specularColor=BABYLON.Color3.Black(); pm.opacityTexture=RIVER.poolTx; pm.emissiveColor=BABYLON.Color3.Black(); pm.disableLighting=true; pm.alpha=0.99; pm.alphaMode=BABYLON.Engine.ALPHA_ADD; pm.zOffset=-3;
+    pm.__nightEmissive=new BABYLON.Color3(0.5,0.34,0.14); nightLights.push(pm); const m=K.put(BABYLON.MeshBuilder.CreateGround("rcPool",{width:5.4,height:5.4},scene),pm,0,0.012,-1.2); m.__cast=false; m.receiveShadows=false; m.scaling.z=0.72; try{ if(typeof glowL!=="undefined" && glowL) glowL.addExcludedMesh(m); }catch(e){} }
+  /* la bottiglia: spalle tonde, collo, anello; dentro la lettera arrotolata col nastro; tappo di sughero e ceralacca */
+  const bt=RV_CLUE.bottle=new BABYLON.TransformNode("rcBottle",scene); bt.parent=g; bt.position.set(0,0.93,0); bt.rotation.y=0.35;
+  const Q=_rvClueKit(bt,list), n0=list.length;
+  /* il rotolo: un foglio avvolto a spirale (due giri), con la scrittura che gira attorno e i bordi della carta in vista */
+  const sp=[[],[]]; for(let i=0;i<=72;i++){ const t=i/72*2.2*2*Math.PI, r=0.026+i/72*0.0105; [0.036,0.226].forEach((y,k)=>sp[k].push(Q.V(Math.sin(t+0.6)*r,y,Math.cos(t+0.6)*r))); }
+  const sc=Q.put(BABYLON.MeshBuilder.CreateRibbon("rcScroll",{pathArray:sp,sideOrientation:BABYLON.Mesh.DOUBLESIDE},scene),M.paper,0.006,0,0); sc.rotation.z=0.07;
+  const rb=Q.tor("rcRib",0.074,0.009,M.wax,0.0,0.13,0,28); rb.scaling.y=1.9; Q.put(BABYLON.MeshBuilder.CreateSphere("rcSeal",{diameterX:0.03,diameterY:0.03,diameterZ:0.012,segments:12},scene),M.wax,0,0.13,-0.041);
+  Q.lathe("rcGlassB",[[0,0.012],[0.05,0.004],[0.066,0.008],[0.071,0.022],[0.071,0.235],[0.066,0.268],[0.048,0.298],[0.029,0.32],[0.024,0.345],[0.0235,0.40],[0.0295,0.404],[0.0295,0.42],[0.023,0.424]],M.glass,0,0,0,40).__cast=true;
+  Q.lathe("rcCork",[[0,0.375],[0.021,0.375],[0.0225,0.424],[0.025,0.455],[0.022,0.462],[0,0.463]],M.cork,0,0,0,20);
+  { const pts=[]; for(let i=0;i<=60;i++){ const t=i/60*3*2*Math.PI; pts.push([Math.sin(t)*0.0275,0.335+i/60*0.02,Math.cos(t)*0.0275]); } Q.tube("rcTwine",pts,0.0036,M.rope,6); }
+  /* un alone caldo dietro la bottiglia, che respira: si nota dalla passeggiata */
+  if(RIVER.poolTx){ const hm=RV_CLUE.haloM=new BABYLON.StandardMaterial("rcHaloM",scene); hm.diffuseColor=BABYLON.Color3.Black(); hm.specularColor=BABYLON.Color3.Black(); hm.disableLighting=true; hm.opacityTexture=RIVER.poolTx; hm.emissiveColor=new BABYLON.Color3(1,0.78,0.36); hm.alphaMode=BABYLON.Engine.ALPHA_ADD; hm.alpha=0.4; hm.disableDepthWrite=true;
+    const h=Q.put(BABYLON.MeshBuilder.CreatePlane("rcHalo",{size:0.95},scene),hm,0,0.2,0); h.billboardMode=BABYLON.Mesh.BILLBOARDMODE_ALL; h.__cast=false; h.receiveShadows=false; h.alphaIndex=1; try{ if(typeof glowL!=="undefined" && glowL) glowL.addExcludedMesh(h); }catch(e){} }
+  RV_CLUE.bm=list.slice(n0); RV_CLUE.bm.forEach(m=>{ if(m.name==="rcGlassB"){ m.isPickable=true; m.alphaIndex=4; } });
+  RV_CLUE.iP=addInteract({ id:"frag_f12_river", area:"town", radius:2.2, label:"the bottle", enabled:false, meshes:list.filter(m=>m.name==="rcGlassB"||m.name==="rcPost"), pos:()=>bt.getAbsolutePosition(),
+    prompt:'\u{1F4DC} Press <b>P</b>: there\'s a <b>letter</b> in the bottle', interact:()=>openFragment(Frag.info("f12")) });
+  solid(A-0.26,A+0.26,BB-0.26,BB+0.26);
+  RV_CLUE.pier=g; bt.setEnabled(false); Z.meshes.push(...list); }
+function rvClueSet(){                                 // chi puo' prendere che cosa, adesso
+  /* il docente (senza classe simulata) la vede sempre, anche se non ha rifatto le unit o l'ha gia' letta: cosi' la puo' mostrare */
+  const f=Frag.info("f12"), on=!!(f && (clueOffForTeacher() || (fragAtRiver("f12") && !Frag.has("f12") && Frag.unitsDone(f.yr)>=f.thr)));
+  if(RV_CLUE.bottle && on!==RV_CLUE.bottle.isEnabled()){ RV_CLUE.bottle.setEnabled(on); try{ addShadowCastersFast(RV_CLUE.bm.filter(m=>m.__cast)); }catch(e){} }
+  if(RV_CLUE.iP) RV_CLUE.iP.enabled=on;
+  RV_CLUE.voice=!Frag.has("f10") && !!riverAudioIssue(); }
+function rvClueTick(){
+  const P=player.position; if(!RIVER.zone(P.x,P.z)) return;
+  const now=performance.now(), s=now/1000;
+  if(now-RV_CLUE.t>700){ RV_CLUE.t=now; try{ rvClueSet(); }catch(e){} }
+  if(RV_CLUE.led){ const k=RV_CLUE.voice?0.55+0.45*Math.sin(s*3.6):0; RV_CLUE.led.emissiveColor.set(k,0.62*k,0.12*k); }
+  if(RV_CLUE.lamp){ RV_CLUE.lamp.rotation.z=Math.sin(s*1.3)*0.035+Math.sin(s*2.1+1)*0.015; RV_CLUE.lamp.rotation.x=Math.sin(s*0.9+2)*0.03; }
+  if(RV_CLUE.haloM && RV_CLUE.bottle.isEnabled()) RV_CLUE.haloM.alpha=0.5+0.2*Math.sin(s*2.0); }
+function _rvClues(Z,W,hE,solid){
+  try{ _rvClueRadio(Z,W,hE); }catch(e){ console.warn("[river] voce in stazione",e); }
+  try{ _rvCluePier(Z,W,hE,solid); }catch(e){ console.warn("[river] bottiglia",e); }
+  if(!RV_CLUE.obs) RV_CLUE.obs=scene.onBeforeRenderObservable.add(rvClueTick);
+  try{ rvClueSet(); refreshShadowCasters(); }catch(e){} }
 function _rvZone(){
   if(RIVER.zone_) return RIVER.zone_;
   const M=_rvMats(), E=_rvAt(RIVER.TOT), hE=E[2], fx=Math.sin(hE), fz=Math.cos(hE), rx=Math.cos(hE), rz=-Math.sin(hE);
@@ -88556,6 +88731,7 @@ function _rvZone(){
   try{ _rvHotDog(W,hE,solid); }catch(e){ console.warn("[river] hot dog",e); }
   try{ _trRiverside(Z,W,hE,rx,rz,fx,fz,rect,box,solid,PROM_B0); }catch(e){ console.warn("[train] Riverside",e); }
   try{ _rvFitness(W,hE,rx,rz,fx,fz,solid,rect,M); }catch(e){ console.warn("[river] fitness",e); }
+  try{ _rvClues(Z,W,hE,solid); }catch(e){ console.warn("[river] indizi",e); }
   const fresh2=scene.meshes.slice(m0).filter(m=>!m.__dyn); _rvReg(fresh2);
   return RIVER.zone_=Z; }
 /* =====================================================================
@@ -90092,7 +90268,11 @@ function RIVER_fare(){ return RIVER.FARE[AUTO.fid]||RIVER.FARE.auto1; }
 function _rvAtRiver(){ const sp=tlAutoSpot(); return !!sp && RIVER.zone(sp.x,sp.z); }
 /* v662 (Giacomo: «andare al fiume col pullman o altri mezzi, per ora, e' bloccato tranne che per il docente»):
    l'andata (auto, bus) solo per il docente e i codici di collaudo. Il ritorno resta sempre aperto. */
-function riverOpen(){ try{ return !!Student.teacher; }catch(e){ return false; } }
+/* 23 dic: chi ci puo' andare si decide qui, con una parola: "docente" (solo lui), "terza" (anche gli alunni di terza,
+   che al fiume hanno due lettere dell'Architetto) o "tutti". Vale per auto, bus e treno. Giacomo, 23 dic: «per ora e'
+   chiuso, poi andranno tutti»: il giorno che si apre basta scrivere "tutti" e le due lettere si spostano da sole. */
+const RIVER_CHI="docente";
+function riverOpen(){ try{ return !!Student.teacher || RIVER_CHI==="tutti" || (RIVER_CHI==="terza" && !!Student.code && studentYear()===3); }catch(e){ return false; } }
 /* il pannello dei soldi: stessa strada di tlAutoGo, con la tariffa fissa */
 function RIVER_go(P){
   const back=_rvAtRiver();
@@ -99941,6 +100121,15 @@ function snArchive(){
       buttons:[{label:"OK", cls:"primary"}] });
     return; }
   const f=Frag.info("f12");
+  /* 23 dic: l'ultima lettera e' al fiume. Nell'archivio resta la cartella dell'Architetto, vuota, col biglietto che ci manda. */
+  if(f && !Frag.has("f12") && fragAtRiver("f12") && sn){
+    DialogueBox.open({ name:"A Friend", icon:"\u{1F5C4}\uFE0F", sub:"Patient: The Architect", autoSpeak:false,
+      text:"There is only a short note in this file.\n\n\u00abI don't like hospitals: I needed some fresh air. My last letter "
+          +"is where the town stops and the water starts. Go to Riverside and walk to the end of the middle pier. A Friend\u00bb",
+      italian:"Nella cartella c'\u00e8 solo un biglietto: l'ultima lettera \u00e8 dove finisce la citt\u00e0 e comincia l'acqua. "
+             +"Vai a Riverside e cammina fino in fondo al pier centrale.",
+      buttons:[{ label:"I'll go to the river", cls:"primary", act:()=>snFinish() }] });
+    return; }
   if(f && !Frag.has("f12")){ openFragment(f); return; }
   if(sn&&sn.phase==="archive") snFinish();
 }
