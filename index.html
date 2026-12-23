@@ -88581,9 +88581,65 @@ function tlAutoAnswer(i){
      banchina, passeggiata di 400 m, 3 pier, parcheggio da 24 stalli, sponda
      opposta con lo skyline. Non e' calpestabile in acqua (addSolid).
    ===================================================================== */
-const RIVER={ on:false, ORG:{x:0,z:1000}, TUN:120, SW:3, TOT:4500, CH:100, ST:5, FARE:{ auto1:4000, turbo:5000, penny:3000, scarlet:5000 }, MINK:30, TOPK:300, TOPK_N:250, CAPS:360,
+const RIVER={ on:false, ORG:{x:0,z:1000}, TUN:120, SW:3, TOT0:4500, CH:100, ST:5, FARE:{ auto1:4000, turbo:5000, penny:3000, scarlet:5000 }, MINK:30, TOPK:300, TOPK_N:250, CAPS:360,
   ch:new Map(), v:0, vt:50, p:0, dir:1, t:0, lane:3, laneT:3, laneO:0, obs:null, P:null, M:null, zone_:null, stall:null, y0:0, seed:7, q:[] };
 RIVER.zone=function(x,z){ return x*x+z*z>650*650; };   // v660d: l'autostrada e il fiume stanno sull'anello a ~1 km (gli interni sono entro 530 m)
+/* ---- LE CURVE STRETTE (23 dic sera, Giacomo: «si possono pensare lungo l'autostrada alcune curve strette per rendere piu'
+   interessanti i sorpassi?»). Tre punti dove il tracciato di prima (la «base») e' quasi dritto: la strada esce verso l'esterno
+   dell'anello, gira stretta (raggio R) e torna sulla base. Prima, dopo e in mezzo la base non cambia: inizio, fiume, parcheggio
+   e galleria restano dove sono, la strada si allunga un po' (RIVER.TOT). La FERROVIA segue sempre la base (BX, BZ, BH, BK):
+   passa dritta all'interno della curva, con le curve dolci di prima.
+   s = metro della base dove si esce, R = raggio della curva stretta, R1 = raggio di uscita e rientro, a = quanto si piega (gradi) */
+const RV_BEND=[ { s:430, R:85, R1:120, a:44 }, { s:1830, R:72, R1:115, a:54 }, { s:2590, R:78, R1:115, a:50 } ];
+function _rvBends(P,T0){
+  const ST=RIVER.ST, X=[],Z=[],H=[],K=[],BX=[],BZ=[],BH=[],BK=[],D=[], put=(x,z,h,u,d)=>{ const i=Math.min(P.n-2,Math.floor(u/ST)), f=u/ST-i, m=(A)=>A[i]+(A[i+1]-A[i])*f;
+    X.push(x); Z.push(z); H.push(h); K.push(0); BX.push(m(P.X)); BZ.push(m(P.Z)); BH.push(m(P.H)); BK.push(P.K[Math.round(u/ST)]); D.push(d); };
+  let i=0; const zone=[];
+  RV_BEND.forEach(B=>{ const i0=Math.round(B.s/ST); for(;i<i0;i++) put(P.X[i],P.Z[i],P.H[i],i*ST,0);
+    /* la curva nel piano (t avanti, w di lato) con raccordi di 26 m, a passi di 0,5 m */
+    const A=B.a*Math.PI/180, q=0.5, L1=B.R1*A, L2=2*B.R*A, tr=26, k0=[], NN=Math.round((2*L1+L2+tr)/q);
+    for(let j=0;j<=NN;j++){ const s=j*q-tr/2; k0.push(s<0||s>2*L1+L2?0:(s<L1||s>L1+L2)?1/B.R1:-1/B.R); }
+    const hw=Math.round(tr/2/q), ks=k0.map((_,j)=>{ let S=0; for(let e=-hw;e<=hw;e++) S+=k0[j+e]||0; return S/(2*hw+1); });
+    let tot=ks.reduce((S,v)=>S+v*q,0); ks.forEach((v,j)=>{ ks[j]=v-tot/ks.length/q; });
+    const pt=[]; let t=0,w=0,a=0; ks.forEach(k=>{ pt.push([t,w,a]); a+=k*q; t+=Math.cos(a)*q; w+=Math.sin(a)*q; });
+    const tE=Math.round(pt[pt.length-1][0]/ST)*ST, wE=pt[pt.length-1][1], f=tE/pt[pt.length-1][0];                     // si rientra su un campione esatto della base
+    const W=pt.map((p,j)=>{ const u=B.s+p[0]*f, wd=p[1]-wE*j/(pt.length-1), n=Math.min(P.n-2,Math.floor(u/ST)), g=u/ST-n, m=(M)=>M[n]+(M[n+1]-M[n])*g, h=m(P.H); return [m(P.X)+Math.cos(h)*wd, m(P.Z)-Math.sin(h)*wd, u, wd]; });
+    const cum=[0]; for(let j=1;j<W.length;j++) cum.push(cum[j-1]+Math.hypot(W[j][0]-W[j-1][0],W[j][1]-W[j-1][1]));
+    const LT=cum[cum.length-1], N=Math.round(LT/ST), s0=X.length*ST; let j=0;
+    for(let e=0;e<N;e++){ const c=e*LT/N; while(cum[j+1]<c) j++; const g=(c-cum[j])/(cum[j+1]-cum[j]), a0=W[j], b0=W[j+1]; let hh=Math.atan2(W[Math.min(W.length-1,j+3)][0]-W[Math.max(0,j-2)][0],W[Math.min(W.length-1,j+3)][1]-W[Math.max(0,j-2)][1]);
+      const u=a0[2]+(b0[2]-a0[2])*g, hb=P.H[Math.min(P.n-1,Math.round(u/ST))]; while(hh-hb>Math.PI) hh-=2*Math.PI; while(hh-hb<-Math.PI) hh+=2*Math.PI;
+      put(a0[0]+(b0[0]-a0[0])*g,a0[1]+(b0[1]-a0[1])*g,hh,u,a0[3]); }
+    zone.push({ s0, s1:X.length*ST, m:(s0+X.length*ST)/2, R:B.R }); i=i0+Math.round(tE/ST); });
+  for(;i<P.n;i++) put(P.X[i],P.Z[i],P.H[i],i*ST,0);
+  const n=X.length; zone.forEach(z=>{ for(let g=0;g<2;g++){ const h=H.slice(); for(let e=z.s0/ST+1;e<z.s1/ST-1;e++) H[e]=(h[e-1]+2*h[e]+h[e+1])/4; } });
+  for(let e=0;e<n-1;e++) K[e]=(H[e+1]-H[e])/ST; K[n-1]=K[n-2]; const F=A=>new Float32Array(A);
+  return { X:F(X),Z:F(Z),H:F(H),K:F(K),BX:F(BX),BZ:F(BZ),BH:F(BH),BK:F(BK),D:F(D),n,zone,T:T0+(n-P.n)*ST }; }
+Object.defineProperty(RIVER,"TOT",{ get(){ return _rvPath().T; } });          // la lunghezza vera, curve strette comprese
+/* il tetto di velocita' (m/s) per le curve strette: accelerazione laterale a (aOut dopo il centro della curva: si puo' spingere in
+   uscita) e, prima, una frenata di b m/s2. Una tabella per senso di marcia e per tipo di guida, calcolata una volta. */
+function _rvCap(key,a,b,aOut,s,d){ const P=_rvPath(), C=P.cap||(P.cap={}), ST=RIVER.ST, n=P.n; let A=C[key+d];
+  if(!A){ A=C[key+d]=new Float32Array(n).fill(200);
+    P.zone.forEach(z=>{ for(let i=z.s0/ST;i<z.s1/ST;i++){ const k=(Math.abs(P.K[i-1])+Math.abs(P.K[i])*2+Math.abs(P.K[i+1]))/4; if(k>1/180) A[i]=Math.sqrt(((i*ST-z.m)*d>45?aOut:a)/k); } });
+    for(let q=1;q<n;q++){ const i=d>0?n-1-q:q, v=A[i+d]; A[i]=Math.min(A[i],Math.sqrt(v*v+2*b*ST)); } }
+  const i=Math.max(0,Math.min(n-2,Math.floor(s/ST))), f=Math.max(0,Math.min(1,s/ST-i)); return A[i]+(A[i+1]-A[i])*f; }
+/* la curva stretta in cui si e', o che arriva entro m metri nel senso d */
+function _rvBendAt(s,d,m){ for(const z of _rvPath().zone){ const a=d>0?z.s0-m:z.s0, b=d>0?z.s1:z.s1+m; if(s>a && s<b) return z; } return null; }
+/* i cartelli: frecce bianche e nere all'esterno della curva (si leggono dai due lati: dietro la freccia e' girata, ed e' giusta per
+   chi viene dall'altra parte) e l'avviso 130 m prima */
+function _rvBendSigns(L,s0,s1){ const P=_rvPath(), ST=RIVER.ST, M=_rvMats();
+  if(!RIVER.bendM){ const mk=(w,h,f,cull)=>{ const dt=new BABYLON.DynamicTexture("rvBd",{width:w,height:h},scene,true), c=dt.getContext(); f(c); dt.update(); const m=new BABYLON.StandardMaterial("rvBdM",scene); m.diffuseTexture=dt; m.emissiveTexture=dt; m.emissiveColor=new BABYLON.Color3(0.34,0.34,0.34); m.specularColor=BABYLON.Color3.Black(); m.backFaceCulling=cull; if(!cull) m.twoSidedLighting=true; return m; };
+    RIVER.bendM={ chev:mk(256,256,c=>{ c.fillStyle="#101214"; c.fillRect(0,0,256,256); c.fillStyle="#fafafa"; c.beginPath(); [[150,18],[40,128],[150,238],[220,238],[110,128],[220,18]].forEach((q,i)=>i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1])); c.fill(); },false),
+      warn:mk(512,640,c=>{ c.fillStyle="#f7c814"; c.fillRect(0,0,512,640); c.strokeStyle="#15171a"; c.lineWidth=12; c.strokeRect(14,14,484,612);
+        c.beginPath(); c.moveTo(256,46); c.lineTo(452,390); c.lineTo(60,390); c.closePath(); c.fillStyle="#fff"; c.fill(); c.strokeStyle="#d0202a"; c.lineWidth=34; c.lineJoin="round"; c.stroke();
+        c.strokeStyle="#15171a"; c.lineWidth=26; c.lineCap="round"; c.beginPath(); c.moveTo(262,346); c.lineTo(262,300); c.quadraticCurveTo(262,262,232,240); c.quadraticCurveTo(212,222,214,190); c.stroke(); c.fillStyle="#15171a"; c.beginPath(); c.moveTo(176,206); c.lineTo(214,146); c.lineTo(250,206); c.fill();
+        c.textAlign="center"; c.font="bold 66px Segoe UI, Arial"; c.fillText("SHARP BEND",256,494,452); c.fillText("SLOW DOWN",256,576,452); },true) }; }
+  const quad=(B,x,z,h,w,y0,y1,fl)=>{ const q=B.P.length/3, c=Math.cos(h), s=Math.sin(h); [[-w,y0,0,0],[w,y0,1,0],[w,y1,1,1],[-w,y1,0,1]].forEach(v=>{ B.P.push(x+c*v[0],v[1],z-s*v[0]); B.U.push(fl?1-v[2]:v[2],v[3]); B.N.push(-s,0,-c); }); B.I.push(q,q+1,q+2,q,q+2,q+3); };
+  const mk=(n,B,m)=>{ if(!B.P.length) return; const o=new BABYLON.Mesh(n,scene), vd=new BABYLON.VertexData(); vd.positions=B.P; vd.uvs=B.U; vd.normals=B.N; vd.indices=B.I; vd.applyToMesh(o); o.material=m; o.parent=townRoot; o.isPickable=false; o.freezeWorldMatrix(); L.push(o); };
+  const nb=()=>({ P:[],U:[],N:[],I:[] }), C=nb(), G=nb(), W=nb();
+  P.zone.forEach(z=>{ for(let s=Math.ceil(z.s0/12)*12; s<z.s1; s+=12){ if(s<s0||s>=s1) continue; const k=(P.K[s/ST|0]+P.K[(s/ST|0)+1])/2; if(Math.abs(k)<1/100) continue;
+      const a=_rvAt(s), sd=k<0?1:-1, o=sd*24, x=a[0]+Math.cos(a[2])*o, y=a[1]-Math.sin(a[2])*o, h=a[2]+sd*0.35; quad(C,x,y,h,0.95,1.1,3.0,k>0); quad(G,x+Math.sin(h)*0.05,y+Math.cos(h)*0.05,h,0.07,0,1.2,false); }
+    [[z.s0-130,1],[z.s1+130,-1]].forEach(q=>{ if(q[0]<s0||q[0]>=s1) return; const a=_rvAt(q[0]), o=-q[1]*25.2, h=a[2]+(q[1]<0?Math.PI:0), x=a[0]+Math.cos(a[2])*o, y=a[1]-Math.sin(a[2])*o; quad(W,x,y,h,1.75,1.5,5.9,false); [-1.2,1.2].forEach(e=>quad(G,x+Math.cos(h)*e+Math.sin(h)*0.06,y-Math.sin(h)*e+Math.cos(h)*0.06,h,0.09,0,5.6,false)); }); });
+  mk("rvBdC",C,RIVER.bendM.chev); mk("rvBdW",W,RIVER.bendM.warn); if(!M.post2){ M.post2=mat("rvBdP","#5d6a73"); M.post2.backFaceCulling=false; } mk("rvBdG",G,M.post2); }
 /* ---- il percorso: heading(s) integrando la curvatura ---- */
 function _rvPath(){
   if(RIVER.P) return RIVER.P;
@@ -88593,7 +88649,7 @@ function _rvPath(){
      piu' piccoli. La sterzata la decide un pilota che segue un raggio che ondeggia (curve vere, non un cerchio).
      Seconda passata: fra 1100 e 400 m dalla fine la direzione si porta a un multiplo di 90 gradi (i solidi sono allineati
      agli assi: vedi i pier) e punta fuori dall'anello; gli ultimi 400 m sono dritti (l'erba dei pezzi non copre il fiume). La prima passata registra la sterzata, la seconda la ripete aggiungendo la correzione. */
-  const T=RIVER.TOT, ST=RIVER.ST, n=Math.ceil(T/ST)+60, X=new Float32Array(n), Z=new Float32Array(n), H=new Float32Array(n), K=new Float32Array(n), K0=new Float32Array(n);
+  const T=RIVER.TOT0, ST=RIVER.ST, n=Math.ceil(T/ST)+60, X=new Float32Array(n), Z=new Float32Array(n), H=new Float32Array(n), K=new Float32Array(n), K0=new Float32Array(n);
   const sm=(a,b,s)=>{ const u=Math.max(0,Math.min(1,(s-a)/(b-a))); return u*u*(3-2*u); };
   const wrap=a=>{ while(a>Math.PI) a-=2*Math.PI; while(a<-Math.PI) a+=2*Math.PI; return a; };
   const R0=1000, RA=60; let err=0;
@@ -88609,14 +88665,16 @@ function _rvPath(){
     if(pass===0){ const he=H[n-1]+kl*ST, iT=Math.round(T/ST), out=Math.atan2(X[iT],Z[iT]);         // il fiume si apre verso l'esterno dell'anello
       let tg=Math.round(out/(Math.PI/2))*(Math.PI/2); while(tg-he>Math.PI) tg-=2*Math.PI; while(he-tg>Math.PI) tg+=2*Math.PI; err=he-tg; }
   }
-  return RIVER.P={ X,Z,H,K,n};
+  return RIVER.P=_rvBends({ X,Z,H,K,n },T);
 }
 /* [x,z,heading] al metro s (oltre i capi: si prolunga in linea retta) */
 function _rvAt(s){
   const P=_rvPath(), ST=RIVER.ST; s=Math.max(0,s);
   let i=Math.floor(s/ST); if(i>P.n-2) i=P.n-2; const f=s/ST-i;
+  if(RIVER.base) return [P.BX[i]+(P.BX[i+1]-P.BX[i])*f, P.BZ[i]+(P.BZ[i+1]-P.BZ[i])*f, P.BH[i]+(P.BH[i+1]-P.BH[i])*f];       // la base senza le curve strette (ferrovia, prato)
   return [P.X[i]+(P.X[i+1]-P.X[i])*f, P.Z[i]+(P.Z[i+1]-P.Z[i])*f, P.H[i]+(P.H[i+1]-P.H[i])*f];
 }
+function _rvOnBase(f){ RIVER.base=true; try{ return f(); } finally{ RIVER.base=false; } }
 function _rvK(s){ const P=_rvPath(); const i=Math.max(0,Math.min(P.n-1,Math.round(s/RIVER.ST))); return P.K[i]; }
 /* ---- registrazione nell'octree (vedi sopra) ---- */
 function _rvReg(list){
@@ -88727,8 +88785,9 @@ function _rvChunk(i){
   const R=(name,a,b,o0,o1,y,m,uk,vk)=>{ const r=_rvRib(name,a,b,o0,o1,y,m,uk,vk); L.push(r); r.__ground=(y>=0.05 && m!==M.grass && m!==M.field)?true:false; if(m===M.grass||m===M.field) r.__ground=true; r.isPickable=r.__ground; r.receiveShadows=r.__ground; return r; };   // v663: le ombre dei veicoli sull'asfalto (Giacomo: «nel bus non le vedo»)
   /* prato largo (+ ogni tanto un campo a strisce, come il campo sportivo) */
   const fieldSide=(_rvRand(i,1)<0.5)?-1:1, hasField=_rvRand(i,2)<0.45;
-  R("rvG",s0,s1,-300,300,0.0,M.grass,1,1);
-  if(hasField){ const o=fieldSide*(fieldSide<0?78+_rvRand(i,3)*20:40+_rvRand(i,3)*30), w=30+_rvRand(i,4)*50; R("rvF",s0+10,s1-10,Math.min(o,o+fieldSide*w),Math.max(o,o+fieldSide*w),0.012,M.field,1,1); }   // v663: a sinistra oltre la ferrovia
+  const bz=_rvPath().zone.some(z=>s1>z.s0-120 && s0<z.s1+120);                                    // 23 dic: attorno alle curve strette niente campi (la strada ci passa sopra)
+  _rvOnBase(()=>R("rvG",s0,s1,-300,300,0.0,M.grass,1,1));
+  if(hasField && !bz){ const o=fieldSide*(fieldSide<0?78+_rvRand(i,3)*20:40+_rvRand(i,3)*30), w=30+_rvRand(i,4)*50; R("rvF",s0+10,s1-10,Math.min(o,o+fieldSide*w),Math.max(o,o+fieldSide*w),0.012,M.field,1,1); }   // v663: a sinistra oltre la ferrovia
   R("rvSh",s0,s1,-22.5,22.5,0.06,M.shoulder,ASPH_REP,ASPH_REP);                       // banchina + corsie
   R("rvRoad",s0,s1,-18.5,-1.5,0.08,M.road,ASPH_REP,ASPH_REP); R("rvRoad",s0,s1,1.5,18.5,0.08,M.road,ASPH_REP,ASPH_REP);
   /* spartitraffico: new jersey in calcestruzzo */
@@ -88739,7 +88798,8 @@ function _rvChunk(i){
   [-12.25,-8.75,-5.25,5.25,8.75,12.25].forEach(o=>{ const d=_rvDash("rvDs",s0,s1,o,0.1,M.white,3,9,0.08); if(d) L.push(d); });
   [-1.62,1.62].forEach(o=>R("rvYl",s0,s1,o-0.07,o+0.07,0.1,M.yellow,1,1));
   _rvRail(L,i,s0,s1);
-  try{ _trChunk(L,i,s0,s1); }catch(e){ console.warn("[train] linea",e); }      // v663: la ferrovia a 70 m, a sinistra andando al fiume
+  if(bz || _rvPath().zone.some(z=>s1>z.s0-140 && s0<z.s1+140)) try{ _rvBendSigns(L,s0,s1); }catch(e){ console.warn("[river] cartelli curva",e); }
+  try{ _rvOnBase(()=>_trChunk(L,i,s0,s1)); }catch(e){ console.warn("[train] linea",e); }      // v663: la ferrovia a 70 m, a sinistra andando al fiume
   if(i===0){ const O=RIVER.ORG; _rvTunnelW(O.x-RIVER.TUN,O.x,O.z-8.5,14,false,1).forEach(x=>L.push(x)); { const TR=_rvTunnelW(O.x-RIVER.TUN,O.x,O.z+8.5,14,false,-1); TR.forEach(x=>L.push(x)); RV_PORTAL.hw={ end:TR.find(m=>m.name==="tnEnd")||null }; } }   // v660d: due gallerie di 120 m (andata e ritorno), l'uscita verso il fiume
   /* lampioni sullo spartitraffico, ogni 40 m (istanze sottili) */
   { const LM=_rvLampMaster(), mats=[], mats2=[];
@@ -88748,7 +88808,7 @@ function _rvChunk(i){
       [LM.body,LM.heads].forEach(src=>{ const c=src.clone("rvLi"+i); c.isVisible=true; c.thinInstanceSetBuffer("matrix",buf,16,true); c.alwaysSelectAsActiveMesh=true; c.isPickable=false; L.push(c); }); } }
   /* cartello a portale ogni km */
   for(let s=Math.ceil(s0/1000)*1000; s<s1; s+=1000) if(s>0 && s<RIVER.TOT-200){ const g=_rvGantry(s,"RIVERSIDE", ((RIVER.TOT-s)/1000).toFixed(1)+" km"); if(g) g.forEach(x=>L.push(x)); }
-  if(i===1){ const g=_rvGantry(180,"RIVERSIDE MOTORWAY","toll paid · 4.5 km"); if(g) g.forEach(x=>L.push(x)); }
+  if(i===1){ const g=_rvGantry(180,"RIVERSIDE MOTORWAY","toll paid · "+(RIVER.TOT/1000).toFixed(1)+" km"); if(g) g.forEach(x=>L.push(x)); }
   /* alberi, cespugli, rocce: si piantano a poco a poco (_rvScen), 5 per fotogramma:
      spawnProp costa ~1 ms l'uno, tutti insieme erano uno scatto ogni 100 m */
   const meshes=scene.meshes.slice(m0);
@@ -88766,8 +88826,12 @@ function _rvScen(ent){
     const kk=Math.floor(_rvRand(i,130+k)*_RV_KEYS.length), pine=_RV_KEYS[kk]==="tree_pine";
     /* il pino e' un boschetto largo ~20 m: piu' lontano dalla strada e dalla ferrovia, se no le chiome ci finiscono sopra */
     const s=ent.s0+_rvRand(i,10+k)*(ent.s1-ent.s0), side=(_rvRand(i,50+k)<0.5)?-1:1, off=side*((pine?40:30)+Math.pow(_rvRand(i,90+k),1.4)*110);
-    if(Math.abs(off-TRN.O)<(pine?16:11)) continue;                                            // v663: niente alberi sulla ferrovia
+    const PB=_rvPath(), nz=PB.zone.some(q=>s>q.s0-320 && s<q.s1+320);
+    if(!nz && Math.abs(off-TRN.O)<(pine?16:11)) continue;                                            // v663: niente alberi sulla ferrovia
     const a=_rvAt(s), x=a[0]+Math.cos(a[2])*off, z=a[1]-Math.sin(a[2])*off;
+    if(nz){ let bad=false; const i0=Math.floor(s/RIVER.ST), rr=(pine?37:27), rt=(pine?16:11);          // vicino alle curve strette si misura la distanza vera da strada e ferrovia
+      for(let j=Math.max(0,i0-75);j<Math.min(PB.n,i0+75)&&!bad;j++){ if(Math.hypot(x-PB.X[j],z-PB.Z[j])<rr) bad=true; else if(Math.hypot(x-PB.BX[j]-Math.cos(PB.BH[j])*TRN.O,z-PB.BZ[j]+Math.sin(PB.BH[j])*TRN.O)<rt) bad=true; }
+      if(bad) continue; }
     if(i<2 && x>-126) continue;                                                              // 23 dic: li' c'e' la montagna della galleria
     { const dx=x-E[0], dz=z-E[1]; if(dx*sh+dz*ch>-34) continue; }                            // 14 dic: dentro la zona del fiume gli alberi li mette _rvZone (niente doppioni addosso)
     try{ const r=spawnProp(_RV_KEYS[kk],x,z,_RV_SZ[kk]*(0.8+_rvRand(i,170+k)*0.5),{ byHeight:true, occluder:false, ry:_rvRand(i,210+k)*6.28 }); if(r){ ent.nodes.push(r); if(kk!==4 && kk!==5 && _rvTreeShadow(r)) cast=true; } }catch(e){} }
@@ -91702,7 +91766,7 @@ function _rvStart(P,back,opt){
   const k=_trafficCars.indexOf(tc); if(k>=0) _trafficCars.splice(k,1);
   TRAFFIC_ZONES.forEach(Z=>{ if(Z.h===tc) Z.h=null; });
   tc.manual=true; tc.stopS=null; tc.loop=null; tc.arrived=false; tc.near=false;
-  RIVER.dir=back?-1:1; RIVER.p=opt.p||0; RIVER.d=0; RIVER.stage=back?"road":"ramp"; RIVER.hold=false; RIVER.t=0; RIVER.v=opt.v||7; RIVER.vt=50; RIVER.slowT=0;
+  RIVER.dir=back?-1:1; RIVER.p=opt.p||0; RIVER.d=0; RIVER.stage=back?"road":"ramp"; RIVER.hold=false; RIVER.t=0; RIVER.v=opt.v||7; RIVER.vt=50; RIVER.slowT=0; RIVER.boostT=0; RIVER.bendZ=null; RIVER.lastOk=false; RIVER.boosted=false;
   RIVER.lane=3; RIVER.laneT=3; RIVER.laneO=back?3:0; RIVER.y0=C.root.position.y;
   if(RIVER.preDir!==RIVER.dir || !RIVER.ch.size) _rvPrebuild(RIVER.dir);
   RIVER.on=true; AUTO.qT=back?2:3; AUTO.q=null; rvRaceReset(); try{ tlAutoPanelDraw(); }catch(e){}
@@ -91760,6 +91824,15 @@ function _rvTick(){
   /* 19 dic (Giacomo: «nelle piccole curve rallenta di 15 km/h cosi' e' piu' verosimile»): nelle curve dell'autostrada
      (raggio sotto i 500 m, tutto dai 300 m in giu') si va 15 km/h sotto la velocita' delle risposte, poi si riprende */
   if(!ramp && kv>1e-5){ const f=Math.max(0,Math.min(1,(500-1/kv)/200)); if(f>0) target=Math.max(RIVER.MINK,target-15*f); }
+  /* 23 dic sera, LE CURVE STRETTE (RV_BEND). Giacomo: «nelle curve strette per forza rallenta, fai come hai detto tu»: una frenata breve
+     prima della curva (~90 km/h in mezzo) e, in uscita, se l'ultima risposta era giusta, 5 s di accelerata forte (10 m/s2 e +30 km/h)
+     per sorpassare chi e' davanti. Se era sbagliata si riprende piano. Fuori da qui vale sempre «se rispondo giusto non rallenta». */
+  let bendB=false; if(RIVER.boostT>0) RIVER.boostT-=dt;
+  if(!ramp){ const d=RIVER.dir, z=_rvBendAt(s,d,0);
+    if(z && z!==RIVER.bendZ && (s-z.m)*d>45){ RIVER.bendZ=z; RIVER.bendX=RIVER.t; RIVER.boosted=false; if(RIVER.lastOk) _rvBoost(); }
+    if(!z && RIVER.bendZ && RIVER.t-RIVER.bendX>8) RIVER.bendZ=null;
+    if(RIVER.boostT>0) target=Math.min(top,target+30);
+    const cb=_rvCap("P",9.2,9.5,17,s,d)*3.6; if(cb<target){ target=Math.max(RIVER.MINK,cb); bendB=true; } }
   if(!ramp){ const pc=_rvPeerStep(s,target); if(pc<target) target=Math.max(RIVER.MINK,pc); }          // v660: compagni davanti
   if(!ramp){ const hc=_htPlayerStep(s,target); if(hc<target) target=Math.max(0,hc); }                 // v665: auto del traffico davanti (si puo' anche fermare in coda)
   if(!ramp && RIVER.dir>0 && RIVER.p<RIVER.SW+60) RIVER.laneT=8/3.5;                               // v660d: fuori dalla galleria si resta in corsia, poi a sinistra
@@ -91778,8 +91851,8 @@ function _rvTick(){
      (_htPlayerStep). */
   const remA=RIVER.TOT-RIVER.p, arrB=(!ramp && RIVER.dir>0 && remA<700);
   if(arrB) target=Math.min(target,3.6*_rvArrCap(remA));
-  const tv=target/3.6, dv=tv-RIVER.v, v0=RIVER.v; RIVER.v+=Math.max(-(arrB?11:7)*dt,Math.min(3.6*dt,dv));
-  if(arrB && dt>0 && (v0-RIVER.v)/dt>6.5 && RIVER.v>6){ try{ SFX.screech(Math.min(1,RIVER.v/22)); }catch(e){} }   // come in citta' in beast mode
+  const tv=target/3.6, dv=tv-RIVER.v, v0=RIVER.v; RIVER.v+=Math.max(-(arrB||bendB?11:7)*dt,Math.min((RIVER.boostT>0?10:3.6)*dt,dv));
+  if((arrB||bendB) && dt>0 && (v0-RIVER.v)/dt>6.5 && RIVER.v>6){ try{ SFX.screech(Math.min(1,RIVER.v/22)); }catch(e){} }   // come in citta' in beast mode
   if(ramp) RIVER.d+=RIVER.v*dt; else RIVER.p+=RIVER.v*dt;
   RIVER.laneO+=(RIVER.laneT-RIVER.laneO)*Math.min(1,dt*1.6);
   tc.cv=RIVER.v/TRAFFIC_SPEED; AUTO.kmh=Math.round(RIVER.v*3.6); rvRaceTick(dt);
@@ -91793,10 +91866,12 @@ function _rvTick(){
       else _rvJoinTown(); } }
   else if(RIVER.dir>0 && RIVER.p>=RIVER.TOT) _rvArrive();
   else if(RIVER.dir<0 && RIVER.p>=RIVER.TOT-RIVER.SW){ RIVER.stage="ramp"; RIVER.d=RIVER.p-(RIVER.TOT-RIVER.SW); RIVER.laneO=RIVER.laneT=3; _rvPlace(0); _rvSnapCam(); } }
+function _rvBoost(){ RIVER.boostT=5; RIVER.boosted=true; try{ toast("\u{1F680} Great answer! Speed up and overtake! \u00b7 Accelera e sorpassa!",2200); }catch(e){} try{ SFX.boost&&SFX.boost(); }catch(e){} }
 /* risposta del cervellone: cambia la velocita' obiettivo */
 function RIVER_answer(ok,tries){
   const st=tlAutoFast()?20:10;
-  if(ok) RIVER.vt+=tries===0?st:st/2; else { RIVER.vt-=st; RIVER.slowT=4; }
+  if(ok) RIVER.vt+=tries===0?st:st/2; else { RIVER.vt-=st; RIVER.slowT=4; RIVER.boostT=0; }
+  RIVER.lastOk=!!ok; if(ok && RIVER.bendZ && !(RIVER.boostT>0) && !RIVER.boosted && RIVER.t-RIVER.bendX<6) _rvBoost();      // giusta appena usciti dalla curva: vale lo stesso
   RIVER.vt=Math.max(RIVER.MINK,Math.min(_rvTopK(),RIVER.vt)); }
 function _rvStop(){ RIVER.on=false; if(RIVER.obs){ scene.onBeforeRenderObservable.remove(RIVER.obs); RIVER.obs=null; } }
 function _rvArrive(){
@@ -92054,15 +92129,15 @@ function _htRoadStep(c,dt,L){
   if(c.lcT<=0 && Math.abs(c.lo-c.lt)<0.15 && !(d>0 && c.s>T-450 && Math.round(c.lt)>=2)){
     const cur=Math.round(c.lt), forced=d>0 && c.s>T-1300 && cur<2;
     const blocked=!!(sf.l && sf.l.g<75 && sf.l.o.v<c.vmax-2.2);
-    let tl=cur;
-    if(forced){ tl=cur+1; }
-    else if(blocked && cur>0) tl=cur-1;
-    else if(!blocked && cur!==(d>0&&c.s>T-1300?Math.max(2,c.pl):c.pl) && !(d<0&&c.s>T-130)){ tl=cur+((d>0&&c.s>T-1300?Math.max(2,c.pl):c.pl)>cur?1:-1);
+    let tl=cur; const bz=!!_rvBendAt(c.s,d,260);                                              // 23 dic: nelle curve strette la corsia di sorpasso resta libera (per il giocatore)
+    if(forced || (bz && cur===0)){ tl=cur+1; }
+    else if(blocked && cur>(bz?1:0)) tl=cur-1;
+    else if(!blocked && !bz && cur!==(d>0&&c.s>T-1300?Math.max(2,c.pl):c.pl) && !(d<0&&c.s>T-130)){ tl=cur+((d>0&&c.s>T-1300?Math.max(2,c.pl):c.pl)>cur?1:-1);
       const l2=_htLead({ d, s:c.s, lo:tl, lt:tl, v:c.v, len:c.len },L); if(l2 && l2.g<110 && l2.o.v<c.vmax-2.2) tl=cur; }          // nella corsia di rientro c'e' un lento davanti: si resta
     if(tl!==cur && _htFreeL(c,tl,L)){ c.lt=tl; c.lcT=_htR(3.5,7); c.vmax=_htR(HT_LV[tl][0],HT_LV[tl][1]); } }
   const lo0=c.lo; c.lo+=(c.lt-c.lo)*Math.min(1,dt*1.6); if(Math.abs(c.lt-c.lo)<0.03) c.lo=c.lt; c.dlo=(c.lo-lo0)/Math.max(dt,1e-3);
   let vt=c.vmax; if(sf.v<vt) vt=sf.v;
-  const kv=Math.abs(_rvK(c.s+25*d)); if(kv>1e-5) vt=Math.min(vt,Math.sqrt(9/kv));
+  vt=Math.min(vt,_rvCap("N",5.2,2.4,6.5,c.s,d));                                  // curve strette: ~65 km/h, frenando prima; in fila si stringono
   if(d>0 && c.st===-3 && c.s>T-380){ const k=_htPickStall(); if(k>=0){ c.st=k; HT.st[k].res=c; } else c.st=-2; }
   if(d>0 && c.s>T-150){
     if(!c.own) c.own=_htGrant(c,L);
@@ -93442,7 +93517,7 @@ function busTick(){
   /* ---------- in autostrada ---------- */
   else if(BUS.st==="road"){
     const s=BUS.dir>0?BUS.p:RIVER.TOT-BUS.p, kv=Math.abs(_rvK(s+30)), rem=RIVER.TOT-BUS.p;
-    let tv=BUS.KMH/3.6; if(kv>1e-5) tv=Math.min(tv,Math.sqrt(1.6/kv));
+    let tv=BUS.KMH/3.6; if(kv>1e-5) tv=Math.min(tv,Math.sqrt(1.6/kv)); tv=Math.min(tv,_rvCap("B",1.6,1.1,1.6,s,BUS.dir));
     if(BUS.dir>0){ tv=Math.min(tv,Math.sqrt(36+2*0.9*Math.max(0,RIVER.TOT-40-BUS.p))); if(BUS.p<RIVER.SW+60) BUS.laneT=8/3.5; else BUS.laneT=3; }
     else { if(rem<700){ BUS.laneT=8/3.5; tv=Math.min(tv,Math.max(12,(50+(rem-200)*0.25)/3.6)); } else BUS.laneT=3; }
     if(BUS.p<RIVER.SW+70 && BUS.dir<0) tv=Math.min(tv,(30+BUS.p*0.4)/3.6);
@@ -94042,7 +94117,7 @@ function vnLoad(){ const S=VNEWS, now=Date.now();
 function trLine(){
   if(TRN.L) return TRN.L;
   const ST=2.5, n=Math.ceil((RIVER.TOT+40)/ST)+1, X=new Float64Array(n), Z=new Float64Array(n), H=new Float64Array(n), U=new Float64Array(n);
-  for(let i=0;i<n;i++){ const a=_rvAt(i*ST); X[i]=a[0]+Math.cos(a[2])*TRN.O; Z[i]=a[1]-Math.sin(a[2])*TRN.O; H[i]=a[2]; if(i) U[i]=U[i-1]+Math.hypot(X[i]-X[i-1],Z[i]-Z[i-1]); }
+  for(let i=0;i<n;i++){ const a=_rvOnBase(()=>_rvAt(i*ST)); X[i]=a[0]+Math.cos(a[2])*TRN.O; Z[i]=a[1]-Math.sin(a[2])*TRN.O; H[i]=a[2]; if(i) U[i]=U[i-1]+Math.hypot(X[i]-X[i-1],Z[i]-Z[i-1]); }
   const L=TRN.L={ ST, X, Z, H, U, n };
   L.uEnd=trUofS(RIVER.TOT+TRN.ENDB); return L; }
 function trUofS(s){ const L=TRN.L, i=Math.max(0,Math.min(L.n-2,Math.floor(s/L.ST))), f=s/L.ST-i; return L.U[i]+(L.U[i+1]-L.U[i])*f; }
@@ -94716,7 +94791,7 @@ function trTick(){
 function trRun(dt){
   const L=trLine(); let tv;
   if(TRN.seg==="town"){ tv=TRN.dir>0?60/3.6:Math.min(45/3.6,Math.sqrt(2*0.6*Math.max(0,TRN.pos))+0.15); }
-  else { const p=trAtU(TRN.pos), k=Math.abs(_rvK(p.s)), kr=k/Math.max(0.3,1-k*Math.abs(TRN.O)); tv=100/3.6; if(kr>1e-5) tv=Math.min(tv,Math.sqrt(1.1/kr));
+  else { const p=trAtU(TRN.pos), k=Math.abs(_rvPath().BK[Math.min(_rvPath().n-1,Math.round(p.s/RIVER.ST))]), kr=k/Math.max(0.3,1-k*Math.abs(TRN.O)); tv=100/3.6; if(kr>1e-5) tv=Math.min(tv,Math.sqrt(1.1/kr));
     if(TRN.dir>0) tv=Math.min(tv,Math.sqrt(2*0.6*Math.max(0,L.uEnd-TRN.pos))+0.15);
     else { tv=Math.min(tv,(45+Math.max(0,TRN.pos-200)*0.12)/3.6); if(L.uEnd-TRN.pos<40) tv=Math.min(tv,(8+(L.uEnd-TRN.pos)*0.5)/3.6+2); } }
   TRN.v+=Math.max(-1.0*dt,Math.min(0.6*dt,tv-TRN.v));
@@ -113319,7 +113394,7 @@ function phCtxRiver(){ const E=_rvAt(RIVER.TOT), h=E[2], s=Math.sin(h), k=Math.c
     places:()=>[P("\u{1F366}","Riverside Gelato",12,59.8),P("\u{1F366}","Lemon Tree Gelato",-96,59.8),P("\u{1F366}","Beach Ice Cream",176,59.8),P("\u{1F32D}","Tony's Hot Dogs",-12,60),P("\u{1F32D}","Big Joe's",-56,60),P("\u{1F32D}","Sunny Dogs",132,60),P("\u{1F4AA}","Fitness area",70,58),P("\u{1F68C}","Bus stop",20,42),P("\u{1F686}","Riverside Station",-66,-6),P("\u{1F3D6}\uFE0F","The beach",228,58),P("\u{1F17F}\uFE0F","Car park",0,20)],
     roads:[["Riverside Drive",0,-60,0,30,14]], paths:[[-190,65,200,65,8],[-60,39,60,39,4],[0,41,0,62,3]] }; }
 /* in viaggio: l'autostrada attorno alla citta' */
-function phCtxRoad(){ const L=[]; for(let s=0;s<=RIVER.TOT;s+=60){ const p=_rvAt(s); L.push([p[0],p[1]]); } return { id:"road", b:[-1300,1300,-1300,1300], from:(x,z)=>[x,z], to:(x,y)=>[x,y], places:()=>[{ ic:"\u{1F3D9}\uFE0F", name:"QuestTown", x:0, z:0, st:"hub" },{ ic:"\u{1F30A}", name:"Riverside", x:L[L.length-1][0], z:L[L.length-1][1], st:"hub" }], roads:[], paths:[], line:L }; }
+function phCtxRoad(){ const L=[]; for(let s=0;s<=RIVER.TOT;s+=20){ const p=_rvAt(s); L.push([p[0],p[1]]); } return { id:"road", b:[-1300,1300,-1300,1300], from:(x,z)=>[x,z], to:(x,y)=>[x,y], places:()=>[{ ic:"\u{1F3D9}\uFE0F", name:"QuestTown", x:0, z:0, st:"hub" },{ ic:"\u{1F30A}", name:"Riverside", x:L[L.length-1][0], z:L[L.length-1][1], st:"hub" }], roads:[], paths:[], line:L }; }
 function phPlaces(){ const C=phCtx(); return C.places(); }
 function phPan(dx,dy){ const v=PHN.gps.view, r=v.rot||0, x=-dx/v.z, y=dy/v.z; if(v.follow){ const m=phMe(phCtx()); v.x=m[0]; v.y=m[1]; v.follow=false; } v.x+=x*Math.cos(r)+y*Math.sin(r); v.y+=-x*Math.sin(r)+y*Math.cos(r); const b=phCtx().b; v.x=phCl(v.x,b[0],b[1]); v.y=phCl(v.y,b[2],b[3]); }
 /* --- il percorso a piedi: griglia da 1 m sui solidi veri, le carreggiate costano di piu' --- */
