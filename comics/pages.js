@@ -73,12 +73,12 @@ const SC={
   hospital:w=>{ wall(w,"#d2eef0","#fff"); rect(0,176,w,26,"#8fd6d0"); win(w*.06,46,w*.18,100); B(w*.32,40,w*.16,104,"#fff",3); g.fillStyle=BI; g.textAlign="center"; g.textBaseline="middle"; ["E","F P","T O Z"].forEach((t,i)=>{ g.font=`bold ${28-i*7}px ${FT}`; g.fillText(t,w*.4,64+i*28); }); at(w*.6,86,1,0,()=>{ B(-26,-26,52,52,"#e8413c",8); rect(-6,-17,12,34,"#fff"); rect(-17,-6,34,12,"#fff"); }); shelf(w*.76,46,w*.2,3,17); floor(w,"#e6eef2",300,1); B(w*.06,238,w*.42,16,"#fff",8); B(w*.06,254,w*.42,12,"#8fd6d0"); B(w*.08,266,9,50,"#9aa3b5"); B(w*.44,266,9,50,"#9aa3b5"); F(blob(w*.12,234,w*.06,13,7),"#fff"); B(w*.62,236,w*.36,12,"#fff",3); B(w*.64,248,w*.32,66,"#8fd6d0",3); } };
 
 /* ---- atmosfere ---- */
-function moodBack(m,w,seed){
+function moodBack(m,w,seed,dk){
   const q=rnd(seed+3);
   if(m==="focus"){ rect(0,0,w,400,"rgba(255,247,214,.55)"); const cx=w*.5, cy=215; for(let i=0;i<86;i++){ const a=i/86*TAU+q()*.05, r=150+q()*70, k=.010+q()*.022, W=700; g.fillStyle=i%3?"rgba(28,22,40,.82)":"rgba(214,56,47,.75)"; g.fill(P(`M${cx+Math.cos(a)*r*w/420} ${cy+Math.sin(a)*r*.92} L${cx+Math.cos(a-k)*W} ${cy+Math.sin(a-k)*W} L${cx+Math.cos(a+k)*W} ${cy+Math.sin(a+k)*W}Z`)); } }
   if(m==="dots"){ const c=["#ffd23f","#ff9fc8","#7fe0f0","#b8f08a"][seed%4]; rect(0,0,w,400,grad(0,0,0,400,[light(c,.6),c])); dots(0,0,w,400,dark(c,.16),17,8); }
   if(m==="rainbow"){ ["#e8413c","#ff8a1f","#ffe14d","#5cc24a","#3f9fff","#7a5cff"].forEach((c,i)=>{ g.save(); g.globalAlpha=.8; g.lineWidth=11; g.strokeStyle=c; g.beginPath(); g.ellipse(w*.6,262,w*.36-i*10,206-i*10,0,Math.PI,TAU); g.stroke(); g.restore(); }); }
-  if(m==="night"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,grad(0,0,0,400,["#4a56a8","#8a86c8"])); g.restore(); }
+  if(m==="night"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,grad(0,0,0,400,dk?["#b4b8ec","#d8d4f6"]:["#5f6cc0","#a29edc"])); g.restore(); }
   if(m==="storm"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,grad(0,0,0,400,["#5a5a8a","#a0a0c0"])); g.restore(); FS(P(`M${w*.78} -4 L${w*.7} 84 L${w*.76} 80 L${w*.68} 178 L${w*.84} 62 L${w*.775} 66 L${w*.86} -4Z`),"#fff3a0",2.4,BI); }
   if(m==="dusk"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,grad(0,0,0,400,["#ffb08a","#ffe6c8"])); g.restore(); }
   if(m==="rain"||m==="snow"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,"#a8b0d0"); g.restore(); }
@@ -86,7 +86,7 @@ function moodBack(m,w,seed){
 }
 function moodFront(m,w,seed){
   const q=rnd(seed+11);
-  if(m==="night"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,"rgba(130,140,215,.55)"); g.restore(); }
+  if(m==="night"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,"rgba(140,150,225,.4)"); g.restore(); }
   if(m==="red"){ g.save(); g.globalCompositeOperation="multiply"; rect(0,0,w,400,"rgba(255,176,130,.6)"); g.restore(); }
   if(m==="rain"||m==="storm") for(let i=0;i<w/7;i++){ const x=q()*w*1.1, y=q()*400, l=18+q()*26; line([[x,y],[x-l*.3,y+l]],2,"rgba(225,240,255,.75)"); }
   if(m==="snow") for(let i=0;i<w/7;i++){ g.fillStyle="#fff"; g.fill(C(q()*w,q()*400,2+q()*4)); }
@@ -104,14 +104,19 @@ function parse(src){
     if((m=/^(\w+)([:?!])\s+([\s\S]+)$/.exec(b)) && (m[1]==="n"||CAST[m[1]])) return V.say.push({ k:m[1]==="n"?"cap":m[2]==="?"?"think":m[2]==="!"?"shout":"say", who:m[1], t:m[3] });
     m=/^(\w+)\s+(\w+)\s+(\w+)(?:=(\w+))?(?:\s*@\s*([\d.]+))?(\s*\^)?$/.exec(b); if(!m||!CAST[m[1]]){ console.warn("[comic] ?",b); return; }
     V.act.push({ id:m[1], ex:m[2], po:m[3], pr:m[4]||null, x:m[5]?+m[5]:null, fl:!!m[6] }); });
-  const n=V.act.length; V.act.forEach((a,i)=>{ if(a.x==null) a.x=n===1?.5:n===2?(i?.75:.25):[.18,.5,.82][i]; a.dir=(a.x>.52 && n>1 || a.x>.64)?-1:1; if(a.fl) a.dir*=-1; });
+  const n=V.act.length, sp=V.say.filter(q=>q.k!=="cap"&&q.k!=="sfx");
+  /* chi parla per primo sta a sinistra: i balloon si leggono da sinistra a destra (salvo posti scelti a mano) */
+  if(n===2 && V.act.every(a=>a.x==null) && sp.length>1 && sp[0].who===V.act[1].id && sp[1].who===V.act[0].id) V.act.reverse();
+  V.act.forEach((a,i)=>{ if(a.x==null) a.x=n===1?.5:n===2?(i?.75:.25):[.18,.5,.82][i]; a.dir=(a.x>.52 && n>1 || a.x>.64)?-1:1; if(a.fl) a.dir*=-1; if(V.sh==="c" && n===1 && a.pr && a.x===.5){ a.x=.36; a.dir=1; } });
   return V; }
 function wrap(t,max){ const L=[]; let r=""; t.split(/\s+/).forEach(w=>{ const q=r?r+" "+w:w; if(g.measureText(q).width>max && r){ L.push(r); r=w; } else r=q; }); if(r) L.push(r); return L; }
 /* prepara i balloon: righe, misure e posto (dall'alto in basso, ognuno verso chi parla) */
-function layoutSay(V,W,H,fz){
-  const M=7, items=[]; let y=M, prev=null;
+function layoutSay(V,W,H,fz,inT){
+  const M=7, items=[]; let y=M+(inT||0), prev=null, said=false;
   const pos=who=>{ const a=V.act.find(q=>q.id===who); return a?a.x*W:null; };
-  V.say.forEach(s=>{
+  /* didascalia: in cima, prima di tutto; se nella riga viene DOPO una battuta chiude la vignetta, in basso */
+  V.say.forEach(q=>{ if(q.k==="cap") q.end=said; else if(q.k!=="sfx") said=true; });
+  V.say.slice().sort((a,b)=>(b.k==="cap"&&!b.end)-(a.k==="cap"&&!a.end)).forEach(s=>{
     const it={ s, k:s.k };
     if(s.k==="sfx"){ let z=Math.min(H*.2,fz*3.1); g.font=`${z}px ${FB}`; const mw=g.measureText(s.t).width; if(mw>W*.84) z*=W*.84/mw; it.z=z; it.w=Math.min(mw,W*.84); it.h=z*1.12; it.x=(W-it.w)/2; it.y=y; y+=it.h; prev=null; items.push(it); return; }
     const cap=s.k==="cap", px=cap?fz*.5:s.k==="think"?fz*.85:s.k==="shout"?fz*1.05:fz*.72, py=cap?fz*.3:s.k==="think"?fz*.62:s.k==="shout"?fz*.8:fz*.46; it.f=s.k==="shout"?fz*1.06:cap?fz*.92:fz;
@@ -120,7 +125,7 @@ function layoutSay(V,W,H,fz){
     /* righe equilibrate: si stringe finche' il numero di righe non cresce */
     let Ls=wrap(s.t,mx); for(let k=mx*.95;k>fz*4 && k>tot/Ls.length*.9;k*=.95){ const q=wrap(s.t,k); if(q.length>Ls.length) break; Ls=q; }
     it.L=Ls; it.lh=it.f*1.1; it.tw=Math.max(...Ls.map(l=>g.measureText(l).width)); it.w=it.tw+2*px; it.h=Ls.length*it.lh+2*py; it.py=py;
-    if(cap){ it.x=M; it.y=y; y+=it.h+3; prev=null; items.push(it); return; }
+    if(cap && s.end){ it.x=M; it.y=H-M-it.h-fz*.5; items.push(it); return; } if(cap){ it.x=M; it.y=y; y+=it.h+3; prev=null; items.push(it); return; }
     const X=pos(s.who); it.sx=X; const want=X==null?(prev?W-M-it.w:M):X-it.w/2+(X<W*.4?W*.04:X>W*.6?-W*.04:0); it.x=Math.max(M,Math.min(W-M-it.w,want));
     /* accanto al balloon di prima se ci sta, un po' piu' in basso: si legge comunque da sinistra */
     if(prev && prev.x+prev.w+9<it.x){ it.y=prev.y+Math.min(prev.h*.38,fz*1.1); }
@@ -147,17 +152,17 @@ function text(it,cx,y){ g.font=`bold ${it.f}px ${FT}`; g.fillStyle=it.k==="shout
 
 const BACK=/^(boat|bearshadow|dino)$/;
 /* disegna una vignetta nel riquadro x,y,w,h; q = i 4 angoli (tagli obliqui) */
-function panel(src,x,y,W,H,q,seed,fz0,noFrame){
+function panel(src,x,y,W,H,q,seed,fz0,inT){
   const V=parse(src); V.W=W; const shape=q?poly(q):R(x,y,W,H);
   g.save(); g.clip(shape); g.translate(x,y); g.lineJoin=g.lineCap="round";
   /* sfondo: piu' vicino nei mezzi busti e nei primi piani */
   const z=V.sh==="c"?1.75:V.sh==="m"?1.22:1, bw=W/H*400, bs=H/400*z;
   g.save(); g.translate(W/2,H*(V.sh==="w"?1:.92)); g.scale(bs,bs); g.translate(-Math.max(bw,300)/2,-(V.sh==="w"?400:V.sh==="m"?352:300)); const sw=Math.max(bw,300);
   if(V.mood!=="dots") (SC[V.bg]||SC.street)(sw); g.restore();
-  g.save(); g.scale(H/400,H/400); if(V.sh!=="w" && V.mood!=="dots") rect(0,0,bw,400,V.sh==="c"?"rgba(255,250,240,.34)":"rgba(255,250,240,.16)"); moodBack(V.mood,bw,seed); g.restore();
+  g.save(); g.scale(H/400,H/400); if(V.sh!=="w" && V.mood!=="dots") rect(0,0,bw,400,V.sh==="c"?"rgba(255,250,240,.34)":"rgba(255,250,240,.16)"); moodBack(V.mood,bw,seed,/^(stage|cinema|cave|lab)$/.test(V.bg)); g.restore();
   /* i testi prima di tutto: decidono quanto posto resta alle figure */
-  let fz=fz0, T=layoutSay(V,W,H,fz); const lim=V.sh==="c"?.5:.46; for(let i=0;i<9 && T.bottom>H*lim;i++){ fz*=.95; T=layoutSay(V,W,H,fz); }
-  const n=Math.max(1,V.act.length); let S=V.sh==="w"?H*.66/470:V.sh==="m"?H*.7/300:H*.62/196; S=Math.min(S,W/(n*(V.sh==="c"?172:V.sh==="m"?196:150)));
+  let fz=fz0, T=layoutSay(V,W,H,fz,inT); const lim=V.sh==="c"?.5:.46; for(let i=0;i<9 && T.bottom>H*lim;i++){ fz*=.95; T=layoutSay(V,W,H,fz,inT); }
+  const n=Math.max(1,V.act.length); let S=V.sh==="w"?H*.66/470:V.sh==="m"?H*.7/300:H*.62/196; S=Math.min(S,W/(n*(V.sh==="c"?172:V.sh==="m"?196:166)));
   const base=V.sh==="w"?H*.965:H*1.02, drop=V.sh==="w"?404:V.sh==="m"?232:140, hy=(a,s)=>{ const L=CAST[a.id], sz=L.size||1, d=V.sh==="w"?(L.draw?(a.id==="chip"?352:226):(L.kid?382:404)):drop*(L.size&&L.draw&&a.id!=="ghost"&&a.id!=="chip"?.94:1); return base-d*s*sz; };
   /* se il balloon copre le teste, le figure si rimpiccioliscono */
   for(let i=0;i<16;i++){ if(V.act.every(a=>hy(a,S)-62*S*(CAST[a.id].size||1)>=T.bottom-H*.05) ) break; S*=.96; }
@@ -173,7 +178,7 @@ function panel(src,x,y,W,H,q,seed,fz0,noFrame){
   const mouthOf=id=>{ const a=V.act.find(v=>v.id===id); return a?[a.x*W+a.dir*6*a.s,a.y+20*a.s,58*a.s]:null; };
   T.items.forEach(it=>balloon(it,V,mouthOf));
   g.restore();
-  if(!noFrame){ g.lineJoin="miter"; g.lineWidth=Math.max(2.6,fz0*.17); g.strokeStyle=INK; g.stroke(shape); } }
+  { g.lineJoin="miter"; g.lineWidth=Math.max(2.6,fz0*.17); g.strokeStyle=INK; g.stroke(shape); } }
 
 /* =====================================================================
    LE PAGINE
@@ -188,7 +193,7 @@ function page(ctx,id,n,x,y,w,h){
       r.forEach((ix,ci)=>{ const cw=(PW-G*(r.length-1))/r.length, sl=r.length>1?h*.012:0, L0=ci?sl:0, R0=ci<r.length-1?sl:0, e=t=>(t-X0)/PW*2-1;
         /* tagli obliqui: il bordo fra due strisce e' inclinato, cosi' la pagina si muove */
         const tl=[xx+L0,yy], tr=[xx+cw+R0,yy], br=[xx+cw-R0,yy+rh], bl=[xx-L0,yy+rh]; tl[1]+=up*e(tl[0]); tr[1]+=up*e(tr[0]); br[1]+=dn*e(br[0]); bl[1]+=dn*e(bl[0]);
-        panel(D.s[ix],xx-(ci?sl:0),yy-Math.abs(up),cw+(r.length>1?sl:0),rh+Math.abs(up)+Math.abs(dn),[tl,tr,br,bl],ix+sd,fz*(k===1?1.25:r.length>1?.93:1)); xx+=cw+G; });
+        panel(D.s[ix],xx-(ci?sl:0),yy-Math.abs(up),cw+(r.length>1?sl:0),rh+Math.abs(up)+Math.abs(dn),[tl,tr,br,bl],ix+sd,fz*(k===1?1.25:r.length>1?.93:1),Math.abs(up)*(r.length>1?1.2:1.7)); xx+=cw+G; });
       yy+=rh+G; });
     g.fillStyle="#6b6388"; g.font=`bold ${h*.019}px ${FT}`; g.textBaseline="middle"; g.textAlign="center"; g.fillText(String(n),w/2,h-foot*.75);
     if(n===pg.length){ const z=h*.044; g.save(); g.translate(w-M-z*2.1,h-M-foot-z*.72); g.rotate(-.05); const b=R(-z*1.75,-z*.62,z*3.5,z*1.24,5); FS(b,"#ffcf3f",3); g.font=`${z}px ${FB}`; g.fillStyle=INK; g.fillText("THE END",0,z*.06); g.restore(); }
