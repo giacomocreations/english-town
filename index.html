@@ -10535,16 +10535,13 @@ function buildTown(){
     // marciapiedi larghi 5.5 su entrambi i lati (dal bordo strada z±5.5 fino a z±11)
     if(!noSW) [-8.25,8.25].forEach(dz=>{ const s=BABYLON.MeshBuilder.CreateGround("swh",{width:w||300,height:5.5+SW_UNDER},scene);
       s.material=sidewalkMat("swm",w||300,5.5); s.position.set(cx,0.046,z+dz-Math.sign(dz)*SW_UNDER/2); s.parent=townRoot; s.__ground=true; });
-    for(let i=-90+4;i<cx+((w||300)/2);i+=8){ if(i<cx-(w||300)/2+1.5) continue;       // stessa griglia dei trattini di prima
-      const d=BABYLON.MeshBuilder.CreateGround("ln",{width:2.4,height:0.5},scene);
-      d.material=wetFX(mat("lnm","#1d2a32","#d9c98f")); d.position.set(i,0.11,z); d.parent=townRoot; } }
+    const L=[]; for(let i=-90+4;i<cx+((w||300)/2);i+=8){ if(i>=cx-(w||300)/2+1.5) L.push([i,z,2.4,0.24]); }       // stessa griglia dei trattini di prima
+    strDashes(L); }
   /* v553: z0..z1 = il tratto di CARREGGIATA (i marciapiedi restano lunghi h) */
   function roadV(x,h,z0,z1){ if(z0==null){ z0=-(h||300)/2; z1=(h||300)/2; }
     const r=BABYLON.MeshBuilder.CreateGround("rv",{width:11,height:z1-z0},scene);
     r.material=roadMat("roadm2"); r.position.set(x,0.08,(z0+z1)/2); r.parent=townRoot;
-    for(let z=z0+14.5;z<z1-7;z+=6){ if(Math.abs(z+36)<8) continue;                        // mezzeria (non dentro le rotonde)
-      const d=BABYLON.MeshBuilder.CreateGround("ln",{width:0.5,height:2.4},scene);
-      d.material=wetFX(mat("lnm","#1d2a32","#d9c98f")); d.position.set(x,0.11,z); d.parent=townRoot; }
+    { const L=[]; for(let z=z0+14.5;z<z1-7;z+=6) if(Math.abs(z+36)>=8) L.push([x,z,0.24,2.4]); strDashes(L); }                        // mezzeria (non dentro le rotonde)
     // marciapiedi larghi 5.5 sui due lati (y=0.043 < 0.046 delle strisce H: niente z-fighting agli incroci)
     /* v555 (Giacomo, 11 nov: «in un'altra strada una linea dritta che non
        serve piu'»): i due marciapiedi restavano lunghi 300 m anche dopo che
@@ -10952,11 +10949,306 @@ function tree(x,z,pit){ if(insideSolid(x,z,2.4)) return;   // viali/marciapiedi:
      invariata) e dalla camera (solidi <3 unita' gia' esclusi). */
   solids.push({x0:x-0.42,x1:x+0.42,z0:z-0.42,z1:z+0.42,area:"town",tree:true});
   spawnProp('tree_broad', x, z, 6.0, {byHeight:true, yaw:PROP_YAW.tree, occluder:true}); }
-function lamp(x,z){ if(insideSolid(x,z,1.4)) return; const pole=BABYLON.MeshBuilder.CreateCylinder("lp",{diameter:.25,height:4.4,tessellation:8},scene);
-  pole.material=mat("lpm","#3a4148"); pole.position.set(x,2.2,z); pole.parent=townRoot;
-  const head=BABYLON.MeshBuilder.CreateSphere("lh",{diameter:.7,segments:6},scene);
-  head.material=mat("lhm","#f1efe2","#ffe08a"); head.position.set(x,4.5,z); head.parent=townRoot;
-  head.material.__nightEmissive=BABYLON.Color3.FromHexString("#ffe08a"); head.material.emissiveColor=new BABYLON.Color3(0,0,0); nightLights.push(head.material); }
+/* =====================================================================
+   STR — L'ARREDO DELLA STRADA (Giacomo, 23 dic: «anche i semafori e le altre
+   cose della strada ora stridono»). Semafori, cartelli, lampioni, panchine,
+   tavoli, fioriere, cestini, idranti, paletti, ringhiera, pensilina, strisce
+   e tombini. Tutto procedurale, 0 KB di file.
+   · Ogni oggetto e' UN modello (HdxGeo, colori nei vertici) disegnato una
+     volta sola e poi copiato con le istanze: tutti i lampioni della citta'
+     sono una chiamata di disegno per materiale, come le aiuole (treePit).
+   · Il modello di partenza e' nascosto (isVisible=false) e nasce alla prima
+     richiesta; i materiali sono condivisi e non si buttano mai (chi smonta
+     una zona del fiume puo' chiamare dispose sulle istanze).
+   · Le misure a terra e i solidi sono quelli di prima: si passa dove si
+     passava. __cast = fa ombra, ma non si dissolve davanti alla camera.
+   ===================================================================== */
+const STR={ mats:{}, tpl:{}, C:{ iron:"#3f5052", ironD:"#2f3d40", steel:"#8f999f", black:"#1d2124", wood:"#b07a48", woodD:"#8d5d36" } };
+/* il caso di HdxGeo e' quello degli interni di casa: qui si usa il proprio e poi si rimette com'era */
+function _strSeed(n,f){ const s=HDX.seed; HDX.seed=n; try{ return f(); } finally { HDX.seed=s; } }
+/* gloss = ghisa e lamiera verniciate · matte = plastica, terra, pietra · wood = doghe · leaf = foglie e petali */
+function strMat(k){ if(STR.mats[k]) return STR.mats[k]; if(k==="mag") return _strMagMat();
+  const C3=BABYLON.Color3, m=new BABYLON.StandardMaterial("str_"+k,scene), g=v=>new C3(v,v,v);
+  m.diffuseColor=g(0.66); m.ambientColor=g(1.0); m.specularColor=g(0.04); m.specularPower=20;
+  if(k==="gloss"){ m.specularColor=g(0.34); m.specularPower=44;
+    if(scene.environmentTexture){ m.reflectionTexture=scene.environmentTexture; const f=new BABYLON.FresnelParameters(); f.bias=0.02; f.power=2.4; f.leftColor=g(0.20); f.rightColor=g(0.02); m.reflectionFresnelParameters=f; } }
+  if(k==="wood"){ m.diffuseTexture=hdxMat("wood").diffuseTexture; m.diffuseColor=g(0.92); m.ambientColor=new C3(1.5,1.4,1.25); m.specularColor=g(0.09); m.specularPower=26; }
+  if(k==="leaf"){ m.backFaceCulling=false; m.twoSidedLighting=true; m.diffuseColor=g(0.78); m.ambientColor=g(1.6); }
+  /* il vetro opalino dei lampioni: bianco latte di giorno, acceso di notte come prima */
+  if(k==="lamp"){ m.name="lhm"; m.diffuseColor=g(0.72); m.ambientColor=new C3(1.9,1.8,1.6); m.specularColor=g(0.30); m.specularPower=50; m.emissiveColor=new C3(0,0,0); m.__nightEmissive=C3.FromHexString("#ffdf94"); nightLights.push(m); }
+  m.dispose=function(){}; return (STR.mats[k]=m); }
+/* un modello: make(K) riempie K.g("gloss"), K.g("wood")…; strPut ne mette una copia sotto `par` e ne ridà le mesh */
+function strTpl(key,make){ let T=STR.tpl[key]; if(T) return T;
+  const G={}, K={ g:k=>G[k]||(G[k]=new HdxGeo()) };
+  _strSeed(key.length*977+key.charCodeAt(0)*31,()=>make(K));
+  T=STR.tpl[key]=Object.keys(G).filter(k=>G[k].i.length).map(k=>{ const m=G[k].mesh("str_"+key+"_"+k,strMat(k),null,{ occ:false, pick:false });
+    m.isVisible=false; m.__k=k; m.position.y=-60; return m; });
+  return T; }
+function strPut(key,make,par,x,y,z,ry,o){ o=o||{};
+  return strTpl(key,make).map(m=>{ const n=m.createInstance(m.name); n.parent=par||townRoot; n.position.set(x||0,y||0,z||0); n.rotation.y=ry||0; if(o.k) n.scaling.setAll(o.k);
+    n.isPickable=!!o.pick; if(!/^(lamp|leaf|mag|matte)$/.test(m.__k)) n.__cast=true; return n; }); }
+
+/* ---- vernice stradale: bianca o gialla, consumata dalle ruote (texture sola, in metri) ---- */
+let _strPaintT=null;
+function strPaintTex(){ if(_strPaintT) return _strPaintT;
+  const S=512, t=new BABYLON.DynamicTexture("strPaintT",{ width:S, height:S },scene,true), c=t.getContext(), r=_seedRand("vernice");
+  c.fillStyle="#f1f1ee"; c.fillRect(0,0,S,S);
+  const W=(x,y,R,f)=>{ for(const a of [0,-S,S]) for(const b of [0,-S,S]) if(x+a>-R&&x+a<S+R&&y+b>-R&&y+b<S+R) f(x+a,y+b); };
+  for(let i=0;i<60;i++){ const x=r()*S, y=r()*S, R=20+r()*60, a=0.05+r()*0.10; W(x,y,R,(X,Y)=>{ const g=c.createRadialGradient(X,Y,0,X,Y,R); g.addColorStop(0,"rgba(96,98,100,"+a+")"); g.addColorStop(1,"rgba(96,98,100,0)"); c.fillStyle=g; c.fillRect(X-R,Y-R,2*R,2*R); }); }
+  for(let i=0;i<5200;i++){ const x=r()*S, y=r()*S, q=0.6+r()*r()*3.2; c.fillStyle="rgba(74,77,81,"+(0.20+r()*0.55)+")"; W(x,y,4,(X,Y)=>{ c.beginPath(); c.ellipse(X,Y,q,q*(0.5+r()*0.5),r()*3,0,6.283); c.fill(); }); }   // l'asfalto che riaffiora
+  for(let i=0;i<22;i++){ let x=r()*S, y=r()*S, a=r()*6.28; c.strokeStyle="rgba(62,65,69,0.55)"; c.lineWidth=0.8+r(); c.beginPath(); c.moveTo(x,y); for(let k=0;k<9;k++){ a+=(r()-0.5)*1.2; x+=Math.cos(a)*9; y+=Math.sin(a)*9; c.lineTo(x,y); } c.stroke(); }
+  t.update(); t.wrapU=t.wrapV=BABYLON.Texture.WRAP_ADDRESSMODE; t.anisotropicFilteringLevel=8; return (_strPaintT=t); }
+/* ⚠️ il nome deve cominciare per lnm o cwm: pedoni, auto e passeggeri riconoscono la carreggiata dal nome del materiale */
+const _strPaintM={};
+function strPaintMat(name,hex){ if(_strPaintM[name]) return _strPaintM[name];
+  const m=new BABYLON.StandardMaterial(name,scene); m.diffuseTexture=strPaintTex(); m.diffuseColor=BABYLON.Color3.FromHexString(hex).scale(0.58);
+  m.specularColor=new BABYLON.Color3(0.04,0.04,0.04); m.emissiveColor=new BABYLON.Color3(0.03,0.03,0.03); return (_strPaintM[name]=wetFX(m)); }
+/* rettangoli a terra [cx,cz,largo,profondo] in una mesh sola; uv = metri del mondo */
+function strFlat(name,R,y,mt,par){ if(!R.length) return null; const p=[],n=[],u=[],ix=[];
+  R.forEach(q=>{ const b=p.length/3, x0=q[0]-q[2]/2, x1=q[0]+q[2]/2, z0=q[1]-q[3]/2, z1=q[1]+q[3]/2, U=q[4]||null;
+    [[x0,z0,0,0],[x1,z0,1,0],[x1,z1,1,1],[x0,z1,0,1]].forEach(v=>{ p.push(v[0],y,v[1]); n.push(0,1,0); if(U) u.push(U[0]+(U[2]-U[0])*v[2],U[1]+(U[3]-U[1])*v[3]); else u.push(v[0]/2.2,v[1]/2.2); });
+    ix.push(b,b+1,b+2,b,b+2,b+3); });
+  const m=new BABYLON.Mesh(name,scene), d=new BABYLON.VertexData(); d.positions=p; d.normals=n; d.uvs=u; d.indices=ix; d.applyToMesh(m);
+  m.material=mt; m.parent=par||townRoot; m.isPickable=false; m.receiveShadows=true; return m; }
+/* mezzeria tratteggiata: i trattini di una strada in una mesh sola (erano uno a uno, ognuno col suo materiale) */
+function strDashes(R){ return strFlat("ln",R,0.11,strPaintMat("lnm","#f3e6b8")); }
+/* tombini e caditoie: ghisa disegnata, due celle in una texture */
+function strCovers(){
+  const S=256, t=new BABYLON.DynamicTexture("strIronT",{ width:S*2, height:S },scene,true), c=t.getContext(), r=_seedRand("ghisa"), TAU=Math.PI*2; c.clearRect(0,0,S*2,S);
+  const D=(x,R,f)=>{ c.fillStyle=f; c.beginPath(); c.arc(x,S/2,R,0,TAU); c.fill(); };
+  D(S/2,126,"#4a4c4e"); D(S/2,119,"#2a2c2e"); D(S/2,114,"#6b6a67"); D(S/2,108,"#55544f");
+  c.save(); c.beginPath(); c.arc(S/2,S/2,100,0,TAU); c.clip();                                          // rilievi a mattonella
+  for(let j=-6;j<=6;j++) for(let i=-6;i<=6;i++){ const x=S/2+i*18+(j&1?9:0), y=S/2+j*16; c.fillStyle="#2f3030"; c.fillRect(x-6,y-4,14,11); c.fillStyle="#858279"; c.fillRect(x-7,y-6,13,10); c.fillStyle="#a39f94"; c.fillRect(x-7,y-6,13,2); }
+  c.restore(); D(S/2,34,"#5d5c57"); c.strokeStyle="#2c2d2d"; c.lineWidth=3; c.beginPath(); c.arc(S/2,S/2,34,0,TAU); c.stroke(); c.fillStyle="#24262a"; c.font="bold 21px Arial,sans-serif"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("WATER",S/2,S/2+1);
+  [[-74,0],[74,0]].forEach(q=>{ c.fillStyle="#191a1b"; c.fillRect(S/2+q[0]-9,S/2-5,18,10); });
+  c.fillStyle="#4e5052"; c.fillRect(S+4,28,S-8,200); c.fillStyle="#77756f"; c.fillRect(S+10,34,S-20,188); c.fillStyle="#0e0f10"; c.fillRect(S+20,44,S-40,168);
+  for(let i=0;i<11;i++){ const x=S+28+i*19; c.fillStyle="#6d6b66"; c.fillRect(x,44,10,168); c.fillStyle="#97938a"; c.fillRect(x,44,2.5,168); } c.fillStyle="#6d6b66"; c.fillRect(S+20,122,S-40,11);
+  for(let i=0;i<700;i++){ c.globalCompositeOperation="source-atop"; c.fillStyle=r()<0.5?"rgba(104,66,38,0.16)":"rgba(0,0,0,0.14)"; c.fillRect(r()*S*2,r()*S,2+r()*6,2+r()*4); } c.globalCompositeOperation="source-over";
+  t.hasAlpha=true; t.update(); t.anisotropicFilteringLevel=8;
+  const m=new BABYLON.StandardMaterial("str_covers",scene); m.diffuseTexture=t; m.diffuseColor=new BABYLON.Color3(0.52,0.52,0.52); m.specularColor=new BABYLON.Color3(0.16,0.16,0.16); m.specularPower=30;
+  const M=[0,0,0.5,1], G=[0.5,0,1,1], R=[];
+  [[-58,1.2],[-33,-1.4],[-19,3.0],[16.5,-2.9],[29,1.4],[-50,-37.6],[-24,-34.2],[20,-37.4],[36,-34.6]].forEach(q=>R.push([q[0],q[1],0.84,0.84,M]));
+  [[CONN_X+1.3,-11],[CONN_X-1.5,-27],[CONN_X+1.2,-52]].forEach(q=>R.push([q[0],q[1],0.84,0.84,M]));
+  [-54,-36,-23,20,34].forEach(x=>[-1,1].forEach(s=>R.push([x,s*(HS_HALF-0.26),0.62,0.40,G])));
+  [-56,-33,-18,18,33].forEach(x=>[-41.24,-30.76].forEach(z=>R.push([x,z,0.62,0.40,G])));
+  strFlat("strCovers",R,0.102,m); }
+
+/* ---- LAMPIONE: colonna in ghisa e lanterna a quattro vetri (centro luce a 4,45 m, come prima) ---- */
+function _strLampGeo(K){ const g=K.g("gloss"), l=K.g("lamp"), I=STR.C.iron, D=STR.C.ironD;
+  g.lathe([[0.235,0],[0.235,0.10],[0.235,0.10],[0.215,0.13],[0.215,0.36],[0.215,0.36],[0.195,0.39],[0.165,0.44],[0.150,0.52]],0,0,0,D,8);
+  g.lathe([[0.150,0.52],[0.140,0.80],[0.125,0.98],[0.150,1.01],[0.155,1.05],[0.150,1.09],[0.105,1.13],[0.092,1.20]],0,0,0,I,16);
+  g.lathe([[0.088,1.20],[0.060,3.52],[0.060,3.52],[0.092,3.55],[0.098,3.59],[0.092,3.63],[0.060,3.66],[0.052,3.90],[0.075,3.96],[0.110,4.02],[0.110,4.02],[0.060,4.08]],0,0,0,I,14);
+  g.tube([[-0.34,3.74,0],[0.34,3.74,0]],0.018,I,7); [-1,1].forEach(s=>g.lathe([[0,-0.034],[0.028,-0.02],[0.036,0],[0.028,0.02],[0,0.034]],s*0.35,3.74,0,I,8));                    // la traversa del lampionaio
+  [-1,1].forEach(s=>g.tube([[s*0.075,3.62,0],[s*0.17,3.66,0],[s*0.21,3.73,0]],0.012,I,6));
+  const y0=4.13, y1=4.68, a=0.135, b=0.215;                                                                  // lanterna: si allarga verso l'alto
+  g.box(0.31,0.045,0.31,0,y0-0.02,0,D,0.012); g.box(0.49,0.04,0.49,0,y1+0.01,0,D,0.012);
+  [[1,1],[1,-1],[-1,1],[-1,-1]].forEach(s=>{ g.tube([[s[0]*a,y0,s[1]*a],[s[0]*b,y1,s[1]*b]],0.014,D,6); g.tube([[s[0]*0.055,4.03,s[1]*0.055],[s[0]*0.12,4.06,s[1]*0.12],[s[0]*a,y0,s[1]*a]],0.012,D,5); });
+  g.lathe([[0.335,y1+0.03],[0.335,y1+0.045],[0.335,y1+0.045],[0.20,y1+0.13],[0.13,y1+0.21],[0.10,y1+0.26],[0.10,y1+0.26],[0.115,y1+0.275],[0.115,y1+0.30],[0.05,y1+0.33],[0.022,y1+0.36],[0.036,y1+0.395],[0.022,y1+0.43],[0,y1+0.47]],0,0,0,D,16);
+  const e=0.008, A=a-e, B=b-e; [[1,0],[-1,0],[0,1],[0,-1]].forEach(([X,Z])=>{ const q=(r,s,y)=>X?[X*r,y,s*r]:[s*r,y,Z*r]; l.face([q(A,-1,y0),q(A,1,y0),q(B,1,y1),q(B,-1,y1)],[X*0.99,-0.14,Z*0.99],"#f3efe2"); }); }
+function lamp(x,z){ if(insideSolid(x,z,1.4)) return; strPut("lamp",_strLampGeo,townRoot,x,0,z,0); }
+
+/* ---- PALETTO, CESTINO, IDRANTE ---- */
+function _strBollardGeo(K){ const g=K.g("gloss"), I=STR.C.ironD; g.lathe([[0.17,0],[0.17,0.06],[0.17,0.06],[0.145,0.10],[0.115,0.16],[0.098,0.24],[0.088,0.66],[0.088,0.66],[0.115,0.68],[0.122,0.71],[0.115,0.74],[0.092,0.76]],0,0,0,I,16);
+  g.lathe([[0.0925,0.575],[0.0925,0.575],[0.0915,0.645],[0.0915,0.645]],0,0,0,"#e9e7de",16); g.lathe([[0.092,0.76],[0.098,0.82],[0.120,0.86],[0.128,0.90],[0.110,0.955],[0.065,0.99],[0,1.0]],0,0,0,I,16); }
+function bollard(x,z){ if(insideSolid(x,z,0.6)) return;
+  strPut("bollard",_strBollardGeo,townRoot,x,0,z,0); addSolid(x-0.22,x+0.22,z-0.22,z+0.22,"town"); }
+function _strBinGeo(K){ const g=K.g("gloss"), D="#2f3a3a", N=22;
+  g.lathe([[0.27,0],[0.285,0.02],[0.285,0.07],[0.285,0.07],[0.255,0.09]],0,0,0,STR.C.ironD,22); g.lathe([[0.245,0.09],[0.245,0.09],[0.262,0.80],[0.262,0.80]],0,0,0,"#171b1c",22);
+  for(let i=0;i<N;i++){ const a=i/N*Math.PI*2; g.at(Math.sin(a)*0.272,0.44,Math.cos(a)*0.272,a,0.022,0,()=>g.box(0.050,0.70,0.016,0,0,0,D,0.005)); }                                                     // doghe
+  [0.13,0.76].forEach((y,i)=>g.lathe([[0.287+i*0.010,y-0.022],[0.294+i*0.010,y-0.018],[0.294+i*0.010,y+0.018],[0.287+i*0.010,y+0.022]],0,0,0,i?"#c79a3e":STR.C.iron,24));
+  g.lathe([[0.265,0.80],[0.300,0.81],[0.312,0.835],[0.300,0.86],[0.200,0.865],[0.200,0.865],[0.190,0.80]],0,0,0,STR.C.iron,24); g.lathe([[0.195,0.79],[0,0.79]],0,0,0,"#0b0d0e",18);
+  for(let i=0;i<4;i++){ const a=i*Math.PI/2+0.785; g.tube([[Math.sin(a)*0.25,0.85,Math.cos(a)*0.25],[Math.sin(a)*0.25,1.03,Math.cos(a)*0.25]],0.013,STR.C.iron,6); }
+  g.lathe([[0.27,1.02],[0.305,1.02],[0.305,1.02],[0.305,1.045],[0.27,1.085],[0.17,1.125],[0.05,1.145],[0.022,1.16],[0.030,1.18],[0,1.20]],0,0,0,D,22); g.lathe([[0.30,1.02],[0,1.02]],0,0,0,"#101314",18); }
+function bin(x,z){ if(insideSolid(x,z,0.7)) return;
+  strPut("bin",_strBinGeo,townRoot,x,0,z,0); addSolid(x-0.35,x+0.35,z-0.35,z+0.35,"town"); }
+function _strHydrantGeo(K){ const g=K.g("gloss"), R="#c2352a", S="#c3c8cb";
+  g.lathe([[0.19,0],[0.19,0.05],[0.19,0.05],[0.135,0.07],[0.125,0.10],[0.125,0.14],[0.165,0.15],[0.165,0.15],[0.165,0.19],[0.165,0.19],[0.118,0.20],[0.112,0.24],[0.112,0.56],[0.150,0.57],[0.150,0.57],[0.150,0.61],[0.150,0.61],[0.128,0.62],[0.122,0.68],[0.090,0.745],[0.040,0.775]],0,0,0,R,20);
+  g.lathe([[0.034,0.77],[0.034,0.83],[0.034,0.83],[0,0.835]],0,0,0,S,5);
+  for(let i=0;i<8;i++){ const a=i*Math.PI/4+0.2; [[0.148,0.195],[0.134,0.615]].forEach(q=>g.lathe([[0.013,0],[0.013,0.016],[0.013,0.016],[0,0.018]],Math.sin(a)*q[0],q[1],Math.cos(a)*q[0],S,6)); }
+  const noz=(ry,r,L)=>g.at(0,0.44,0,ry,Math.PI/2,0,()=>{ g.lathe([[r*0.80,0.08],[r*0.80,L-0.05],[r*0.80,L-0.05],[r,L-0.05],[r,L-0.02]],0,0,0,R,14); g.lathe([[r*1.02,L-0.02],[r*1.02,L-0.02],[r*1.05,L+0.035],[r*0.9,L+0.05],[r*0.9,L+0.05],[0,L+0.052]],0,0,0,S,14); g.lathe([[0.020,L+0.05],[0.020,L+0.085],[0.020,L+0.085],[0,L+0.086]],0,0,0,S,5); });
+  noz(Math.PI/2,0.062,0.19); noz(-Math.PI/2,0.062,0.19); noz(0,0.082,0.17); noz(Math.PI,0.082,0.17); }
+
+/* ---- PANCHINA: doghe di legno su fianchi in ghisa. W larga, seat = quota di sopra della seduta, dz = centro della seduta, d = profondita' ---- */
+function _strBenchGeo(W,seat,dz,d,bz,top,mid){ return K=>{ const w=K.g("wood"), g=K.g("gloss"), I=STR.C.ironD, n=Math.round(d/0.088), pw=d/n, z0=dz-d/2, z1=dz+d/2, xe=W/2-0.12;
+  for(let i=0;i<n;i++){ const z=z0+(i+0.5)*pw, t=i/(n-1); w.box(W,0.032,pw-0.013,0,seat-0.016-0.010*Math.sin(Math.PI*t),z,[[0.70,0.48,0.29],[0.65,0.44,0.26],[0.73,0.51,0.31]][i%3],0.007); }
+  const b0=seat+0.13, nb=Math.max(3,Math.round((top-b0)/0.105)), bh=(top-b0)/nb, tilt=0.14, zb=y=>bz-(y-seat)*tilt;
+  for(let i=0;i<nb;i++){ const y=b0+(i+0.5)*bh; w.at(0,y,zb(y),0,-tilt,0,()=>w.box(W,bh-0.016,0.028,0,0,0,[[0.70,0.48,0.29],[0.66,0.45,0.27]][i%2],0.007)); }
+  const side=x=>{ const y=seat-0.045, th=0.024;                                                                 // fianco: gambe ricurve, traversa, montante dello schienale, bracciolo a ricciolo
+    g.tube([[x,0.0,z1+0.02],[x,0.10,z1-0.03],[x,y*0.6,z1-0.045],[x,y,z1-0.02]],th,I,7); g.tube([[x,0.0,z0-0.06],[x,0.12,z0+0.01],[x,y*0.6,z0+0.035],[x,y,z0+0.01]],th,I,7);
+    g.tube([[x,y,z0-0.01],[x,y,z1]],th,I,7); g.tube([[x,y*0.45,z0+0.03],[x,y*0.62,dz],[x,y*0.45,z1-0.04]],0.014,I,6);
+    g.tube([[x,y,z0+0.01],[x,seat+0.08,zb(seat+0.08)-0.035],[x,top+0.01,zb(top)-0.035]],0.020,I,7);
+    const ay=seat+0.21, za=zb(ay)-0.03; g.tube([[x,ay,za],[x,ay+0.015,dz-0.02],[x,ay,z1-0.05],[x,ay-0.045,z1-0.005],[x,ay-0.085,z1-0.03],[x,ay-0.07,z1-0.065]],0.019,I,7); g.tube([[x,y,z1-0.03],[x,seat+0.10,z1-0.055],[x,ay-0.01,z1-0.06]],0.014,I,6);
+    [z1+0.02,z0-0.06].forEach(z=>g.box(0.075,0.022,0.085,x,0.011,z,I,0.006)); };
+  side(-xe); side(xe);
+  if(mid){ const y=seat-0.045; g.tube([[0,0,z0-0.03],[0,y*0.6,z0+0.03],[0,y,z0+0.02]],0.022,I,7); g.tube([[0,y,z0-0.01],[0,y,z1-0.03]],0.016,I,6); g.tube([[0,y,z0+0.01],[0,seat+0.08,zb(seat+0.08)-0.035],[0,top-0.02,zb(top)-0.035]],0.017,I,6); g.box(0.075,0.022,0.085,0,0.011,z0-0.03,I,0.006); } }; }   // il piede in mezzo sta dietro: davanti ci sono le gambe di chi e' seduto
+
+/* ---- TAVOLO DA PICNIC: misure del vecchio modello (2,0 x 1,64 x 1,0; panche a 0,80 m dal centro) ---- */
+function _strPicnicGeo(K){ const w=K.g("wood"), g=K.g("gloss"), L=1.64, C=[[0.68,0.45,0.26],[0.62,0.41,0.24],[0.72,0.49,0.29]];
+  for(let i=0;i<5;i++) w.box(0.190,0.042,L,-0.40+i*0.20,0.980,0,C[i%3],0.008);
+  [-1,1].forEach(s=>[0,1].forEach(i=>w.box(0.120,0.042,L,s*(0.735+i*0.130),0.500,0,C[(i+1)%3],0.008)));
+  [-0.56,0.56].forEach(z=>{ w.box(0.86,0.085,0.042,0,0.915,z,C[1],0.006); w.box(1.90,0.10,0.042,0,0.428,z,C[1],0.006);
+    [-1,1].forEach(s=>{ const x0=s*0.80, x1=s*0.30, y0=0, y1=0.955, a=Math.atan2(x1-x0,y1-y0), H=Math.hypot(x1-x0,y1-y0); w.at((x0+x1)/2,(y0+y1)/2,z+(z<0?0.044:-0.044),0,0,-a,()=>w.box(0.10,H,0.044,0,0,0,C[0],0.006)); [[0.62,0.428],[0.325,0.915]].forEach(q=>g.at(s*q[0],q[1],z,0,z<0?-Math.PI/2:Math.PI/2,0,()=>g.lathe([[0.016,0.02],[0.016,0.028],[0,0.032]],0,0,0,"#9aa1a5",8))); }); });
+  [-1,1].forEach(s=>w.at(0,0.67,s*0.29,0,s*-0.86,0,()=>w.box(0.075,0.62,0.04,0,0,0,C[2],0.005))); }
+function streetBench(x,z,ry){ if(insideSolid(x,z,1.6)) return;
+  /* v292: tutto si misura sulla scala vera, k (i tavoli girati di traverso sono piu' piccoli: due metri di ingombro
+     allineato agli assi); il tavolo si appoggia sul pavimento che trova sotto */
+  const r=(ry||0)+PROP_YAW.bench, co=Math.abs(Math.cos(r)), si=Math.abs(Math.sin(r)), k=2/Math.max(2*co+1.64*si,2*si+1.64*co), gy=_benchGround(x,z,0.5);
+  const root=new BABYLON.TransformNode("strPicnic",scene); root.parent=townRoot; root.position.set(x,gy,z); root.rotation.y=r; root.scaling.setAll(k);
+  strPut("picnic",_strPicnicGeo,root,0,0,0,0,{ pick:true }); _solidify(root,0.1);
+  const lines=[-1,1].map(s=>{
+    /* la panca corre lungo la z locale: la fila e' quella, lo sguardo verso il centro */
+    const L=_benchLine(x,z,r+Math.PI/2,0,-s*0.80*k,0.55*k,null,{ hip:0.0, stand:-1, pad:0.3*k }); L.k=k; return L; });   // pad: la gamba a «A» del tavolo
+  lines.forEach(L=>{ const dx=x-L.cx, dz=z-L.cz, d=Math.hypot(dx,dz)||1; L.fx=dx/d; L.fz=dz/d; });                       // lo sguardo va sempre verso il tavolo
+  regBench("picnic",x,z,lines,{ root, radius:2.0 });
+  return root; }
+
+/* ---- FIORIERA: 1,50 x 1,50 come prima; un modello per ogni colore di fiori ---- */
+function _strPlanterGeo(ci){ return K=>{ const w=K.g("wood"), g=K.g("gloss"), t=K.g("matte"), f=K.g("leaf"), R=hdxRnd, C=[[0.66,0.43,0.25],[0.60,0.39,0.23],[0.70,0.47,0.28]];
+  for(let s=0;s<4;s++) w.at(0,0,0,s*Math.PI/2,0,0,()=>{ for(let i=0;i<4;i++) w.box(1.36,0.145,0.030,0,0.135+i*0.153,0.665,C[(i+s)%3],0.008); w.box(1.50,0.045,0.135,0,0.735,0.6825,C[(s+1)%3],0.010); });
+  [[1,1],[1,-1],[-1,1],[-1,-1]].forEach(q=>{ g.box(0.085,0.70,0.085,q[0]*0.678,0.36,q[1]*0.678,STR.C.ironD,0.010); g.lathe([[0.050,0],[0.050,0.03],[0.034,0.05]],q[0]*0.678,0,q[1]*0.678,STR.C.ironD,10); });
+  t.surf(10,10,(u,v)=>[(u-0.5)*1.26,0.655+Math.sin(u*17+v*9)*0.012+Math.sin(v*23)*0.010,(v-0.5)*1.26],()=>{ const k=0.7+R()*0.6; return [0.23*k,0.155*k,0.10*k]; },[0,1,0]);
+  const G=[[0.27,0.50,0.20],[0.33,0.57,0.24],[0.22,0.43,0.18],[0.40,0.62,0.28]], cols=[PROP_FLOWERS[ci],PROP_FLOWERS[(ci+2)%PROP_FLOWERS.length]];
+  for(let i=0;i<30;i++){ const a=i*2.4, r=0.055+0.50*Math.sqrt(i/30), x=Math.cos(a)*r, z=Math.sin(a)*r, h=0.18+0.17*(1-r/0.56)+R()*0.05;                                                                                    // cespi
+    for(let k=0;k<9;k++){ const y=0.66+h*(k/9)*0.95; f.at(x,y,z,a+k*2.4+R()*0.5,0,0,()=>hdxLeaf(f,0.15+R()*0.06,0.070,0.75-R()*0.45,1.0,G[(i+k)%4],HDX_LEAF.ovata,{ nv:2, nu:2, fold:0.25 })); } }
+  for(let i=0;i<24;i++){ const a=i*2.4+0.7, r=0.07+0.47*Math.sqrt((i+0.5)/24), x=Math.cos(a)*r, z=Math.sin(a)*r, y=0.93+0.17*(1-r/0.56)+R()*0.05, c=_hdxCol(cols[i%3===2?1:0]), s=0.052+R()*0.014;                           // margherite: sei petali e il bottone
+    f.tube([[x*0.94,0.70,z*0.94],[x,y,z]],0.005,"#4f7d36",4);
+    f.at(x,y,z,R()*6,Math.cos(a)*0.28*0+0.22,0,()=>{ for(let p=0;p<6;p++){ const q=p*Math.PI/3; f.at(0,0,0,q,0,0,()=>hdxLeaf(f,s*1.35,s*1.05,0.42,0.75,c,v=>v>=1?0.35:Math.pow(Math.sin(Math.PI*Math.min(0.98,0.16+v*0.72)),0.7),{ nv:2, nu:2, fold:0.10, tip:[1,1,1] })); }
+      f.lathe([[s*0.42,0.004],[s*0.36,0.018],[0,0.026]],0,0,0,"#e9b83a",7); }); } }; }
+function planter(x,z,col){ if(insideSolid(x,z,1.2)) return;
+  let ci=col?PROP_FLOWERS.indexOf(col):-1; if(ci<0) ci=Math.abs(Math.round(x*3+z*7))%PROP_FLOWERS.length;
+  strPut("planter"+ci,_strPlanterGeo(ci),townRoot,x,0,z,(Math.abs(Math.round(x+z))%4)*Math.PI/2);
+  addSolid(x-0.70,x+0.70,z-0.70,z+0.70,"town"); }
+
+/* ---- RINGHIERA in ferro fra due punti (niente collisione, come prima) ---- */
+function fenceRun(x0,z0,x1,z1){ const len=Math.hypot(x1-x0,z1-z0), n=Math.max(2,Math.round(len/2.2)), g=new HdxGeo(), I=STR.C.ironD, st=len/n;
+  _strSeed(5,()=>{ for(let i=0;i<=n;i++){ const t=(i/n-0.5)*len; g.box(0.075,1.06,0.075,0,0.53,t,I,0.008); g.lathe([[0.050,0],[0.050,0.015],[0.026,0.03],[0.046,0.06],[0.050,0.08],[0.036,0.11],[0,0.125]],0,1.06,t,I,10);
+      if(i<n){ const m=Math.round(st/0.15); for(let k=1;k<m;k++) g.box(0.018,0.80,0.018,0,0.54,t+k*st/m,I,0.003); } }
+    [0.14,0.94].forEach(y=>g.box(0.030,0.038,len,0,y,0,I,0.006)); });
+  const m=g.mesh("fen",strMat("gloss"),townRoot,{ occ:false, pick:false }); m.position.set((x0+x1)/2,0,(z0+z1)/2); m.rotation.y=Math.atan2(x1-x0,z1-z0); m.__cast=true; }
+
+/* ---- SEMAFORO inglese: palo zincato, lanterna nera col bordo bianco e tre palpebre, omino a LED ---- */
+function _strHood(g,x,y,z,r,L){ for(const s of [1,-1]){ const q=r-(s<0?0.006:0); g.surf(12,2,(u,v)=>{ const a=(-28+236*u)*Math.PI/180, l=L*(0.45+0.55*Math.pow(Math.max(0,Math.sin((a+0.49)*0.76)),0.8)); return [x+Math.cos(a)*q,y+Math.sin(a)*q,z+v*l]; },STR.C.black,p=>[s*(p[0]-x),s*(p[1]-y),0]); } }
+function _strLens(g,x,y,z,r,c){ g.at(x,y,z,0,Math.PI/2,0,()=>g.lathe([[r,0],[r*0.86,0.012],[r*0.5,0.024],[0,0.028]],0,0,0,c,20)); }
+function _strSigGeo(K){ const g=K.g("gloss"), B=STR.C.black, S=STR.C.steel;
+  g.lathe([[0.17,0],[0.17,0.035],[0.17,0.035],[0.092,0.05],[0.092,0.05],[0.092,0.86],[0.092,0.86],[0.066,0.92],[0.066,4.62],[0.066,4.62],[0.050,4.66],[0,4.675]],0,0,0,S,16);
+  g.box(0.085,0.34,0.02,0,0.56,-0.088,"#7b8489",0.006); for(let i=0;i<4;i++){ const a=i*Math.PI/2+0.785; g.lathe([[0.016,0.03],[0.016,0.055],[0.016,0.055],[0,0.06]],Math.sin(a)*0.135,0,Math.cos(a)*0.135,"#6e767a",6); }
+  [3.62,4.40].forEach(y=>{ g.lathe([[0.074,y-0.03],[0.074,y-0.03],[0.074,y+0.03],[0.074,y+0.03]],0,0,0,"#5e676c",14); g.box(0.05,0.045,0.12,0,y,0.09,"#5e676c",0.006); });
+  g.box(0.62,1.30,0.022,0,4.0,0.148,B,0.010); g.at(0,4.0,0.160,0,0,0,()=>g.frame(0.61,1.29,0.026,0.004,"#f0f0ea",{ sl:0.001 }));                          // tabella nera col bordo bianco
+  g.box(0.36,1.12,0.17,0,4.0,0.245,B,0.030,{ s:2 }); [3.82,4.18].forEach(y=>g.box(0.362,0.010,0.150,0,y,0.250,"#0c0e10",0.002));
+  ["#3c1512","#3d2b0d","#0f2f1c"].forEach((c,i)=>{ const y=4.36-0.36*i; g.at(0,y,0.328,0,Math.PI/2,0,()=>g.lathe([[0.150,0],[0.150,0.012],[0.128,0.014]],0,0,0,"#0f1113",20)); _strLens(g,0,y,0.334,0.126,c); _strHood(g,0,y,0.330,0.150,0.21); }); }
+function _strPedGeo(K){ const g=K.g("gloss"), B=STR.C.black;                                                              // omino sopra, pulsantiera gialla sotto (stesso asse del palo)
+  [0.20,-0.20].forEach(y=>g.box(0.05,0.04,0.12,0,y,0.09,"#5e676c",0.006)); g.box(0.33,0.70,0.17,0,0,0.205,B,0.026,{ s:2 });
+  ["#3c1512","#0f2f1c"].forEach((c,i)=>{ const y=0.16-0.32*i; _strLens(g,0,y,0.290,0.118,c); _strHood(g,0,y,0.288,0.140,0.13); });
+  g.box(0.66,0.90,0.050,0,-0.95,-0.070,"#c9a00c",0.022,{ s:2 }); [-0.72,-1.18].forEach(y=>g.lathe([[0.076,y-0.025],[0.076,y-0.025],[0.076,y+0.025],[0.076,y+0.025]],0,0,0,"#5e676c",14)); }
+/* le luci accese: un disco a LED per colore, uno solo per tutta la citta'; acceso = l'istanza si vede */
+const _strLedM={};
+function _strLedMat(k){ if(_strLedM[k]) return _strLedM[k];
+  const S=256, t=new BABYLON.DynamicTexture("strLed_"+k,{ width:S, height:S },scene,true), c=t.getContext(), col={ r:["#ff4433","#ffb3a0","#5a0d08"], y:["#ffb020","#ffe9ae","#5a3606"], g:["#2fe07a","#c8ffe0","#06401f"] }[k[k.length-1]];
+  c.fillStyle=k.length>1?"#060707":col[2]; c.fillRect(0,0,S,S);
+  let on=()=>true;
+  if(k.length>1){ const q=document.createElement("canvas"); q.width=q.height=S; const d=q.getContext("2d"); d.strokeStyle=d.fillStyle="#fff"; d.lineCap="round"; d.lineJoin="round";                                     // l'omino, disegnato e poi «campionato» dai LED
+    d.beginPath(); d.arc(128,52,20,0,7); d.fill(); const ln=(w,...P)=>{ d.lineWidth=w; d.beginPath(); P.forEach((p,i)=>i?d.lineTo(p[0],p[1]):d.moveTo(p[0],p[1])); d.stroke(); };
+    if(k==="pr"){ ln(38,[128,98],[128,140]); ln(17,[103,96],[97,146]); ln(17,[153,96],[159,146]); ln(20,[118,146],[118,214]); ln(20,[138,146],[138,214]); }
+    else { ln(34,[130,98],[126,138]); ln(16,[140,96],[166,122],[186,118]); ln(16,[118,96],[96,120],[84,142]); ln(20,[126,144],[156,176],[166,212]); ln(20,[122,144],[108,180],[80,206]); }
+    const px=d.getImageData(0,0,S,S).data; on=(x,y)=>px[((y|0)*S+(x|0))*4+3]>90; }
+  const st=k.length>1?9.5:14; for(let j=0;j*st*0.87<S;j++) for(let i=0;i<=S/st;i++){ const x=i*st+(j&1?st/2:0), y=j*st*0.87+4; if(!on(Math.min(255,x),Math.min(255,y))) continue;
+    c.fillStyle=col[0]; c.beginPath(); c.arc(x,y,st*0.47,0,7); c.fill(); c.fillStyle=col[1]; c.beginPath(); c.arc(x,y,st*0.20,0,7); c.fill(); }
+  t.update(); const m=new BABYLON.StandardMaterial("tlm_"+k,scene); m.disableLighting=true; m.diffuseColor=m.specularColor=new BABYLON.Color3(0,0,0); m.emissiveTexture=t; m.emissiveColor=new BABYLON.Color3(0,0,0); m.dispose=function(){};
+  return (_strLedM[k]=m); }
+function strLed(k,par,x,y,z,r){ let T=STR.tpl["led"+k];
+  if(!T){ const g=new HdxGeo(), n=20; g.surf(n,2,(u,v)=>{ const a=u*Math.PI*2, q=r*0.97*v; return [Math.cos(a)*q,Math.sin(a)*q,0.006+0.028*(1-v*v)]; },"#ffffff",[0,0,1],(u,v)=>{ const a=u*Math.PI*2; return [0.5-Math.cos(a)*0.5*v,0.5+Math.sin(a)*0.5*v]; });
+    T=STR.tpl["led"+k]=g.mesh("tll_"+k,_strLedMat(k),null,{ occ:false, pick:false }); T.isVisible=false; T.position.y=-60; }
+  const n=T.createInstance("tll"); n.parent=par; n.position.set(x,y,z); n.isPickable=false; n.setEnabled(false); return n; }
+/* v553 — I SEMAFORI FUNZIONANO (Giacomo, 11 nov: «metti anche dei semafori
+   per far passare pedoni e macchine»). Ogni palo appartiene a un
+   attraversamento di SIGNALS (sig); le luci le accende _sigUpdate. (tx,tz) =
+   verso dove guarda la lanterna delle auto; pf = [x,z] verso dove guarda
+   l'omino dei pedoni (rosso sopra, verde sotto), sullo stesso palo. */
+function trafficLight(x,z,tx,tz,sig,pf){ if(insideSolid(x,z,0.5)) return;
+  const S=(typeof SIGNALS!=="undefined") ? SIGNALS.find(q=>q.id===sig) : null;
+  const g=new BABYLON.TransformNode("tl",scene); g.parent=townRoot; g.position.set(x,0,z);
+  g.rotation.y=Math.atan2((tx||0)-x,(tz||0)-z);   // +Z locale verso chi arriva
+  strPut("signal",_strSigGeo,g);
+  const v=["r","y","g"].map((k,i)=>strLed(k,g,0,4.36-0.36*i,0.336,0.126));
+  if(S) S.veh.push(v); else v[2].setEnabled(true);
+  if(pf){ const pn=new BABYLON.TransformNode("tlped",scene); pn.parent=g; pn.position.y=2.5;
+    pn.rotation.y=Math.atan2(pf[0]-x,pf[1]-z)-g.rotation.y;
+    strPut("signalPed",_strPedGeo,pn);
+    const pv=[strLed("pr",pn,0,0.16,0.292,0.118), strLed("pg",pn,0,-0.16,0.292,0.118)];
+    if(S) S.ped.push(pv);
+    /* v554 (Giacomo: «per i pedoni aggiungi le tipiche istruzioni in inglese
+       che si trovano nei semafori»): sotto l'omino, girata verso il
+       marciapiede (chi aspetta la legge arrivando), la targa dei semafori
+       inglesi — PEDESTRIANS · push button and wait for signal opposite —
+       con la scritta WAIT che resta accesa finche' l'omino e' rosso. */
+    try{ const T=_pedSignTex();
+      const pl=BABYLON.MeshBuilder.CreatePlane("tlPlate",{width:0.62,height:0.86},scene);
+      pl.material=T.plate; pl.position.set(0,-0.95,-0.098); pl.parent=pn; pl.isPickable=false;
+      const w=BABYLON.MeshBuilder.CreatePlane("tlWait",{width:0.5,height:0.2},scene);
+      w.material=T.wait; w.position.set(0,-0.66,-0.103); w.parent=pn; w.isPickable=false; w.setEnabled(false);
+      if(S) S.wait.push(w); }catch(e){ console.warn("[targa pedoni]",e); } } }
+
+/* ---- CARTELLO COL NOME DELLA VIA: palo con pomello e lame verdi. I nomi stanno in una texture sola ---- */
+const STR_ST=["HIGH STREET","PARK AVE","MODERN BLVD","STATION AVE"];
+function _strBladeMat(){ if(STR.mats.blade) return STR.mats.blade;
+  const W=1024, H=196, t=new BABYLON.DynamicTexture("strBladeT",{ width:W, height:H*4 },scene,true), c=t.getContext();
+  STR_ST.forEach((s,i)=>{ const y=i*H, g=c.createLinearGradient(0,y,0,y+H); g.addColorStop(0,"#12a058"); g.addColorStop(1,"#0b7a40"); c.fillStyle=g; c.fillRect(0,y,W,H);
+    c.strokeStyle="#f2f5f0"; c.lineWidth=9; c.beginPath(); if(c.roundRect) c.roundRect(16,y+16,W-32,H-32,20); else c.rect(16,y+16,W-32,H-32); c.stroke();
+    c.fillStyle="#f8faf6"; c.textAlign="center"; c.textBaseline="middle"; let f=118; do{ c.font="bold "+f+"px 'Segoe UI',Arial,sans-serif"; f-=3; }while(c.measureText(s).width>W-120); c.fillText(s,W/2,y+H/2+5); });
+  t.update(); t.anisotropicFilteringLevel=8; const m=new BABYLON.StandardMaterial("str_blade",scene); m.diffuseTexture=t; m.diffuseColor=new BABYLON.Color3(0.60,0.60,0.60); m.emissiveColor=new BABYLON.Color3(0.22,0.22,0.22); m.specularColor=new BABYLON.Color3(0.05,0.12,0.12); m.specularPower=40; return (STR.mats.blade=m); }
+function streetSign(x,z,n1,ry1,n2,ry2){ if(insideSolid(x,z,0.5)) return;
+  const g=new HdxGeo(), f=new HdxGeo(), I=STR.C.iron;
+  _strSeed(3,()=>{ g.lathe([[0.13,0],[0.13,0.05],[0.13,0.05],[0.095,0.09],[0.075,0.22],[0.052,0.30],[0.046,3.24],[0.046,3.24],[0.062,3.25],[0.062,3.27],[0.030,3.29],[0.052,3.34],[0.056,3.375],[0.040,3.42],[0,3.44]],0,0,0,I,14);
+    [[n1,3.02,ry1],[n2,2.62,ry2]].forEach(q=>{ const i=Math.max(0,STR_ST.indexOf(q[0])), cell=[0,1-(i+1)/4,1,1-i/4]; g.lathe([[0.060,q[1]-0.13],[0.060,q[1]-0.13],[0.060,q[1]+0.13],[0.060,q[1]+0.13]],0,0,0,STR.C.ironD,14);
+      const put=(k,fn)=>k.at(0,q[1],0,q[2]||0,0,0,fn);
+      put(g,()=>{ g.box(1.82,0.024,0.040,0.98,0.170,0,"#c9cfcc",0.006); g.box(1.82,0.024,0.040,0.98,-0.170,0,"#c9cfcc",0.006); g.box(0.024,0.364,0.040,1.885,0,0,"#c9cfcc",0.006); g.box(0.06,0.32,0.034,0.085,0,0,STR.C.ironD,0.006); });
+      put(f,()=>{ f.at(0.98,0,0,0,0,0,()=>f.pic(1.80,0.34,0.012,"#ffffff",cell)); f.at(0.98,0,0,Math.PI,0,0,()=>f.pic(1.80,0.34,0.012,"#ffffff",cell)); }); }); });
+  [g.mesh("ssg",strMat("gloss"),townRoot,{ occ:false, pick:false }),f.mesh("ssb",_strBladeMat(),townRoot,{ occ:false, pick:false })].forEach(m=>{ m.position.set(x,0,z); m.__cast=true; }); }
+
+/* ---- PENSILINA DELL'AUTOBUS: telaio in acciaio, tetto curvo col bordo rosso, seduta a doghe. Lo schienale (3,4 x 1,9) regge i manifesti di prima ---- */
+function _strShelterGeo(K){ const g=K.g("gloss"), w=K.g("wood"), I="#3b464d", X=-1.4;
+  g.lathe([[0.15,0],[0.15,0.04],[0.15,0.04],[0.060,0.07],[0.060,2.90],[0.060,2.90],[0.045,2.94],[0,2.95]],0,0,0,"#59646b",14); [2.31,2.80].forEach(y=>g.box(0.12,0.03,0.045,0.05,y,0,"#59646b",0.006)); g.box(1.20,0.63,0.030,0.72,2.55,0,"#0c355f",0.010);
+  [-3.06,0.26].forEach(x=>{ g.box(0.085,2.40,0.085,x,1.20,-0.70,I,0.012); }); [-2.86,0.06].forEach(x=>{ g.box(0.075,2.40,0.075,x,1.20,0.60,I,0.012); [-0.70,0.60].forEach(z=>g.box(0.17,0.025,0.17,x+(z<0?(x<-1?-0.20:0.20):0),0.013,z,I,0.005)); });
+  g.box(3.40,0.055,0.055,X,0.33,-0.72,I,0.008); g.box(3.40,0.055,0.055,X,1.95,-0.72,I,0.008); g.box(3.24,1.60,0.040,X,1.14,-0.72,"#c5d0d8",0.006);
+  const top=u=>2.43+0.115*Math.sin(Math.PI*(0.12+0.76*u)); [1,-1].forEach(s=>g.surf(2,10,(u,v)=>[X+(u-0.5)*3.44,top(v)+(s>0?0.032:0),-0.80+v*1.62],s>0?"#dfe5e8":"#aab4ba",[0,s,0]));
+  [-0.80,0.82].forEach((z,i)=>g.box(3.50,0.105,0.035,X,top(i)+0.012,z,"#b3262a",0.010)); [-1,1].forEach(s=>g.surf(8,1,(u,v)=>[X+s*1.735,top(u)-0.045+v*0.095,-0.80+u*1.62],"#b3262a",[s,0,0]));
+  [-2.86,X,0.06].forEach(x=>g.tube([[x,2.40,0.66],[x,2.485,0.25],[x,2.50,-0.10],[x,2.41,-0.72]],0.022,I,7));
+  for(let i=0;i<4;i++) w.box(2.60,0.032,0.090,X,0.519,-0.655+i*0.103,[[0.70,0.48,0.29],[0.65,0.44,0.26]][i%2],0.007);
+  [-2.45,X,-0.35].forEach(x=>{ g.box(0.05,0.045,0.42,x,0.480,-0.50,I,0.008); g.tube([[x,0.475,-0.36],[x,0.30,-0.70]],0.018,I,7); }); }
+
+/* un palo di ghisa col pomello, alto h (mappa della citta', metropolitana) */
+function _strPostGeo(h,r){ return K=>K.g("gloss").lathe([[r*2.3,0],[r*2.3,0.06],[r*2.3,0.06],[r*1.7,0.11],[r*1.35,0.28],[r*1.35,0.34],[r*1.05,0.38],[r,h-0.06],[r,h-0.06],[r*1.35,h-0.04],[r*1.35,h],[r*0.6,h+0.02],[r*1.05,h+r*1.0],[0,h+r*2]],0,0,0,STR.C.iron,14); }
+
+/* ---- EDICOLA: chiosco verde a pannelli, vetrina con le riviste, tenda a righe e tetto a padiglione. Il fronte e' a ovest (-x);
+   cassa 2,2 x 1,6 e banco che sporge fino a x -2,4, come i solidi di prima ---- */
+function _strMagMat(){ if(STR.mats.mag) return STR.mats.mag;
+  const W=1024, H=640, t=new BABYLON.DynamicTexture("strMagT",{ width:W, height:H },scene,true), c=t.getContext(), r=_seedRand("riviste");
+  [["SPORT","#c8322c","#f4d03f"],["MUSIC","#5b2a86","#ff8fc7"],["TRAVEL","#1c7fb0","#ffe08a"],["FOOD","#e08a2c","#fff3d6"],["SCIENCE","#0f3d4c","#5fe0d0"],["GAMES","#22262e","#7ee05a"],["NATURE","#3f7d3a","#f6f0c8"],["CINEMA","#7a1626","#f2c14e"]].forEach((q,i)=>{
+    const w=W/4, h=H/2, x=(i%4)*w, y=(i>>2)*h; c.save(); c.beginPath(); c.rect(x,y,w,h); c.clip(); const g=c.createLinearGradient(x,y,x+w*0.4,y+h); g.addColorStop(0,q[1]); g.addColorStop(1,"#14161a"); c.fillStyle=g; c.fillRect(x,y,w,h);
+    c.fillStyle=q[2]; c.globalAlpha=0.9; c.beginPath(); if(i%3===0){ c.arc(x+w*0.55,y+h*0.60,w*0.30,0,7); } else if(i%3===1){ c.moveTo(x+w*0.1,y+h*0.92); c.lineTo(x+w*0.45,y+h*0.36); c.lineTo(x+w*0.62,y+h*0.62); c.lineTo(x+w*0.75,y+h*0.48); c.lineTo(x+w*0.98,y+h*0.92); } else { for(let k=0;k<5;k++) c.rect(x+w*(0.14+k*0.15),y+h*(0.80-0.10-r()*0.32),w*0.10,h*0.5); } c.fill(); c.globalAlpha=1;
+    c.fillStyle="#fff"; c.textAlign="center"; c.textBaseline="middle"; let f=66; do{ c.font="900 "+f+"px Arial,sans-serif"; f-=3; }while(c.measureText(q[0]).width>w-26); c.fillText(q[0],x+w/2,y+46);
+    c.fillStyle="rgba(255,255,255,0.85)"; [0.27,0.32].forEach((k,j)=>c.fillRect(x+18,y+h*k,w*(j?0.34:0.46),6)); c.fillStyle="#fff"; c.fillRect(x+w-66,y+h-44,50,28); c.fillStyle="#111"; for(let k=0;k<11;k++) c.fillRect(x+w-62+k*4,y+h-40,1+(k%3),20);
+    c.strokeStyle="rgba(0,0,0,0.5)"; c.lineWidth=5; c.strokeRect(x+2,y+2,w-4,h-4); c.restore(); });
+  t.update(); t.anisotropicFilteringLevel=8; const g=v=>new BABYLON.Color3(v,v,v), m=new BABYLON.StandardMaterial("str_mag",scene); m.diffuseTexture=t; m.diffuseColor=g(0.62); m.ambientColor=g(1.2); m.emissiveColor=g(0.10); m.specularColor=g(0.10); m.dispose=function(){}; return (STR.mats.mag=m); }
+function _strKioskGeo(K){ const g=K.g("gloss"), w=K.g("wood"), t=K.g("matte"), m=K.g("mag"), G="#2f6b55", GL="#3b7d65", GD="#214c3d", BR="#c9a24a", W=[0,Math.PI/2,Math.PI,-Math.PI/2];
+  const mag=(i,ww,hh)=>{ const u=(i%4)/4, v=1-((i>>2)%2)/2; m.pic(ww,hh,0,"#ffffff",[u,v-0.5,u+0.25,v]); };
+  g.box(2.30,0.14,1.70,0,0.07,0,"#3a4042",0.012); g.box(2.14,0.98,1.54,0,0.63,0,G,0.010);
+  [[-1,-1],[-1,1],[1,-1],[1,1]].forEach(s=>g.box(0.13,2.14,0.13,s[0]*1.035,1.21,s[1]*0.735,GD,0.014));
+  g.box(0.05,1.00,1.40,1.045,1.62,0,G,0.006); [-1,1].forEach(s=>g.box(2.00,1.00,0.05,0,1.62,s*0.745,G,0.006));                                // pareti alte (a ovest e' aperto)
+  [[W[1],0,1.075,1.34],[W[0],1,0.775,1.94],[W[2],-1,0.775,1.94]].forEach(q=>g.at(0,0,0,q[0],0,0,()=>{ const n=q[3]>1.5?3:2, pw=q[3]/n; for(let i=0;i<n;i++) g.at(-q[3]/2+(i+0.5)*pw,0.62,q[2]-0.006,0,0,0,()=>g.frame(pw-0.05,0.84,0.065,0.022,GL)); }));
+  g.at(-1.075,0.62,0,-Math.PI/2,0,0,()=>[-1,1].forEach(s=>g.at(s*0.52,0,0,0,0,0,()=>g.frame(0.36,0.84,0.06,0.020,GL))));
+  [-1,1].forEach(s=>{ w.at(0,1.70,s*0.780,s>0?0:Math.PI,0,0,()=>w.frame(1.80,0.80,0.05,0.06,[0.66,0.46,0.28])); [1.36,1.70].forEach((y,j)=>{ w.box(1.70,0.022,0.075,0,y-0.012,s*0.805,[0.66,0.46,0.28],0.004); for(let i=0;i<6;i++) m.at((i-2.5)*0.275*s,y+0.155,s*0.800,s>0?0:Math.PI,0.10,0,()=>mag(i*3+j*5+(s>0?0:2),0.235,0.294)); }); });   // espositori sui fianchi
+  t.box(0.04,0.96,1.30,-0.36,1.64,0,"#4a3322",0.004); [1.13,2.14].forEach(y=>g.box(0.16,0.06,1.42,-1.01,y,0,GD,0.010)); w.box(0.34,0.04,1.46,-1.07,1.165,0,[0.70,0.49,0.30],0.008);                         // la vetrina: banco, fondo, ripiani
+  [1.24,1.60].forEach((y,j)=>{ w.box(0.20,0.022,1.30,-0.44,y,0,[0.62,0.43,0.26],0.004); for(let i=0;i<5;i++) m.at(-0.345+(-0.09),y+0.168,(i-2)*0.255,-Math.PI/2,0.10,0,()=>mag(i*3+j*2+1,0.225,0.29)); });
+  g.box(1.30,1.02,0.56,-1.72,0.60,0,G,0.012); g.box(1.34,0.12,0.60,-1.72,0.06,0,"#3a4042",0.010); w.box(1.40,0.045,0.66,-1.72,1.128,0,[0.70,0.49,0.30],0.012);                                                                 // il banco dei giornali
+  [-1,1].forEach(s=>g.at(-1.72,0.62,s*0.278,s>0?0:Math.PI,0,0,()=>[-1,1].forEach(q=>g.at(q*0.31,0,0,0,0,0,()=>g.frame(0.58,0.78,0.06,0.018,GL)))));
+  [[-2.18,0.05],[-1.78,-0.04],[-1.40,0.03]].forEach((q,i)=>{ for(let k=0;k<7;k++) t.box(0.30,0.012,0.42,q[0]+Math.sin(k*3+i)*0.006,1.158+k*0.0125,q[1]+Math.cos(k*5+i)*0.006,k%2?"#e9e5da":"#d8d3c6",0.002); const y=1.247; t.box(0.24,0.002,0.055,q[0],y,q[1]+0.13,"#2b2b2b",0.0005); for(let k=0;k<6;k++) t.box(k<3?0.10:0.24,0.002,0.012,q[0]+(k<3?0.07:0),y,q[1]+0.07-k*0.036,"#8d8a82",0.0005); t.box(0.11,0.002,0.09,q[0]-0.065,y,q[1]+0.035,"#7b8794",0.0005); });
+  g.box(2.44,0.10,1.84,0,2.30,0,GD,0.016); g.box(2.52,0.05,1.92,0,2.37,0,BR,0.010);                                                                // cornicione e tetto
+  const R=[[1.30,2.40,1.00],[0.95,2.60,0.70],[0.42,2.80,0.26],[0.36,2.83,0.20]]; for(let i=0;i<3;i++){ const a=R[i], b=R[i+1]; [[1,0],[-1,0],[0,1],[0,-1]].forEach(([X,Z])=>{ const P=(q,s)=>X?[X*q[0],q[1],s*q[2]]:[s*q[0],q[1],Z*q[2]]; g.face([P(a,-1),P(a,1),P(b,1),P(b,-1)],[X*0.5,0.86,Z*0.5],i===2?BR:"#3d5a52"); }); } g.face([[-0.36,2.83,-0.20],[0.36,2.83,-0.20],[0.36,2.83,0.20],[-0.36,2.83,0.20]],[0,1,0],BR);
+  g.lathe([[0.09,2.83],[0.05,2.88],[0.03,2.93],[0.055,2.98],[0.03,3.03],[0,3.10]],0,0,0,BR,12);
+  g.box(0.06,0.56,2.36,-1.31,2.66,0,GD,0.012);                                                                                                       // dietro l'insegna
+  const n=9, zw=2.0/n; for(let i=0;i<n;i++){ const z=-1.0+(i+0.5)*zw, c=i%2?"#efe6d0":"#a93a34", A=[-1.13,2.24], B=[-1.86,1.99]; for(const s of [1,-1]){ t.face([[A[0],A[1],z-zw/2],[A[0],A[1],z+zw/2],[B[0],B[1],z+zw/2],[B[0],B[1],z-zw/2]],[-0.32*s,0.95*s,0],c); t.surf(6,2,(u,v)=>[B[0],B[1]-v*(0.09+0.05*Math.sin(Math.PI*u)),z+(u-0.5)*zw],c,[-s,0,0]); } }
+  [-1,1].forEach(s=>g.tube([[-1.10,1.86,s*0.98],[-1.84,1.985,s*0.98]],0.012,GD,6)); }
 /* nuvole 3D "soffici": billboard con texture procedurale (rumore fBm per
    erodere il bordo di un falloff radiale) -> contorni sfumati, niente ovali
    duri. Materiale unlit: la tinta giorno/notte arriva da emissiveColor.
@@ -11491,44 +11783,6 @@ function fondiProp(root){
     if(occ) mm.__occluder=true; if(gr) mm.__ground=true; if(nt!==undefined) mm.__noTint=nt;
     mm.setParent(root); }); }
 
-/* PANCHINA (GLB) — ry orienta verso la strada; PROP_YAW.bench per il verso */
-/* v291: e' un tavolo da picnic con una panca per lato (misurato: piano a
-   ~0,8 m, panche a ~0,3 m da terra, a 0,8 m dal centro lungo la x locale):
-   ci si siede sulle panche, guardando il tavolo. */
-function streetBench(x,z,ry){ if(insideSolid(x,z,1.6)) return;
-  const root=spawnProp('bench_park', x, z, 2.0,
-    {byHeight:false, ry:ry||0, yaw:PROP_YAW.bench, occluder:true, solid:true, solidInset:0.1});
-  if(!root) return root;
-  /* v292 (Giacomo: «le sedute al parco sono strane, sospese in aria»): i
-     tavoli girati di traverso (fontana, gazebo, sabbiera) escono piu'
-     piccoli (fitAndPlace misura l'ingombro ruotato: alti 0,78 invece di 1),
-     e la panca non stava piu' a 0,80 m dal centro: il raggio non la trovava
-     e si restava seduti a mezz'aria. Tutto si misura sulla scala vera, k.
-     E il tavolo si appoggia sul prato/pavimento (prima era affondato di
-     14-20 cm: la panca stava a una spanna da terra). */
-  const gy=_benchGround(x,z,0.5);
-  root.computeWorldMatrix(true); root.getChildMeshes().forEach(m=>m.computeWorldMatrix(true));
-  const bb=root.getHierarchyBoundingVectors(true), k=Math.max(0.3,(bb.max.y-bb.min.y)||1);
-  if(gy>0.01) root.position.y+=gy-bb.min.y;
-  const r=(ry||0)+PROP_YAW.bench, lines=[-1,1].map(s=>{
-    /* la panca corre lungo la z locale: la fila e' quella, lo sguardo verso il centro */
-    const L=_benchLine(x,z,r+Math.PI/2,0,-s*0.80*k,0.55*k,null,{ hip:0.0, stand:-1, pad:0.3*k }); L.k=k;   // pad: la gamba a «A» del tavolo
-    if(s<0){ L.fx=-L.fx; L.fz=-L.fz; } return L; });
-  /* ⚠️ lo sguardo va sempre verso il tavolo: dal punto della fila al centro */
-  lines.forEach(L=>{ const dx=x-L.cx, dz=z-L.cz, d=Math.hypot(dx,dz)||1; L.fx=dx/d; L.fz=dz/d; });
-  regBench("picnic",x,z,lines,{ root, radius:2.0 });
-  return root; }
-
-/* FIORIERA (v240) — cassa a doghe fra quattro montanti, cornice in cima,
-   terriccio rientrato, cespo di foglie e fiori in DUE colori.
-   ⚠️ INGOMBRO INVARIATO: 1,50 x 1,50 come prima (montanti e cornice stanno
-   esattamente sul bordo, foglie e fiori entro 0,70 dal centro), quindi
-   _solidify() produce lo STESSO solido di prima e i percorsi gia' misurati
-   non cambiano.
-   ⚠️ MENO DRAW-CALL DI PRIMA, non di piu': i pezzi si fondono per materiale
-   (MergeMeshes) — 5-6 mesh a fioriera invece delle 12 di prima — e i
-   materiali dei fiori sono uno per COLORE, condivisi, non uno per fioriera
-   (prima ogni fioriera creava il suo "pltf"+n). */
 const _pltFlowerMats={};
 function _pltFlowerMat(hex){ if(_pltFlowerMats[hex]) return _pltFlowerMats[hex];
   const m=mat("pltf_"+hex.slice(1),hex,hex);   // un filo emissive -> vivaci anche di sera
@@ -11544,38 +11798,6 @@ function _mergeGroups(G,parent){
       :BABYLON.Mesh.MergeMeshes(g.list,true,true,undefined,false,false);
     if(!m) return; m.material=g.mat; m.parent=parent; if(g.occ) m.__occluder=true; });
 }
-function planter(x,z,col){ if(insideSolid(x,z,1.2)) return; const M=_pm();
-  const p=new BABYLON.TransformNode("plt",scene); p.parent=townRoot; p.position.set(x,0,z);
-  const G={ body:{mat:M.woodLt,list:[],occ:true}, dark:{mat:M.wood,list:[],occ:true},
-            soil:{mat:M.soil,list:[]}, l1:{mat:M.leaf,list:[]}, l2:{mat:M.leaf2,list:[]} };
-  const box=(g,w,h,d,px,py,pz)=>{ const b=BABYLON.MeshBuilder.CreateBox("pltb",{width:w,height:h,depth:d},scene);
-    b.position.set(px,py,pz); G[g].list.push(b); return b; };
-  const ball=(g,dia,px,py,pz,sy)=>{ const s=BABYLON.MeshBuilder.CreateSphere("plth",{diameter:dia,segments:4},scene);
-    s.position.set(px,py,pz); s.scaling.y=sy||1; G[g].list.push(s); return s; };
-  // cassa, rientrata di 7 cm fra i montanti
-  box("body",1.36,0.62,1.36, 0,0.35,0);
-  // fughe fra le doghe: un anello scuro appena piu' largo della cassa = una riga su tutte e 4 le facce
-  [0.24,0.45].forEach(yy=>box("dark",1.385,0.022,1.385, 0,yy,0));
-  // montanti d'angolo (fino a terra) + cornice superiore
-  [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(s=>box("dark",0.14,0.76,0.14, s[0]*0.68,0.38,s[1]*0.68));
-  [-1,1].forEach(s=>{ box("dark",1.5,0.05,0.12, 0,0.735,s*0.69); box("dark",0.12,0.05,1.26, s*0.69,0.735,0); });
-  box("soil",1.28,0.06,1.28, 0,0.66,0);
-  // cespo: sei ciuffi in cerchio + uno centrale piu' alto
-  for(let i=0;i<6;i++){ const a=i*Math.PI/3+Math.random()*0.5, r=0.36+Math.random()*0.06;
-    ball(i%2?"l1":"l2",0.42+Math.random()*0.12, Math.cos(a)*r,0.82,Math.sin(a)*r,0.66); }
-  ball("l2",0.52,0,0.88,0,0.8);
-  // fiori: colore principale + un secondo colore diverso
-  const fc=col||PROP_FLOWERS[(Math.random()*PROP_FLOWERS.length)|0];
-  let fc2=PROP_FLOWERS[(Math.random()*PROP_FLOWERS.length)|0];
-  if(fc2===fc) fc2=PROP_FLOWERS[(PROP_FLOWERS.indexOf(fc)+2)%PROP_FLOWERS.length];
-  const F1={mat:_pltFlowerMat(fc),list:[]}, F2={mat:_pltFlowerMat(fc2),list:[]};
-  G.f1=F1; G.f2=F2;
-  for(let i=0;i<11;i++){ const a=i*2.4+Math.random()*0.4, r=(i<3)?0.12:0.28+Math.random()*0.26;
-    const s=BABYLON.MeshBuilder.CreateSphere("plth",{diameter:0.15+Math.random()*0.06,segments:3},scene);
-    s.position.set(Math.cos(a)*r, (i<3?1.13:0.97)+Math.random()*0.07, Math.sin(a)*r);
-    (i%3===2?F2:F1).list.push(s); }
-  _mergeGroups(G,p);
-  _solidify(p,0.05); }
 /* CESPUGLIO (GLB) — cespuglio fiorito tondo; attraversabile (no collisione) */
 function bush(x,z,s){ /* cespugli fioriti disattivati su richiesta: nessuno spawn */ return; }
 
@@ -11679,34 +11901,6 @@ function hedge(x0,z0,x1,z1,h){ h=h||1.1;
   fuse(S,lpMat("#3b2a1e"));
   _solidify(g,0.1);                          // PRIMA dell'ombra: il solido si misura sulla siepe, non sull'alone
   hm7Shadow(g,len+0.7,1.7,0,0,0.058,0.55); }
-
-/* STACCIONATA — pali + due correnti tra due punti (no collisione pesante) */
-function fenceRun(x0,z0,x1,z1){ const M=_pm();
-  const len=Math.hypot(x1-x0,z1-z0), ry=Math.atan2(x1-x0,z1-z0);
-  const cx=(x0+x1)/2, cz=(z0+z1)/2;
-  const g=new BABYLON.TransformNode("fen",scene); g.parent=townRoot; g.position.set(cx,0,cz); g.rotation.y=ry;
-  const n=Math.max(2,Math.round(len/2.2));
-  for(let i=0;i<=n;i++){ const t=(i/n-0.5)*len;
-    const post=BABYLON.MeshBuilder.CreateBox("fenp",{width:0.12,height:1.05,depth:0.12},scene);
-    post.material=M.metal; post.position.set(0,0.52,t); post.parent=g; }
-  [0.42,0.86].forEach(yy=>{ const rail=BABYLON.MeshBuilder.CreateBox("fenr",{width:0.07,height:0.07,depth:len},scene);
-    rail.material=M.metal; rail.position.set(0,yy,0); rail.parent=g; rail.__occluder=true; }); }
-
-/* PALETTO (bollard) */
-function bollard(x,z){ if(insideSolid(x,z,0.6)) return; const M=_pm();
-  const p=BABYLON.MeshBuilder.CreateCylinder("bol",{diameterTop:0.22,diameterBottom:0.28,height:0.95,tessellation:8},scene);
-  p.material=M.metal; p.position.set(x,0.47,z); p.parent=townRoot;
-  const cap=BABYLON.MeshBuilder.CreateSphere("bolc",{diameter:0.3,segments:6},scene);
-  cap.material=M.chrome; cap.position.set(x,0.95,z); cap.parent=townRoot;
-  addSolid(x-0.22,x+0.22,z-0.22,z+0.22,"town"); }
-
-/* CESTINO */
-function bin(x,z){ if(insideSolid(x,z,0.7)) return; const M=_pm();
-  const b=BABYLON.MeshBuilder.CreateCylinder("bin",{diameterTop:0.6,diameterBottom:0.5,height:1.0,tessellation:10},scene);
-  b.material=M.metalD; b.position.set(x,0.5,z); b.parent=townRoot; b.__occluder=true;
-  const rim=BABYLON.MeshBuilder.CreateTorus("binr",{diameter:0.64,thickness:0.08,tessellation:12},scene);
-  rim.material=M.chrome; rim.position.set(x,1.0,z); rim.parent=townRoot;
-  addSolid(x-0.35,x+0.35,z-0.35,z+0.35,"town"); }
 
 /* AUTO PARCHEGGIATA (GLB) — ciclo 5 modelli; ry la orienta lungo la strada.
    ci (se passato) sceglie il modello in modo deterministico. */
@@ -12221,8 +12415,7 @@ let _sigT=0;
 /* 0 verde · 1 giallo · 2 rosso · 3 rosso+giallo */
 function _sigState(S){ const u=((_sigT+S.off)%SIG_T+SIG_T)%SIG_T; return u<SIG_G?0 : u<SIG_G+3?1 : u<SIG_T-1.5?2 : 3; }
 function sigPedGreen(S){ const u=((_sigT+S.off)%SIG_T+SIG_T)%SIG_T; return u>SIG_G+4 && u<SIG_T-4; }
-function _sigLamp(m,on){ if(m.__on===on) return; m.__on=on;
-  m.emissiveColor=on?m.__c.scale(0.95):new BABYLON.Color3(0,0,0); m.diffuseColor=on?m.__c:m.__c.scale(0.22); }
+function _sigLamp(m,on){ if(m.__on===on) return; m.__on=on; m.setEnabled(on); }                      // m = il disco a LED (strLed)
 function _sigUpdate(dt,open){
   _sigT+=dt;
   for(let i=0;i<SIGNALS.length;i++){ const S=SIGNALS[i];
@@ -12301,16 +12494,14 @@ function buildTraffic(){
      ogni semaforo; linea tratteggiata del dare precedenza a ogni imbocco
      delle tre rotonde d'incrocio (dove l'auto aspetta che la rotonda sia
      libera). Materiale lnm*: per pedOnCarriageway sono carreggiata. */
-  try{ const lm=mat("lnmStop","#1d2a32","#dfe4e8"), bars=[];
-    const bar=(x,z,alongX,len,th)=>{ const g=BABYLON.MeshBuilder.CreateGround("stopln",{width:alongX?len:th,height:alongX?th:len},scene);
-      g.position.set(x,0.113,z); bars.push(g); };
+  try{ const lm=strPaintMat("lnmStop","#f4f5f3"), bars=[];
+    const bar=(x,z,alongX,len,th)=>bars.push([x,z,alongX?len:th,alongX?th:len]);
     SIGNALS.forEach(S=>S.stops.forEach(q=>bar(q[0]+2.5*q[2],q[1]+2.5*q[3],q[2]===0,5.0,0.35)));
     const seen={};
     TRAFFIC_TOURS.forEach(t=>t.forEach(([nk,ia])=>{ const n=TRAFFIC_NODES[nk]; if(!n.zone||seen[nk+ia]) return; seen[nk+ia]=1;
       const r=TRAFFIC_ARM[ia]*Math.PI/180, ax=Math.cos(r), az=Math.sin(r), nx=Math.sin(r), nz=-Math.cos(r);
       for(let k=-2;k<=2;k++) bar(n.x+6.9*ax+(2.75+k*1.1)*nx, n.z+6.9*az+(2.75+k*1.1)*nz, Math.abs(nx)>0.5, 0.65, 0.3); }));
-    const m=BABYLON.Mesh.MergeMeshes(bars,true,true,null,false,false);
-    if(m){ m.name="stopLines"; m.material=lm; m.parent=townRoot; m.isPickable=false; }
+    strFlat("stopLines",bars,0.113,lm); strCovers();
   }catch(e){ console.warn("[linee d'arresto]",e); }
   TRAFFIC_GATE_PTS.forEach(g=>{ const G={ opts:[] };
     TRAFFIC_LOOPS.forEach(lp=>{ const i=lp.__find(g[0],g[1],g[2],g[3],0.5); if(i>=0){ G.opts.push({ loop:lp, s:lp.L[i] }); lp.gt.push({ G, s:lp.L[i] }); } });
@@ -17470,22 +17661,14 @@ function talkToCafeNPC(npc,c){
 function buildKiosk(){
   const x=KIOSK_XZ.x, z=KIOSK_XZ.z, y=(typeof _pedGroundY==="function"?_pedGroundY(x,z):0);
   const k=new BABYLON.TransformNode("kiosk",scene); k.parent=townRoot; k.position.set(x,y,z);
-  const box=BABYLON.MeshBuilder.CreateBox("kskb",{width:2.2,height:2.2,depth:1.6},scene);
-  box.material=mat("kskbm","#2f5d52"); box.position.set(0,1.1,0); box.parent=k; box.__occluder=true;
-  const cnt=BABYLON.MeshBuilder.CreateBox("kskc",{width:2.6,height:0.14,depth:0.6},scene);
-  cnt.material=mat("kskcm","#caa46a"); cnt.position.set(-1.1,1.15,0); cnt.parent=k;
-  const roof=BABYLON.MeshBuilder.CreateBox("kskr",{width:3.2,height:0.16,depth:2.4},scene);
-  roof.material=mat("kskrm","#b04a4a"); roof.position.set(-0.3,2.32,0); roof.parent=k; roof.__occluder=true;
-  for(let i=0;i<3;i++){ const p=BABYLON.MeshBuilder.CreateBox("kskp"+i,{width:0.5,height:0.02,depth:0.36},scene);
-    p.material=mat("kskpm"+i,"#efe7d2"); p.position.set(-1.5+i*0.55,1.24,0.02); p.rotation.x=-0.35; p.parent=k; }
+  strPut("kiosk",_strKioskGeo,k);
   /* ⚠️ Stesso errore dell'insegna del caffè: `tinySign` fa un piano con la
      normale verso +z, ma all'edicola si arriva da OVEST (dalla città, camminando
      verso il parco). Si vedeva il retro, testo specchiato. Vanno sul fronte
      ovest, girate. */
-  const kx=x-1.13;
-  const s1=tinySign("\u{1F4F0} QUESTTOWN GAZETTE",512,120,2.9,kx,2.62,z,"#1d2a32","#ffd9a0","bold 46px Segoe UI");
+  const s1=tinySign("\u{1F4F0} QUESTTOWN GAZETTE",512,120,2.24,x-1.36,y+2.66,z,"#214c3d","#ffe2a6","bold 46px Segoe UI");
   if(s1) s1.rotation.y=-Math.PI/2;
-  const s2=tinySign("NEWS \u00b7 TODAY",300,120,1.0,kx,1.72,z-0.42,"#efe7d2","#2f5d52","bold 40px Segoe UI");
+  const s2=tinySign("NEWS \u00b7 TODAY",300,120,0.54,x-2.40,y+0.66,z,"#efe7d2","#2f5d52","bold 40px Segoe UI");
   if(s2) s2.rotation.y=-Math.PI/2;
   addSolid(x-1.2,x+1.2,z-0.9,z+0.9,"town");
   /* ⚠️ il BANCONE (cnt: w2.6 d0.6, centro locale x-1.1) sporge a ovest
@@ -18756,16 +18939,8 @@ function taxi(x,z,ry){ if(insideSolid(x,z,2.2)) return;
   sg.rotation.y=(ry||0)-Math.PI/2; }
 
 /* IDRANTE rosso */
-let _hydM=null;
-function hydrant(x,z){ if(insideSolid(x,z,0.5)) return; const M=_pm();
-  if(!_hydM) _hydM=mat("pp_hyd","#c0392b");
-  const g=new BABYLON.TransformNode("hyd",scene); g.parent=townRoot; g.position.set(x,0,z);
-  const b=BABYLON.MeshBuilder.CreateCylinder("hyb",{diameterTop:0.30,diameterBottom:0.38,height:0.72,tessellation:8},scene);
-  b.material=_hydM; b.position.y=0.36; b.parent=g; b.__occluder=true;
-  const cap=BABYLON.MeshBuilder.CreateSphere("hyc",{diameter:0.34,segments:6},scene);
-  cap.material=M.chrome; cap.position.y=0.78; cap.parent=g;
-  const noz=BABYLON.MeshBuilder.CreateCylinder("hyn",{diameter:0.14,height:0.60,tessellation:6},scene);
-  noz.rotation.z=Math.PI/2; noz.material=_hydM; noz.position.y=0.50; noz.parent=g;
+function hydrant(x,z){ if(insideSolid(x,z,0.5)) return;
+  strPut("hydrant",_strHydrantGeo,townRoot,x,0,z,(z>0?Math.PI:0));
   /* Il corpo e' un cilindro diameterBottom 0.38, cioe' raggio 0.19: il solido
      era 0.32, quasi il doppio, e con PLAYER_R diventava un ostacolo di raggio
      0.87 m piantato in mezzo al marciapiede. Ora 0.20 = il corpo vero
@@ -18780,95 +18955,11 @@ function hydrant(x,z){ if(insideSolid(x,z,0.5)) return; const M=_pm();
 /* ATTRAVERSAMENTO a barre bianche ("continental", stile USA).
    acrossH=true: attraversa una strada che corre lungo X (barre parallele a X).
    Le 9 barre vengono FUSE in una sola mesh: 1 draw-call per attraversamento. */
-let _cwM=null;
 function crosswalk(cx,cz,acrossH,half){ half=half||4.4;   // v553: half = mezza larghezza della carreggiata da coprire
-  if(!_cwM){ _cwM=mat("cwm","#dfe4e8"); _cwM.emissiveColor=new BABYLON.Color3(0.10,0.10,0.10); }
-  const bars=[];
-  for(let t=-half;t<=half+0.01;t+=1.1){
-    const b=BABYLON.MeshBuilder.CreateGround("cwb",{width:acrossH?3.0:0.55,height:acrossH?0.55:3.0},scene);
-    b.position.set(acrossH?cx:cx+t, 0.125, acrossH?cz+t:cz); bars.push(b); }
-  const m=BABYLON.Mesh.MergeMeshes(bars,true,false,null,false,false);
-  if(m){ m.material=_cwM; m.parent=townRoot; m.isPickable=false; } }
+  const R=[]; for(let t=-half;t<=half+0.01;t+=1.1) R.push(acrossH?[cx,cz+t,3.0,0.55]:[cx+t,cz,0.55,3.0]);
+  strFlat("cwb",R,0.125,strPaintMat("cwm","#f4f5f3")); }
 
-/* CARTELLO STRADALE verde con nome via (blade su palo).
-   ry1/ry2 = direzione in cui la targa sporge dal palo (0 = +X). */
-function streetSign(x,z,n1,ry1,n2,ry2){ if(insideSolid(x,z,0.5)) return; const M=_pm();
-  const g=new BABYLON.TransformNode("ssg",scene); g.parent=townRoot; g.position.set(x,0,z);
-  const pole=BABYLON.MeshBuilder.CreateCylinder("ssp",{diameter:0.12,height:3.3,tessellation:8},scene);
-  pole.material=M.metalD; pole.position.y=1.65; pole.parent=g;
-  function blade(txt,y,ry){ const W=256,H=48;
-    const dt=new BABYLON.DynamicTexture("ssdt"+(_sgN++),{width:W,height:H},scene,false);
-    const c=dt.getContext(); c.fillStyle="#0f6a3c"; c.fillRect(0,0,W,H);
-    c.strokeStyle="#e8efe9"; c.lineWidth=4; c.strokeRect(2,2,W-4,H-4);
-    c.fillStyle="#f4f8f4"; c.textAlign="center"; c.textBaseline="middle";
-    let fs=30; c.font="bold "+fs+"px Segoe UI";
-    while(c.measureText(txt).width>W-24 && fs>14){ fs-=2; c.font="bold "+fs+"px Segoe UI"; }
-    c.fillText(txt,W/2,H/2+1); dt.update();
-    const m=new BABYLON.StandardMaterial("ssm"+(_sgN++),scene); m.diffuseTexture=dt;
-    m.specularColor=new BABYLON.Color3(0,0,0); m.emissiveColor=new BABYLON.Color3(0.10,0.16,0.12);
-    /* ⚠️⚠️ TERZO TENTATIVO, e questa volta MISURATO invece che dedotto
-       (Giacomo, 19 set: «le strade hanno la scritta rovesciata viste da un
-       lato»). Generando la stessa CreateBox in Babylon 8 headless e
-       leggendo le UV vere dei vertici:
-         faccia 1 (normale -Z): u cresce verso destra, v cresce con y  -> OK
-         faccia 0 (normale +Z): u era gia' giusto con fullBack(1,0,0,1)
-                                ma v scendeva con y -> testo CAPOVOLTO.
-       I tentativi precedenti giravano solo la U (lo specchio) e non hanno
-       mai toccato la V: per questo un lato restava storto. Ribaltando
-       ANCHE la v — Vector4(1,1,0,0) — le due facce hanno ora la stessa
-       identica orientazione di un CreatePlane (che e' il riferimento buono,
-       vedi facilitySign). */
-    const full=new BABYLON.Vector4(0,0,1,1), fullBack=new BABYLON.Vector4(1,1,0,0),
-          edge=new BABYLON.Vector4(0,0,0.02,1);
-    const h=new BABYLON.TransformNode("ssh",scene); h.parent=g; h.rotation.y=ry||0;
-    const b=BABYLON.MeshBuilder.CreateBox("ssb",
-      {width:1.8,height:0.34,depth:0.05,faceUV:[fullBack,full,edge,edge,edge,edge]},scene);
-    b.material=m; b.parent=h; b.position.set(0.98,y,0); b.__occluder=true; }
-  blade(n1,3.02,ry1); blade(n2,2.62,ry2); }
 
-/* SEMAFORO a palo (testa a 3 luci rivolta verso l'incrocio tx,tz);
-   alterna verde/rosso acceso per varieta' (emissive -> glow anche di giorno). */
-let _tlN=0;
-/* v553 — I SEMAFORI FUNZIONANO (Giacomo, 11 nov: «metti anche dei semafori
-   per far passare pedoni e macchine»). Prima erano arredo: una luce accesa a
-   caso, per sempre. Ora ogni palo appartiene a un attraversamento di
-   SIGNALS (sig) e le tre luci le accende _sigUpdate. (tx,tz) = verso dove
-   guarda la lanterna delle auto; pf = [x,z] verso dove guarda l'omino dei
-   pedoni (rosso sopra, verde sotto), montato sullo stesso palo. */
-function trafficLight(x,z,tx,tz,sig,pf){ if(insideSolid(x,z,0.5)) return; const M=_pm();
-  const S=(typeof SIGNALS!=="undefined") ? SIGNALS.find(q=>q.id===sig) : null;
-  const g=new BABYLON.TransformNode("tl",scene); g.parent=townRoot; g.position.set(x,0,z);
-  g.rotation.y=Math.atan2((tx||0)-x,(tz||0)-z);   // +Z locale verso chi arriva
-  const pole=BABYLON.MeshBuilder.CreateCylinder("tlp",{diameter:0.16,height:4.6,tessellation:8},scene);
-  pole.material=M.metalD; pole.position.y=2.3; pole.parent=g;
-  const head=BABYLON.MeshBuilder.CreateBox("tlh",{width:0.5,height:1.15,depth:0.3},scene);
-  head.material=M.metalD; head.position.set(0,4.0,0.22); head.parent=g; head.__occluder=true;
-  const bulb=(cc,par,px,py,pz,d)=>{ const s=BABYLON.MeshBuilder.CreateSphere("tll",{diameter:d,segments:6},scene);
-    const mm=mat("tlm"+(_sgN++),cc); mm.__c=BABYLON.Color3.FromHexString(cc); mm.__on=null;
-    s.material=mm; s.position.set(px,py,pz); s.parent=par; s.isPickable=false; return mm; };
-  const v=["#e14b3b","#f0b429","#37b45f"].map((cc,i)=>bulb(cc,g,0,4.36-0.36*i,0.40,0.24));
-  v.forEach((m,i)=>_sigLamp(m,S?false:i===2));
-  if(S) S.veh.push(v);
-  if(pf){ const pn=new BABYLON.TransformNode("tlped",scene); pn.parent=g; pn.position.y=2.5;
-    pn.rotation.y=Math.atan2(pf[0]-x,pf[1]-z)-g.rotation.y;
-    const pb=BABYLON.MeshBuilder.CreateBox("tlh",{width:0.34,height:0.66,depth:0.2},scene);
-    pb.material=M.metalD; pb.position.set(0,0,0.2); pb.parent=pn;
-    const pv=[bulb("#e14b3b",pn,0,0.16,0.31,0.2), bulb("#37d06a",pn,0,-0.16,0.31,0.2)];
-    pv.forEach(m=>_sigLamp(m,false));
-    if(S) S.ped.push(pv);
-    /* v554 (Giacomo: «per i pedoni aggiungi le tipiche istruzioni in inglese
-       che si trovano nei semafori»): sotto l'omino, girata verso il
-       marciapiede (chi aspetta la legge arrivando), la targa dei semafori
-       inglesi — PEDESTRIANS · push button and wait for signal opposite —
-       con la scritta WAIT che resta accesa finche' l'omino e' rosso. */
-    try{ const T=_pedSignTex();
-      const pl=BABYLON.MeshBuilder.CreatePlane("tlPlate",{width:0.62,height:0.86},scene);
-      pl.material=T.plate; pl.position.set(0,-0.95,-0.10); pl.parent=pn; pl.isPickable=false;
-      const bk=BABYLON.MeshBuilder.CreateBox("tlh",{width:0.66,height:0.9,depth:0.06},scene);
-      bk.material=M.metalD; bk.position.set(0,-0.95,-0.065); bk.parent=pn; bk.isPickable=false;
-      const w=BABYLON.MeshBuilder.CreatePlane("tlWait",{width:0.5,height:0.2},scene);
-      w.material=T.wait; w.position.set(0,-0.66,-0.105); w.parent=pn; w.isPickable=false; w.setEnabled(false);
-      if(S) S.wait.push(w); }catch(e){ console.warn("[targa pedoni]",e); } } }
 /* le due texture della targa (una volta sola, condivise da tutti i pali) */
 let _pedSignT=null;
 function _pedSignTex(){ if(_pedSignT) return _pedSignT;
@@ -18893,10 +18984,11 @@ function _pedSignTex(){ if(_pedSignT) return _pedSignT;
 let _lookM=null;
 function lookRight(x,z,fx,fz){
   if(!_lookM){ const W=512,H=160, dt=new BABYLON.DynamicTexture("lookT",{width:W,height:H},scene,true), c=dt.getContext();
-    c.fillStyle="#22272c"; c.fillRect(0,0,W,H); c.strokeStyle="#f2f2ee"; c.lineWidth=8; c.strokeRect(6,6,W-12,H-12);
-    c.fillStyle="#f6f6f2"; c.font="bold 62px Arial,sans-serif"; c.textAlign="left"; c.textBaseline="middle"; c.fillText("LOOK RIGHT",24,H/2+4);
-    c.beginPath(); c.moveTo(W-28,H/2); c.lineTo(W-70,H/2-30); c.lineTo(W-70,H/2+30); c.closePath(); c.fill(); dt.update();
-    _lookM=new BABYLON.StandardMaterial("lookRightm",scene); _lookM.diffuseTexture=dt; _lookM.emissiveColor=new BABYLON.Color3(0.25,0.25,0.25);
+    c.clearRect(0,0,W,H); c.fillStyle="#ffffff"; c.font="900 68px Arial,sans-serif"; c.textAlign="left"; c.textBaseline="middle"; c.fillText("LOOK RIGHT",24,H/2+4);
+    c.beginPath(); c.moveTo(W-28,H/2); c.lineTo(W-70,H/2-30); c.lineTo(W-70,H/2+30); c.closePath(); c.fill();
+    { const r=_seedRand("look"); c.globalCompositeOperation="destination-out"; for(let i=0;i<320;i++){ c.fillStyle="rgba(0,0,0,"+(0.25+r()*0.6)+")"; const q=0.6+r()*r()*3; c.beginPath(); c.arc(r()*W,r()*H,q,0,7); c.fill(); } c.globalCompositeOperation="source-over"; }   // consumata
+    dt.hasAlpha=true; dt.update();
+    _lookM=new BABYLON.StandardMaterial("lookRightm",scene); _lookM.diffuseTexture=dt; _lookM.useAlphaFromDiffuseTexture=true; _lookM.diffuseColor=new BABYLON.Color3(0.64,0.64,0.64); _lookM.emissiveColor=new BABYLON.Color3(0.12,0.12,0.12); _lookM.zOffset=-1;
     _lookM.specularColor=new BABYLON.Color3(0,0,0); }
   const g=BABYLON.MeshBuilder.CreateGround("lookRight",{width:2.6,height:0.8},scene);
   g.material=_lookM; g.position.set(x,0.135,z); g.rotation.y=Math.atan2(fx,fz); g.parent=townRoot; g.isPickable=false; }
@@ -18917,12 +19009,12 @@ function waterTower(x,y,z,s){ s=s||1; const M=_pm();
    texture condivisa (una sola DynamicTexture per tutte le griglie). */
 let _grM=null;
 function _grateMat(){ if(_grM) return _grM;
-  const dt=new BABYLON.DynamicTexture("grdt",{width:128,height:128},scene,false);
-  const c=dt.getContext(); c.fillStyle="#22262b"; c.fillRect(0,0,128,128);
-  c.fillStyle="#464d55";
-  for(let y=10;y<128;y+=14) c.fillRect(8,y,112,5);      // barre trasversali
-  c.strokeStyle="#12151a"; c.lineWidth=8; c.strokeRect(2,2,124,124); // cornice
-  dt.update();
+  const W=256,H=432, dt=new BABYLON.DynamicTexture("grdt",{width:W,height:H},scene,true), c=dt.getContext(), r=_seedRand("griglia");
+  c.fillStyle="#6f7478"; c.fillRect(0,0,W,H); c.fillStyle="#94999c"; c.fillRect(0,0,W,3); c.fillRect(0,0,3,H); c.fillStyle="#3c4043"; c.fillRect(0,H-4,W,4); c.fillRect(W-4,0,4,H);     // cornice in acciaio
+  for(const y0 of [14,H/2+5]){ const h=H/2-19; c.fillStyle="#090a0b"; c.fillRect(14,y0,W-28,h);
+    for(let x=18;x<W-20;x+=11){ c.fillStyle="#565b5f"; c.fillRect(x,y0,5,h); c.fillStyle="#8d9296"; c.fillRect(x,y0,1.6,h); } c.fillStyle="#5f6468"; for(let k=1;k<4;k++) c.fillRect(14,y0+h*k/4-2,W-28,4); }
+  for(let i=0;i<420;i++){ c.fillStyle=r()<0.5?"rgba(110,72,42,0.15)":"rgba(0,0,0,0.13)"; c.fillRect(r()*W,r()*H,2+r()*7,2+r()*5); }
+  dt.anisotropicFilteringLevel=8; dt.update();
   const m=new BABYLON.StandardMaterial("grm",scene); m.diffuseTexture=dt;
   m.specularColor=new BABYLON.Color3(0.06,0.07,0.08);
   _grM=m; return m; }
@@ -19358,7 +19450,7 @@ function buildAirport(){
      Station Ave, girano alla rotonda davanti al terminal (x 14) e tornano:
      il tratto a est di x 22 resta pedonale, chiuso dai paletti. */
   for(let x=-64;x<=0;x+=8){ const d=BABYLON.MeshBuilder.CreateGround("aprdl",{width:3.6,height:0.6},scene);
-    d.material=mat("lnmApt","#1d2a32","#e8d99a"); d.position.set(RX+x,0.116,APT_Z); d.parent=townRoot; }
+    d.material=strPaintMat("lnmApt","#f3e6b8"); d.position.set(RX+x,0.116,APT_Z); d.parent=townRoot; }
   /* v555 (Giacomo, 11 nov: «e' rimasta una linea dritta di separazione nella
      strada che va all'aeroporto»): le due linee di bordo erano lunghe 116 m,
      da un capo all'altro dell'asfalto. Quella sud TAGLIAVA di traverso lo
@@ -19368,7 +19460,7 @@ function buildAirport(){
      finisce la Station Ave, e si fermano alla rotonda del terminal. */
   [[-6.6,CONN_X-5.5],[6.6,CONN_X+5.5]].forEach(([dz,x0])=>{ const x1=7.2;
     const e=BABYLON.MeshBuilder.CreateGround("aprde",{width:x1-x0,height:0.45},scene);
-    e.material=mat("lnmAptE","#1d2a32","#cfd6da"); e.position.set((x0+x1)/2,0.106,APT_Z+dz); e.parent=townRoot; });
+    e.material=strPaintMat("lnmAptE","#f4f5f3"); e.position.set((x0+x1)/2,0.106,APT_Z+dz); e.parent=townRoot; });
   { const x0=CONN_X+5.5, x1=38, sw=BABYLON.MeshBuilder.CreateGround("aprswS",{width:x1-x0,height:4.4},scene);
     sw.material=sidewalkMat("swm",x1-x0,4.4); sw.position.set((x0+x1)/2,0.10,APT_Z+9.2); sw.parent=townRoot; sw.__ground=true; }
   // marciapiede SUD dell'aeroporto RIMOSSO: era COMPLANARE (Y=0.05) e sovrapposto al
@@ -19708,18 +19800,8 @@ function bench(x,z,ry,opt){
   ry=ry||0; opt=opt||{};
   const b=new BABYLON.TransformNode("bench",scene); b.parent=townRoot; b.position.set(x,0,z); b.rotation.y=ry;
   const gy=_benchGround(x,z,0);
-  /* v292 (Giacomo: «le due panchine non GLB vedono le gambe incastrate
-     dentro»): la seduta era profonda 62 cm e il ginocchio non arrivava al
-     bordo, gli stinchi scendevano DENTRO la seduta. Ora 44 cm, e l'anca sta
-     piu' indietro: le ginocchia sporgono e le gambe scendono davanti. */
-  const seat=BABYLON.MeshBuilder.CreateBox("bs",{width:3.6,height:0.12,depth:0.44},scene);
-  seat.material=mat("bsm","#8590a0"); seat.position.set(0,gy+0.44,-0.07); seat.parent=b; seat.__occluder=true;
-  const back=BABYLON.MeshBuilder.CreateBox("bb",{width:3.6,height:0.55,depth:0.1},scene);
-  back.material=mat("bbm","#6c7682"); back.position.set(0,gy+0.84,-0.36); back.rotation.x=-0.12; back.parent=b;
-  [-1.6,1.6].forEach(dx=>{ const lg=BABYLON.MeshBuilder.CreateBox("bl",{width:0.2,height:0.38,depth:0.44},scene);
-    lg.material=mat("blm","#3a4148"); lg.position.set(dx,gy+0.19,-0.07); lg.parent=b;
-    const ls=BABYLON.MeshBuilder.CreateBox("bl",{width:0.2,height:0.5,depth:0.1},scene);
-    ls.material=mat("blm","#3a4148"); ls.position.set(dx,gy+0.72,-0.34); ls.rotation.x=-0.12; ls.parent=b; });
+  /* v292: seduta profonda 44 cm e anca indietro: le ginocchia sporgono e le gambe scendono davanti, non dentro la seduta */
+  strPut("bench36",_strBenchGeo(3.6,0.50,-0.07,0.46,-0.335,1.10,true),b,0,gy,0);
   /* seduta 3.6 larga + schienale che sporge a z=-0.47 → 3.8 x 1.2 */
   addSolidRot(x,z,ry,1.9,0.6,"town");
   /* pad 0,3: i piedini stanno a 1,5-1,7 m dal centro, seduti a 1,5 la gamba ci finiva dentro */
@@ -25085,24 +25167,7 @@ function _mergeByMat(ms,parent){
 function parkBench(x,z,ry,o){ o=o||{};
   const b=new BABYLON.TransformNode("pkBench",scene); b.parent=townRoot; b.position.set(x,0,z); b.rotation.y=ry;
   const gy=_benchGround(x,z,0), W=1.8;
-  const wood=lpMat("#6e4a2c"), iron=lpMat("#2c3135");
-  const parts=[];
-  const bx=(w,h,d,px,py,pz,m,rx)=>{ const q=BABYLON.MeshBuilder.CreateBox("pkb",{width:w,height:h,depth:d},scene);
-    q.material=m; q.position.set(px,gy+py,pz); if(rx) q.rotation.x=rx; q.parent=b; q.__occluder=true; parts.push(q); return q; };
-  [-0.15,0,0.15].forEach(zz=>bx(W,0.035,0.12,0,0.44,zz,wood));                  // seduta a doghe
-  [0.62,0.78].forEach(yy=>bx(W,0.09,0.03,0,yy,-0.25-(yy-0.6)*0.18,wood,-0.18)); // schienale
-  /* v309g (Giacomo: «le panchine dello skatepark hanno i braccioli sospesi
-     in aria»): il bracciolo stava a 62 cm, la gamba davanti finiva a 44 e
-     dietro non arrivava al montante dello schienale. Ora la gamba davanti
-     sale fino al bracciolo (come le panchine in ghisa vere) e il bracciolo
-     arriva fino al montante. */
-  [-W/2+0.08,W/2-0.08].forEach(xx=>{                                             // fianchi in ghisa
-    bx(0.05,0.645,0.05,xx,0.3225,0.17,iron); bx(0.05,0.86,0.05,xx,0.43,-0.22,iron,-0.12);
-    bx(0.05,0.04,0.46,xx,0.40,-0.02,iron); bx(0.05,0.035,0.47,xx,0.63,-0.04,iron); });
-  /* v309g (Giacomo: «controlla se lo skatepark ha rallentato il gioco»):
-     la panchina erano 13 scatolette, 13 disegni + 13 nell'ombra. Fuse per
-     materiale (legno, ghisa): 2 + 2. Vale per tutte le panchine del parco. */
-  _mergeByMat(parts,b);
+  strPut("bench18",_strBenchGeo(W,0.4575,0.0,0.42,-0.24,0.86,false),b,0,gy,0);
   addSolidRot(x,z,ry,W/2,0.32,"town");
   const bench=regBench("bench",x,z,[_benchLine(x,z,ry,0,0.0,0.55,gy+0.47,{ hip:0.03, slots:o.slots||null })],{ radius:2.4, noInter:!!o.noInter });
   bench.gy=gy; bench.ry=ry; bench.root=b;
@@ -70986,8 +71051,7 @@ function respawnIfStill(){
 function buildPhotoSpotsSafe(){ try{ buildPhotoSpots(); }catch(e){ console.warn("buildPhotoSpots",e); } }
 function buildMapKiosk(){
   const x=7, z=6;
-  const post=BABYLON.MeshBuilder.CreateCylinder("mk",{diameter:0.3,height:2.4,tessellation:8},scene);
-  post.material=mat("mkm","#444c54"); post.position.set(x,1.2,z); post.parent=townRoot;
+  const post=strPut("mapPost",_strPostGeo(3.10,0.058),townRoot,x,0,z,0,{ pick:true })[0];
   const board=BABYLON.MeshBuilder.CreateBox("mkb",{width:1.9,height:1.25,depth:0.14},scene);
   board.material=mat("mkbm","#12527f"); board.position.set(x,2.45,z); board.parent=townRoot; board.__occluder=true;
   const dt=new BABYLON.DynamicTexture("mkdt",{width:256,height:168},scene,false); const c=dt.getContext();
@@ -71185,16 +71249,15 @@ function buildSubwayEntrance(stId,sx,sz,gy){
   sP.position.set(sx,gy+3.05,sz-2.0+0.27); sP.parent=townRoot; sP.isPickable=false;   // v245: 4 cm dalla striscia (era 1 cm: z-fighting)
   if(glowL) glowL.addExcludedMesh(sP);
   // palo con disco "M" (billboard, sempre visibile)
-  const pole=BABYLON.MeshBuilder.CreateCylinder("mPole_"+stId,{diameter:0.16,height:4.6,tessellation:8},scene);
-  pole.material=mat("mPolem_"+stId,"#1a2630"); pole.position.set(sx-2.7,gy+2.3,sz+0.3); pole.parent=townRoot;
-  const mDT=new BABYLON.DynamicTexture("mMDT_"+stId,{width:128,height:128},scene,false);
+  strPut("metroPost",_strPostGeo(3.86,0.066),townRoot,sx-2.7,gy,sz+0.3,0);
+  const mDT=new BABYLON.DynamicTexture("mMDT_"+stId,{width:256,height:256},scene,true); mDT.hasAlpha=true;
   const mCtx=mDT.getContext();
-  mCtx.fillStyle="#0d2580"; mCtx.beginPath(); mCtx.arc(64,64,62,0,Math.PI*2); mCtx.fill();
-  mCtx.fillStyle="#ffffff"; mCtx.font="bold 80px sans-serif"; mCtx.textAlign="center"; mCtx.textBaseline="middle";
-  mCtx.fillText("M",64,68); mDT.update();
+  { const g=mCtx.createLinearGradient(0,0,0,256); g.addColorStop(0,"#3a62e0"); g.addColorStop(1,"#1a3aa8"); mCtx.clearRect(0,0,256,256);
+    [[125,"#20282d"],[119,"#ffffff"],[108,g]].forEach(q=>{ mCtx.fillStyle=q[1]; mCtx.beginPath(); mCtx.arc(128,128,q[0],0,Math.PI*2); mCtx.fill(); }); }
+  mCtx.fillStyle="#ffffff"; mCtx.font="bold 158px Arial,sans-serif"; mCtx.textAlign="center"; mCtx.textBaseline="middle"; mCtx.fillText("M",128,137); mDT.update();
   const mDisc=BABYLON.MeshBuilder.CreatePlane("mDisc_"+stId,{size:1.3},scene);
   const mDm=new BABYLON.StandardMaterial("mDm_"+stId,scene);
-  mDm.diffuseTexture=mDT; mDm.emissiveColor=new BABYLON.Color3(0.55,0.65,1.0);
+  mDm.diffuseTexture=mDT; mDm.diffuseColor=new BABYLON.Color3(0.5,0.5,0.5); mDm.emissiveColor=new BABYLON.Color3(0.45,0.45,0.45); mDm.backFaceCulling=false;
   mDm.specularColor=new BABYLON.Color3(0,0,0); mDm.useAlphaFromDiffuseTexture=true;
   mDisc.material=mDm; mDisc.position.set(sx-2.7,gy+4.56,sz+0.32); mDisc.parent=townRoot; mDisc.isPickable=false;
   mDisc.billboardMode=BABYLON.Mesh.BILLBOARDMODE_Y;
@@ -76159,8 +76222,7 @@ function cy8BuildBusStop(x,z,ry,y0){
   ry=ry||0; y0=y0||0;                                   // v661: la stessa pensilina al fiume, girata (ry) e sul marciapiede rialzato (y0)
   const g=new BABYLON.TransformNode("cy8Bus",scene); g.parent=townRoot;
   g.position.set(x,y0,z); g.rotation.y=ry;
-  const pole=BABYLON.MeshBuilder.CreateCylinder("cy8BusPole",{diameter:0.13,height:2.9},scene);
-  pole.material=mat("cy8BusPolem","#5a636c"); pole.position.set(0,1.45,0); pole.parent=g;
+  strPut("shelter",_strShelterGeo,g);
   /* insegna a bandiera, testo su DynamicTexture. DOUBLESIDE + backUVs(1,0,0,1):
      con il solo DOUBLESIDE la scritta esce specchiata sulla faccia posteriore. */
   const dt=new BABYLON.DynamicTexture("cy8BusDT",{width:256,height:128},scene,true);
@@ -76175,17 +76237,9 @@ function cy8BuildBusStop(x,z,ry,y0){
   const sign=BABYLON.MeshBuilder.CreatePlane("cy8BusSign",{width:1.15,height:0.58,
     sideOrientation:BABYLON.Mesh.DOUBLESIDE, frontUVs:new BABYLON.Vector4(0,0,1,1),
     backUVs:new BABYLON.Vector4(1,0,0,1)},scene);
-  sign.material=sm; sign.position.set(0.62,2.55,0); sign.parent=g;
+  sign.material=sm; sign.position.set(0.72,2.55,0.017); sign.parent=g;
+  { const b=sign.clone("cy8BusSign"); b.position.z=-0.017; b.parent=g; if(typeof glowL!=="undefined" && glowL) try{ glowL.addExcludedMesh(b); }catch(e){} }
   if(typeof glowL!=="undefined" && glowL){ try{ glowL.addExcludedMesh(sign); }catch(e){} }
-  // pensilina: tettoia + schienale, appena appoggiati al marciapiede
-  const roof=BABYLON.MeshBuilder.CreateBox("cy8BusRoof",{width:3.4,height:0.12,depth:1.5},scene);
-  roof.material=mat("cy8BusRoofm","#3f4a54"); roof.position.set(-1.4,2.45,0); roof.parent=g; roof.__occluder=true;
-  const back=BABYLON.MeshBuilder.CreateBox("cy8BusBack",{width:3.4,height:1.9,depth:0.1},scene);
-  back.material=mat("cy8BusBackm","#8fa3b5"); back.position.set(-1.4,1.0,-0.72); back.parent=g; back.__occluder=true;
-  [-2.8,0.0].forEach(dx=>{ const c2=BABYLON.MeshBuilder.CreateBox("cy8BusCol",{width:0.12,height:2.4,depth:0.12},scene);
-    c2.material=mat("cy8BusPolem","#5a636c"); c2.position.set(dx,1.2,0.6); c2.parent=g; });
-  const bench=BABYLON.MeshBuilder.CreateBox("cy8BusBench",{width:2.6,height:0.11,depth:0.42},scene);
-  bench.material=mat("cy8BusBenchm","#9a6b3f"); bench.position.set(-1.4,0.48,-0.5); bench.parent=g;
   /* solido solo sullo schienale: davanti si deve poter stare, e' una fermata */
   { const c=Math.cos(ry), sn=Math.sin(ry), W=(lx,lz)=>[x+lx*c+lz*sn, z-lx*sn+lz*c], q=[W(-3.2,-0.85),W(-0.2,-0.85),W(-3.2,-0.55),W(-0.2,-0.55)];
     addSolid(Math.min(...q.map(v=>v[0])),Math.max(...q.map(v=>v[0])),Math.min(...q.map(v=>v[1])),Math.max(...q.map(v=>v[1])),"town");
@@ -90797,7 +90851,6 @@ function _rvZone(){
       const n=1-Math.max(0,Math.min(1,(h+0.10)/0.34)), k=Math.round((1-0.34*n*n*(3-2*n))*100)/100;   // dal tramonto a notte: 1 -> 0,66
       if(k===last) return; last=k;
       SN.forEach(m=>{ const d=m.__dayDiff; m.diffuseColor.set(d.r*k,d.g*k,d.b*k); }); });
-    const pm=mat("rzBLpPole","#3a4148"), hm=mat("rzBLpHead","#f1efe2"); hm.emissiveColor=new BABYLON.Color3(0,0,0); hm.__nightEmissive=BABYLON.Color3.FromHexString("#ffe08a"); nightLights.push(hm);
     let ptx=RIVER.poolTx; if(!ptx){ ptx=RIVER.poolTx=new BABYLON.DynamicTexture("rzBPoolT",{width:128,height:128},scene,true);
       const c=ptx.getContext(), g=c.createRadialGradient(64,64,0,64,64,64);
       g.addColorStop(0,"rgba(255,255,255,1)"); g.addColorStop(0.4,"rgba(255,255,255,0.55)"); g.addColorStop(1,"rgba(255,255,255,0)");
@@ -90806,8 +90859,7 @@ function _rvZone(){
     plm.opacityTexture=ptx; plm.emissiveColor=new BABYLON.Color3(0,0,0); plm.disableLighting=true; plm.alpha=0.99; plm.alphaMode=BABYLON.Engine.ALPHA_ADD; plm.zOffset=-3;
     plm.__nightEmissive=new BABYLON.Color3(0.5,0.37,0.18); nightLights.push(plm);
     [207,221,235,249].forEach(a=>{ const p=W(a,48.5);
-      const pole=BABYLON.MeshBuilder.CreateCylinder("rzBLp",{diameter:0.25,height:4.4,tessellation:8},scene); pole.material=pm; pole.position.set(p.x,2.2,p.z); pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
-      const hd=BABYLON.MeshBuilder.CreateSphere("rzBLh",{diameter:0.7,segments:6},scene); hd.material=hm; hd.position.set(p.x,4.5,p.z); hd.parent=townRoot; hd.isPickable=false; Z.meshes.push(hd);
+      Z.meshes.push(...strPut("lamp",_strLampGeo,townRoot,p.x,0,p.z,hE));
       const q=W(a,49.5), pl=BABYLON.MeshBuilder.CreateGround("rzBPool",{width:11,height:11},scene); pl.material=plm; pl.position.set(q.x,0.075,q.z); pl.parent=townRoot; pl.isPickable=false; Z.meshes.push(pl);
       /* 21 dic (Giacomo: «le luci dei lampioni in spiaggia fanno ombre quadrate»): il bagliore (glowL, «Alto»/«Max») non
          legge la sfumatura rotonda della pozza (opacityTexture) e disegnava tutto il quadrato 11x11 acceso: fuori dal bagliore */
@@ -90815,9 +90867,7 @@ function _rvZone(){
       solid(a-0.2,a+0.2,48.3,48.7); });
   }catch(e){ console.warn("[river] spiaggia di sera",e); }
   /* lampioni della passeggiata + panchine sulla banchina */
-  try{ for(let a=-190;a<=190;a+=38){ const p=W(a,PROM_B0+0.8), pole=BABYLON.MeshBuilder.CreateCylinder("rzLp",{height:4.2,diameterTop:0.1,diameterBottom:0.16,tessellation:8},scene);
-      pole.position.set(p.x,QY+2.1,p.z); pole.material=M.steel; pole.parent=townRoot; pole.isPickable=false; Z.meshes.push(pole);
-      const hd=BABYLON.MeshBuilder.CreateSphere("rzLh",{diameter:0.5,segments:6},scene); hd.position.set(p.x,QY+4.25,p.z); hd.material=M.lampHead; hd.parent=townRoot; hd.isPickable=false; Z.meshes.push(hd); }
+  try{ for(let a=-190;a<=190;a+=38){ const p=W(a,PROM_B0+0.8); Z.meshes.push(...strPut("lamp",_strLampGeo,townRoot,p.x,QY,p.z,hE)); }
     for(let a=-170;a<=170;a+=34){ if(Math.abs(a%100)<8 || Math.abs(a)<8) continue; const p=W(a,PROM_B1-1.6); bench(p.x,p.z,hE); }   // v660d: le panchine della citta', verso l'acqua
     for(let a=-250;a<=250;a+=14){ if(Math.abs(a)<70 || a===142) continue; const p=W(a,-10+_rvRand(a+300,400)*30), t=spawnProp(_rvRand(a+300,401)<0.5?"tree_broad":"tree_pine",p.x,p.z,7+_rvRand(a+300,402)*3,{ byHeight:true, occluder:false }); if(t){ Z.nodes.push(t); _rvTreeShadow(t); } }
     try{ refreshShadowCasters(); }catch(e){}
