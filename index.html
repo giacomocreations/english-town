@@ -68616,6 +68616,7 @@ function move(nx,nz,spd){
   if(!blk(px,pz)){ player.position.x=px; player.position.z=pz; }
   else if(!blk(px,oz)){ player.position.x=px; }
   else if(!blk(ox,pz)){ player.position.z=pz; }
+  try{ crowdPush(nx,nz); }catch(e){}                 // 23 dic: chi e' in fila e lo tocchi si fa da parte
   clampArea();
   /* 🛒 il carrello gira con te: se girandolo il muso finirebbe addosso a una
      persona (o in uno scaffale) e non ti sei mosso, resta com'e' */
@@ -68771,7 +68772,7 @@ scene.registerBeforeRender(()=>{
       // ostacoli, come W) ma ci si ferma nello STESSO frame in cui quello
       // scivolamento smette di avvicinare davvero al bersaglio: niente inseguimento
       // del bordo di un ostacolo per piu' di un frame senza progresso reale.
-      if(nd>=d-0.001){ moveTarget=null; tapMark.setEnabled(false); tgtMove=false;
+      if(nd>=d-0.001 && performance.now()-AVD.gT>250){ moveTarget=null; tapMark.setEnabled(false); tgtMove=false;   // 23 dic: se chi e' in fila si sta spostando, si aspetta che abbia finito
         /* v310: fermati da un ostacolo (il bersaglio sta dentro un mobile, un
            bancone, una rastrelliera)? Se l'oggetto cliccato e' comunque a
            portata della E, il clic vale lo stesso. Prima si restava li' e
@@ -112731,7 +112732,7 @@ function bmpRide(dt){ const W=RVA.walk; if(W){ W.t+=dt*1000; const u=Math.min(1,
    un altro si fa piu' in la'. Lo scarto (n.__av) si aggiunge al corpo dopo che il sistema l'ha messo al suo posto e si toglie
    appena disegnato: i percorsi non se ne accorgono e nessuno resta bloccato.
    Vale anche per te: ti girano intorno, e quando sali su una giostra sei tu a scansarti. Chi e' seduto non conta. */
-var AVD={ on:true, L:[], me:{ x:0,z:0,vx:0,vz:0,bx:null,bz:0,ox:0,oz:0,put:false,mv:false }, D:0.66, max:0.85 };
+var AVD={ on:true, L:[], me:{ x:0,z:0,vx:0,vz:0,bx:null,bz:0,ox:0,oz:0,put:false,mv:false }, D:0.66, max:0.85, gT:-1e9 };
 function _avX(n){ const a=n.__av; return a&&!a.put?a.ox:0; }
 function _avZ(n){ const a=n.__av; return a&&!a.put?a.oz:0; }
 function crowdUndo(){ AVD.L.forEach(q=>{ const a=q.a; if(!a.put) return; a.put=false; const p=q.p; if(Math.abs(p.x-a.px)<1e-4 && Math.abs(p.z-a.pz)<1e-4){ p.x-=a.ox; p.z-=a.oz; } }); }
@@ -112752,9 +112753,41 @@ function crowdTick(){
       if(go){ const s=sR&&sL?((Math.abs(sR-sL)<0.3&&a.sd?a.sd>0:sR>=sL)?sR:-sL):sR-sL; if(s) a.sd=s; tx+=uz*s; tz+=-ux*s; }
       const m=Math.hypot(tx,tz); if(m>AVD.max){ tx*=AVD.max/m; tz*=AVD.max/m; }
       if(m>0.05 && blocked(q.x+tx,q.z+tz,null,true) && !blocked(q.x,q.z,null,true)){ if(!blocked(q.x-tx,q.z-tz,null,true)){ tx=-tx; tz=-tz; } else if(!blocked(q.x+tx*0.4,q.z+tz*0.4,null,true)){ tx*=0.4; tz*=0.4; } else tx=tz=0; } }
+    if(a.g){ if(seat || (performance.now()-a.gt>300 && Math.hypot(q.x-P.x,q.z-P.z)>0.85 && !(a.gb && (a.gb.g || Math.hypot(a.gb.ox,a.gb.oz)>0.25)))) a.g=a.gb=null; else { tx=a.g.x; tz=a.g.z; } }      // si e' fatto da parte per te (crowdPush): torna al suo posto quando sei passato
     a.tx=tx; a.tz=tz; }
-  for(let i=0;i<L.length;i++){ const q=L[i], a=q.a; if(q===mine && !auto) continue; const ex=a.tx-a.ox, ez=a.tz-a.oz, e=Math.hypot(ex,ez), st=(a.tx||a.tz?1.5:0.7)*dt; if(e>st){ a.ox+=ex/e*st; a.oz+=ez/e*st; } else { a.ox=a.tx; a.oz=a.tz; }
+  for(let i=0;i<L.length;i++){ const q=L[i], a=q.a; if(q===mine && !auto) continue; const ex=a.tx-a.ox, ez=a.tz-a.oz, e=Math.hypot(ex,ez), st=(a.g?2.2:a.tx||a.tz?1.5:0.7)*dt; if(q.n && (a.g||a.gw)) crowdStepAnim(q.n,a,e>0.03); if(e>st){ a.ox+=ex/e*st; a.oz+=ez/e*st; } else { a.ox=a.tx; a.oz=a.tz; }
     if(a.ox||a.oz){ q.p.x+=a.ox; q.p.z+=a.oz; a.px=q.p.x; a.pz=q.p.z; a.put=true; } } }
+/* 23 dic 2026 (Giacomo: «nelle file ai locali se puoi andare via ma hai gente dietro, come li "tocchi" si spostano leggermente
+   per farti passare»). move() dice qui verso dove spingi: chi e' in una fila (café, negozi, Market, cinema, ingresso del diner
+   e del Green Table) e ti sta sulla strada fa un passo di lato, quanto basta per il tuo corpo; se accanto ha un altro della
+   fila, si stringe anche lui. Il posto in fila non cambia: e' lo stesso scarto di prima (a.g), i percorsi non lo vedono. */
+const GIVE_D=0.68;                       // un filo piu' di NPC_COLL_R
+function crowdLine(n){ if(n.area!==area || n.__seated || !n.__av || n.__av.bx==null || !n.carrier || n.carrier.isDisposed()) return false;
+  if(n.__dwP || n.__gwP) return true; const m=/^(cq|sq|mq|bx)_/.exec(n.id||""); if(!m) return false;
+  return !(m[1]==="cq" && ["town","airport"].some(s=>CQ[s].walk.some(e=>e.n===n && e.st==="table" && !e.moving))); }   // chi mangia al tavolino resta li'
+function crowdPush(nx,nz){
+  if(!AVD.on || RIDE.on) return; const P=player.position, now=performance.now(), rx=nz, rz=-nx; let L=null;
+  for(let i=0;i<NPCS.length;i++){ const n=NPCS[i]; if(n.area!==area || !n.carrier) continue; const p=n.carrier.position, X=p.x-P.x, Z=p.z-P.z;
+    if(X*X+Z*Z>1.7 || !crowdLine(n)) continue; const a=n.__av, ox=a.g?a.g.x:0, oz=a.g?a.g.z:0, dx=X+ox, dz=Z+oz, al=dx*nx+dz*nz, la=dx*rx+dz*rz;
+    if(a.g && Math.hypot(X,Z)<1) a.gt=now;
+    if(al<-0.1 || Math.hypot(X+_avX(n),Z+_avZ(n))>0.8 || Math.abs(la)>=GIVE_D-0.03){ if(a.g && al>-0.1 && Math.hypot(a.g.x-a.ox,a.g.z-a.oz)>0.05) AVD.gT=now; continue; }
+    if(!L) L=NPCS.filter(o=>o.area===area && o.carrier && !o.__seated && Math.abs(o.carrier.position.x-P.x)<5 && Math.abs(o.carrier.position.z-P.z)<5 && (!o.holder||o.holder.isEnabled()));
+    const l0=X*rx+Z*rz, s0=a.g?(la>=0?1:-1):(l0>=0?1:-1);
+    for(const sg of [s0,-s0]){ const k=sg*GIVE_D-l0, S=[]; if(!crowdRoom(n,rx*k,rz*k,rx*sg,rz*sg,L,S,0)) continue;
+      S.forEach(q=>{ const b=q[0].__av; b.g={ x:q[1], z:q[2] }; b.gt=now; b.gb=b===a||a.gb===b?null:a; });      /* gb: chi si e' stretto per lui resta stretto finche' lui e' spostato */ AVD.gT=now; break; } } }
+/* c'e' posto per n spostato di (gx,gz)? Chi gli sta accanto, se e' in fila anche lui, si stringe nella stessa direzione (sx,sz) */
+function crowdRoom(n,gx,gz,sx,sz,L,S,lv){ const p=n.carrier.position, x=p.x+gx, z=p.z+gz, p0=solidPen(p.x,p.z);
+  for(const f of [0.5,1]) if(solidPen(p.x+gx*f,p.z+gz*f)>Math.max(0.24,p0+0.01)) return false;      // il corpo resta ad almeno 30 cm dall'arredo
+  S.push([n,gx,gz]);
+  for(let i=0;i<L.length;i++){ const o=L[i]; if(S.some(q=>q[0]===o)) continue; const a=o.__av, b=o.carrier.position, ox=b.x+(a&&a.g?a.g.x:0), oz=b.z+(a&&a.g?a.g.z:0), dx=ox-x, dz=oz-z, al=dx*sx+dz*sz, la=dx*sz-dz*sx;
+    if(dx*dx+dz*dz>=0.2) continue; if(al<0 && Math.hypot(ox-p.x,oz-p.z)<=Math.hypot(dx,dz)) continue;       // gli stava gia' accosto: non si peggiora
+    if(lv>=3 || !crowdLine(o)) return false; const k=Math.sqrt(Math.max(0,0.21-la*la))-al;
+    if(!crowdRoom(o,ox-b.x+sx*k,oz-b.z+sz*k,sx,sz,L,S,lv+1)) return false; }
+  return true; }
+/* i piedi: mentre si sposta fa due passi, poi torna fermo (se intanto si e' messo a camminare per conto suo, non si tocca) */
+function crowdStepAnim(n,a,mv){ const now=performance.now();
+  if(a.gw){ if(a.v>0.15 || !n.__noPin){ a.gw=0; return; } if(mv) a.gw=now; else if(now-a.gw>120){ a.gw=0; n.__noPin=false; n.play("Idle"); } return; }
+  if(mv && a.v<0.1 && !n.__noPin && n.cur && n.cur===n.anims.Idle){ const w=n.anims.Walk?"Walk":n.anims.Walking?"Walking":""; if(w){ n.__noPin=true; n.play(w); a.gw=now; } } }
 /* chi va dalla stessa parte di uno che ha subito davanti rallenta: cosi' un gruppo che parte insieme cammina in fila e non uno dentro l'altro */
 function avdSlow(n){ const a=n.__av; if(!AVD.on || !a || !(a.v>0.2)) return 1; const ux=a.vx/a.v, uz=a.vz/a.v; let me=-1, k=1;
   for(let i=0;i<AVD.L.length;i++){ const o=AVD.L[i], b=o.a; if(b===a){ me=i; continue; } if(!(b.v>0.2) || b.v>3.5) continue; if((b.vx*ux+b.vz*uz)/b.v<0.5) continue; const dx=b.bx-a.bx, dz=b.bz-a.bz, al=dx*ux+dz*uz; if(al>0.95 || Math.abs(dx*uz-dz*ux)>0.6) continue; if(al>0.03 || (al>-0.03 && me<0)) k=0.35; }
