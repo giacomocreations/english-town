@@ -744,7 +744,7 @@
     background:linear-gradient(rgba(251,247,236,0),rgba(251,247,236,.97) 55%);}
   /* NON SI CHIUDE MENTRE PARLA (v297): finche' la voce legge, i bottoni
      sono spenti (anche da tastiera: vedi SpeakLock) e compare «Listen…». */
-  #qm-card.speaking .qm-btn{opacity:.42;pointer-events:none;cursor:not-allowed;filter:grayscale(.35);}
+  #qm-card.speaking .qm-btn:not(.sp-free){opacity:.42;pointer-events:none;cursor:not-allowed;filter:grayscale(.35);}
   #qm-card.speaking::after{content:"\1F50A  Listen\2026";position:absolute;top:-13px;right:18px;
     background:var(--signal,#2f7d6d);color:#fff;font-size:12px;font-weight:800;padding:4px 10px;
     border-radius:999px;box-shadow:0 3px 10px rgba(0,0,0,.2);letter-spacing:.02em;}
@@ -29003,8 +29003,14 @@ const SpeakLock=(function(){
   let pendT=null;
   const ov=()=>document.getElementById("quest-modal"), cd=()=>document.getElementById("qm-card");
   function isOpen(){ const e=ov(); return !!(e && e.classList.contains("show")); }
-  function set(on){ const c=cd(); if(c) c.classList.toggle("speaking",!!on); }
-  function locked(){ const c=cd(); return isOpen() && !!(c && c.classList.contains("speaking")); }
+  function set(on){ const c=cd(); if(c){ c.classList.toggle("speaking",!!on); if(on) mark(); } }
+  /* 23 dic 2026 (Giacomo: «che si possa uscire dai popup e andare avanti con un click qualsiasi, ma la lettura
+     rimane»): il blocco vale solo per le RISPOSTE. Il bottone di un messaggio (▶ Next, OK) e quelli per uscire
+     (.sp-free, scelti da window._dlgFree) funzionano anche mentre parla, e la voce finisce la sua frase:
+     linger() la segna, TTS.say aspetta che abbia finito invece di troncarla. */
+  function mark(){ const c=cd(), f=window._dlgFree; if(!c || !f) return; const L=f(); c.querySelectorAll(".qm-btn").forEach(b=>b.classList.toggle("sp-free",L.indexOf(b)>=0)); }
+  function locked(b){ const c=cd(); return isOpen() && !!(c && c.classList.contains("speaking")) && !(b && b.classList.contains("sp-free")); }
+  function linger(){ if(typeof TTS!=="undefined" && TTS._busy) TTS._linger=true; }
   function unlock(){ if(pendT){ clearTimeout(pendT); pendT=null; } set(false); }
   function pending(ms){
     if(!(typeof TTS!=="undefined" && TTS.available())) return;
@@ -29013,8 +29019,8 @@ const SpeakLock=(function(){
     pendT=setTimeout(()=>{ pendT=null; if((TTS._seq||0)===s0 || !TTS._busy) set(false); }, ms||1500);
   }
   /* una card nuova eredita il blocco solo se la voce sta ancora parlando */
-  function sync(){ set(!!pendT || !!(typeof TTS!=="undefined" && TTS._busy)); }
-  return { lock:()=>set(true), unlock, pending, locked, isOpen, sync };
+  function sync(){ set(!!pendT || !!(typeof TTS!=="undefined" && TTS._busy && !TTS._linger)); }
+  return { lock:()=>set(true), unlock, pending, locked, isOpen, sync, mark, linger };
 })();
 const TTS={
   /* Velocita' di default alzata da 0.85 a 0.97 (richiesta di Giacomo, 23
@@ -29169,13 +29175,21 @@ const TTS={
   _segnaKo(v){ const k=this._vuri(v); if(!k||this._ko[k]) return;
     this._ko[k]=true; console.warn("[TTS] voce non funzionante su questo dispositivo, scartata:", k);
     this._pick(); },
-  say(text,opts){ opts=opts||{};
+  say(text,opts){
+    /* 23 dic: la finestra di prima e' stata chiusa mentre leggeva: prima finisce quella frase, poi tocca a questa.
+       Se intanto ne arriva un'altra ancora, vale l'ultima. */
+    if(this._linger && this._busy && this._cur && text && this.available()){
+      const my=this._seq=(this._seq||0)+1; try{ if(SpeakLock.isOpen()) SpeakLock.lock(); }catch(e){}
+      return this._cur.then(()=>{ if(my!==this._seq) return false; this._linger=false; return this.say(text,opts); }); }
+    this._linger=false;
+    return (this._cur=this._say(text,opts)); },
+  _say(text,opts){ opts=opts||{};
     return new Promise(res=>{
       if(!this.available()||!text){ res(false); return; }
       /* blocco della finestra finche' QUESTA lettura non finisce (SpeakLock) */
       const my=this._seq=(this._seq||0)+1; this._busy=true;
       try{ if(SpeakLock.isOpen()) SpeakLock.lock(); }catch(e){}
-      const res0=res; res=ok=>{ if(my===TTS._seq){ TTS._busy=false; try{ SpeakLock.unlock(); }catch(e){} } res0(ok); };
+      const res0=res; res=ok=>{ if(my===TTS._seq){ TTS._busy=false; TTS._linger=false; try{ SpeakLock.unlock(); }catch(e){} } res0(ok); };
       try{
         const ss=speechSynthesis;
         /* stop di qualsiasi lettura precedente — solo se c'e' (vedi 1) */
@@ -29312,7 +29326,7 @@ const TTS={
   _dopoCancel(){ const d=performance.now()-(this._cancelT||0); return d<350 ? Math.ceil(350-d) : 0; },
   /* 9 dic: cancel() solo se c'e' davvero qualcosa da fermare: un cancel a
      vuoto, sui tablet, si portava via la battuta della finestra dopo */
-  stop(){ this._seq=(this._seq||0)+1; this._busy=false; try{ SpeakLock.unlock(); }catch(e){}
+  stop(){ this._seq=(this._seq||0)+1; this._busy=false; this._linger=false; try{ SpeakLock.unlock(); }catch(e){}
     if(this.available()) try{ const ss=speechSynthesis; if(ss.speaking||ss.pending){ ss.cancel(); this._cancelT=performance.now(); this._log("✖ stop",""); } }catch(e){} },
 };
 TTS.init();
@@ -30195,7 +30209,10 @@ function _dlgVoice(def){
   return def?{ gender:def }:{}; }
 const DialogueBox=(function(){
   const el=document.getElementById("quest-modal"), card=document.getElementById("qm-card");
-  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__walk=false; el.__out=null; try{ TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
+  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__walk=false; el.__out=null;
+    /* chiusa da chi gioca (click, tocco, tasto): la voce finisce la frase; chiusa dal gioco: zitta */
+    let mano=false; try{ mano=!!(window.event && /^(click|pointerup|keydown)$/.test(window.event.type)); }catch(e){}
+    try{ if(mano) SpeakLock.linger(); else TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
   /* 4 dic (Giacomo: «quando apri il popup di Homey, se clicchi in qualunque
      parte fuori, si toglie»): cfg.clickOut = la finestra si chiude con un
      click (o tocco) fuori dalla card. Solo un click vero: premuto e
@@ -30263,11 +30280,11 @@ const DialogueBox=(function(){
   const _NO_RE=/\b(no|not now|not yet|later|maybe later|non ora|dopo|anyway)\b/i;
   function _svc(b){ return b.classList.contains("dlg-speak") || b.classList.contains("dlg-tr-btn")
     || b.classList.contains("listen-replay-btn") || _SVC_RE.test(String(b.textContent||"").trim()); }
-  function okSolo(){
+  function okSolo(click){                       // click=true (23 dic): solo «e' un messaggio?», senza tempo di lettura
     if(!el.classList.contains("show")) return null;
-    if(el.__walk) return null;                // 4 dic: ci si muove davvero, W/S non premono bottoni
+    if(el.__walk && !click) return null;      // 4 dic: ci si muove davvero, W/S non premono bottoni
     const age=performance.now()-(el.__t0||0);
-    if(age<400) return null;
+    if(!click){ if(age<400) return null; try{ if(SpeakLock.locked()) return null; }catch(e){} }
     if(card.querySelector("input:not([type=hidden]),textarea,select,[contenteditable=true],[role=button],[onclick],.wt-tile")) return null;
     const all=[...card.querySelectorAll("button")].filter(b=>b.offsetParent && !b.disabled);
     /* bottoni nel corpo (le scelte di una domanda): se ce n'e' piu' d'uno, niente */
@@ -30284,13 +30301,48 @@ const DialogueBox=(function(){
     const others=foot.filter(b=>b!==prim[0]);
     if(others.some(b=>!_svc(b))) return null;                     // un'altra azione vera: e' un menu
     if(foot.some(b=>_NO_RE.test(String(b.textContent||"")))) return null;   // c'e' un «no»: e' una domanda
-    /* letto? voce finita e tempo minimo di lettura */
-    try{ if(SpeakLock.locked()) return null; }catch(e){}
+    if(click) return prim[0];
+    /* letto? voce finita (vedi sopra) e tempo minimo di lettura */
     const words=String(card.innerText||"").split(/\s+/).filter(Boolean).length;
     if(age<Math.min(4000, 800+words*80)) return null;
     return prim[0];
   }
   window._dlgOkAdvance=function(){ const b=okSolo(); if(!b) return false; b.click(); return true; };
+  /* 23 dic 2026 (Giacomo: «uscire dai popup e andare avanti con un click qualsiasi, ma la lettura rimane»).
+     Un click (o tocco) secco sulla finestra o sulla scena:
+       · messaggio (okSolo) -> preme il suo bottone, anche mentre la voce legge;
+       · domanda, menu, esercizio -> mai una risposta al posto tuo: solo FUORI dalla finestra, e solo se c'e' un bottone
+         per uscire (Close / Leave / Back), si esce con quello. Non se hai gia' scritto o messo tessere, o col microfono aperto.
+     Trascinare (visuale), tenere premuto (spostare la finestra), scorrere e i pulsanti del gioco non contano. */
+  const _EXIT_RE=/^[^a-z]*(?:close|leave|chiudi|esci|(?:go )?back|indietro)[^a-z]*$/i, _BYE_RE=/^[^a-z]*(?:good)?bye[^a-z]*$/i;
+  function exitBtn(){
+    const L=[...card.querySelectorAll("button.qm-btn")].filter(b=>b.offsetParent && !b.disabled), t=b=>String(b.textContent||"").trim();
+    return L.find(b=>_EXIT_RE.test(t(b))) || L.find(b=>_BYE_RE.test(t(b)) && !b.closest(".qm-body")) || null; }
+  window._dlgFree=function(){ return [okSolo(true),exitBtn()].filter(Boolean); };
+  function iniziato(){
+    try{ if(Mic.listening()) return true; }catch(e){}
+    if(card.querySelector(".wt-slots .wt-tile")) return true;
+    return [...card.querySelectorAll("input,textarea,select")].some(i=>i.type==="checkbox"||i.type==="radio"?i.checked!==i.defaultChecked:i.tagName==="SELECT"?i.selectedIndex>0:i.value!==i.defaultValue); }
+  const CK={ x:0, y:0, id:null, swallow:0 };
+  const scena=t=>!!(t && (t===el || t===document.body || t===engine.getRenderingCanvas()));
+  const ckOk=t=>el.classList.contains("show") && !el.classList.contains("centered") && performance.now()-(el.__t0||0)>500
+    && (scena(t) || (card.contains(t) && !t.closest(PM_NO+",.pm-grip,.wt-bank,.wt-slots")));
+  window.addEventListener("pointerdown",e=>{ CK.id=null;
+    if(e.button>0 || !e.isPrimary || !ckOk(e.target)) return;
+    if(card.contains(e.target)){ const sc=_pmScroller(e.target,card);                 // la barra di scorrimento non e' un click
+      if(sc && e.clientX>sc.getBoundingClientRect().left+sc.clientLeft+sc.clientWidth) return; }
+    CK.id=e.pointerId; CK.x=e.clientX; CK.y=e.clientY; CK.t0=el.__t0; },{ capture:true, passive:true });
+  window.addEventListener("pointercancel",()=>{ CK.id=null; },{ capture:true, passive:true });
+  window.addEventListener("pointerup",e=>{
+    if(CK.id!==e.pointerId) return; CK.id=null;
+    if(el.__t0!==CK.t0 || !ckOk(e.target) || card.classList.contains("pm-on") || Math.hypot(e.clientX-CK.x,e.clientY-CK.y)>10) return;
+    try{ const g=window.getSelection(); if(g && !g.isCollapsed && card.contains(g.anchorNode)) return; }catch(x){}
+    let b=okSolo(true);
+    if(!b && !card.contains(e.target) && !el.__walk && !el.__out && !iniziato()) b=exitBtn();
+    if(!b) return;
+    b.classList.add("sp-free"); b.click(); CK.swallow=window._dlgOutAt=performance.now(); },{ capture:true, passive:true });
+  /* il «click» dello stesso gesto non deve toccare la finestra nuova */
+  window.addEventListener("click",e=>{ if(e.isTrusted && performance.now()-CK.swallow<300){ CK.swallow=0; e.preventDefault(); e.stopImmediatePropagation(); } },true);
   const _OK_KEYS={ w:1, a:1, s:1, d:1, arrowup:1, arrowdown:1 };
   document.addEventListener("keydown", function(e){
     if(e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -30301,7 +30353,7 @@ const DialogueBox=(function(){
   });
   function speakBtn(text,opts){
     const b=document.createElement("button"); b.type="button"; b.className="dlg-speak"; b.textContent="🔊";
-    b.onclick=()=>{ if(b.classList.contains("playing")) return; b.classList.add("playing");
+    b.onclick=e=>{ if(b.classList.contains("playing")) return; if(e && e.isTrusted) TTS._linger=false; b.classList.add("playing");
       TTS.say(text,opts).then(()=>b.classList.remove("playing")); };
     return b;
   }
@@ -30391,7 +30443,7 @@ const DialogueBox=(function(){
     if(cfg.tiles) WordTiles.render(body,cfg.tiles);
     else if(cfg.choices){ const row=document.createElement("div"); row.className="qm-btns";
       cfg.choices.forEach(c=>{ const x=document.createElement("button"); x.type="button"; x.className="qm-btn"; x.textContent=c.label;
-        x.onclick=()=>{ if(SpeakLock.locked()) return; if(!c.keepOpen) close(); if(c.act) c.act(); }; row.appendChild(x); });
+        x.onclick=()=>{ if(SpeakLock.locked(x)) return; if(x.classList.contains("sp-free")) SpeakLock.linger(); if(!c.keepOpen) close(); if(c.act) c.act(); }; row.appendChild(x); });
       body.appendChild(row);
     }
     /* v271 — MAI UNA FINESTRA SENZA USCITA (Giacomo, 28 set: all'ospedale «i
@@ -30404,11 +30456,11 @@ const DialogueBox=(function(){
     if(!cfg.buttons && !cfg.choices && !cfg.tiles && !cfg.html) cfg.buttons=[{label:"OK", cls:"primary"}];
     if(cfg.buttons){ const row=document.createElement("div"); row.className="qm-btns";
       cfg.buttons.forEach(bt=>{ const x=document.createElement("button"); x.type="button"; x.className="qm-btn "+(bt.cls||""); x.textContent=bt.label;
-        x.onclick=()=>{ if(SpeakLock.locked()) return; if(!bt.keepOpen) close(); if(bt.act) bt.act(); }; row.appendChild(x); });
+        x.onclick=()=>{ if(SpeakLock.locked(x)) return; if(x.classList.contains("sp-free")) SpeakLock.linger(); if(!bt.keepOpen) close(); if(bt.act) bt.act(); }; row.appendChild(x); });
       card.appendChild(row);
     }
     _modalPlace(el);
-    el.classList.add("show");
+    el.classList.add("show"); SpeakLock.mark();
     _segnaSotto(body);
   }
   return {open, close};
@@ -32875,8 +32927,7 @@ const QModal=(function(){
   document.addEventListener("keydown", function(e){
     if(e.key!=="Escape" && e.keyCode!==27) return;
     if(!el.classList.contains("show")) return;
-    if(SpeakLock.locked()){ e.preventDefault(); return; }      // sta ancora parlando
-    e.preventDefault(); close();
+    e.preventDefault(); SpeakLock.linger(); close();              // 23 dic: anche mentre parla, la voce va avanti
   });
   function open(cfg){
     cfg=cfg||{}; card.innerHTML=""; SpeakLock.sync(); el.__t0=performance.now();   // per _dlgOkAdvance
@@ -32891,10 +32942,10 @@ const QModal=(function(){
     const row=document.createElement("div"); row.className="qm-btns";
     (cfg.buttons||[{label:"OK",cls:"primary"}]).forEach(bt=>{
       const x=document.createElement("button"); x.className="qm-btn "+(bt.cls||""); x.textContent=bt.label;
-      x.onclick=()=>{ if(SpeakLock.locked()) return; if(!bt.keepOpen) close(); if(bt.act) bt.act(); };
+      x.onclick=()=>{ if(SpeakLock.locked(x)) return; if(x.classList.contains("sp-free")) SpeakLock.linger(); if(!bt.keepOpen) close(); if(bt.act) bt.act(); };
       row.appendChild(x);
     });
-    card.appendChild(row); _modalPlace(el); el.classList.add("show");
+    card.appendChild(row); _modalPlace(el); el.classList.add("show"); SpeakLock.mark();
   }
   return {open, close, card};
 })();
@@ -67593,6 +67644,7 @@ scene.onPointerObservable.add(pi=>{
   if(pi.type!==BABYLON.PointerEventTypes.POINTERTAP||!started) return;
   if(typeof SHOW!=="undefined" && SHOW.seated) return;
   if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride||RVA.ride))))){ try{ _dlgOkAdvance(); }catch(e){} return; }   // v500: in volo / in auto il clic non fa camminare
+  if(performance.now()-(window._dlgOutAt||0)<400) return;      // 23 dic: questo tocco ha appena chiuso o mandato avanti una finestra
   if(typeof _dlgOpen==="function" && _dlgOpen()){              // v301: col popup aperto il tocco sullo schermo non fa camminare (si gira solo la visuale)
     try{ _dlgOkAdvance(); }catch(e){}                          // ...ma un messaggio con il solo OK va avanti (vedi okSolo)
     return; }
@@ -95738,7 +95790,13 @@ function rapAnswer(i){
   if(Q.tries>=2){ Q.shut=true; RAP.res[RAP.k]=0; Q.out[Q.o.indexOf(Q.ok)]="ok"; Q.fb=["no",L[5]]; rapDraw(); rapThen(rapVoice([[L[1]+" "+L[2],true]]),3600); }
   else { Q.fb=["no","Try again! "+why]; rapDraw(); } }
 /* la prossima quando ha finito di dirla, e non prima di ms */
-function rapThen(p,ms){ const g=RAP.gen; Promise.all([p,new Promise(r=>setTimeout(r,ms))]).then(()=>{ if(g===RAP.gen && RAP.st==="rap"){ RAP.k++; rapNext(); } }); }
+function rapThen(p,ms){ const g=RAP.gen, go=()=>{ if(RAP.go===go) RAP.go=null; if(g===RAP.gen && RAP.st==="rap"){ RAP.k++; rapNext(); } }; RAP.go=go; RAP.goT=performance.now();
+  Promise.all([p,new Promise(r=>setTimeout(r,ms))]).then(()=>{ if(RAP.go===go) go(); }); }
+/* 23 dic (Giacomo: «andare avanti con un click qualsiasi ma la lettura rimane»): rima chiusa, un click secco sul pannello o sulla
+   scena passa alla prossima; la voce finisce la barra prima di attaccare quella nuova (SpeakLock.linger). Non risponde mai per te. */
+(function(){ let x=0, y=0, id=null; const ok=t=>RAP.go && performance.now()-RAP.goT>400 && !_dlgOpen() && t && (t===engine.getRenderingCanvas() || (t.closest && t.closest("#trn-panel,#bus-panel") && !t.closest("button:not(.rap-opt),a,input,.pm-grip,.pm-on")));
+  addEventListener("pointerdown",e=>{ id=null; if(e.button>0 || !e.isPrimary || !ok(e.target)) return; id=e.pointerId; x=e.clientX; y=e.clientY; },{ capture:true, passive:true });
+  addEventListener("pointerup",e=>{ if(id!==e.pointerId) return; id=null; if(!ok(e.target) || Math.hypot(e.clientX-x,e.clientY-y)>10) return; SpeakLock.linger(); RAP.go(); },{ capture:true, passive:true }); })();
 function rapFinish(){
   const all=RAP.good===RAP.lines.length, st=all?vehStars(5,"rap",RAP.veh):0;
   if(all) toast("\u{1F3A4} Perfect rap! "+RAP.good+"/"+RAP.lines.length+(st?" · +"+st+" ⭐":"")+" · Tutte le rime al primo colpo!",4200);
