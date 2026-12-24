@@ -8374,7 +8374,8 @@ function updateLabelProximity(){
     const ap=a.getAbsolutePosition(); let d=Math.hypot(px-ap.x,pz-ap.z);
     if(veh && cp) d=Math.max(d,Math.hypot(cp.x-ap.x,cp.z-ap.z)-3);
     else if(cpA) d=Math.max(d,Math.hypot(cpA.x-ap.x,cpA.z-ap.z)-45);       /* regola unica: anche lontano dalla camera (la posizione del giocatore puo' restare indietro) */
-    const f = far<=0?0 : (d<=near?1 : (d>=far?0 : (far-d)/(far-near)));
+    /* 24 dic: la gara: il compagno in autostrada ha il nome sull'auto (l.race lo mette Presenza.tick), si vede fino a 110 m */
+    const f = (l.race && far<=0)?Math.max(0,Math.min(1,(110-d)/40)) : far<=0?0 : (d<=near?1 : (d>=far?0 : (far-d)/(far-near)));
     const vis=f>0.02; l.ctrl.isVisible=vis; if(vis) l.ctrl.alpha=0.97*f;
   }
 }
@@ -94608,51 +94609,98 @@ function _rvRampPos(d,dir){          // d = metri percorsi sulla rampa; dir>0: v
    Chi e' sulla strada nella tua stessa direzione mentre ci sei tu entra in gara: nel pannello la tua posizione e i
    distacchi, all'arrivo il piazzamento (prima di te conta chi e' arrivato prima: «,rF»). La velocita' la fanno le
    risposte di ciascuno, come sempre. */
-const RV_RACE={ roster:{}, fin:null, html:"", t:0, myG:0 };
+/* 24 dic (Giacomo: «chi arriva prima ha un bonus, appare che ha vinto qualche stella in piu'»): chi arriva primo prende
+   RV_RACE_STARS stelle (tetto suo, «race», 60 al giorno) e a tutti appare la classifica. Chi e' arrivato prima lo dice l'ora
+   d'arrivo sull'orologio comune (radioNow), scritta in «,rF»: con due campioni al secondo, chi arrivava mezzo secondo dopo si
+   credeva primo anche lui; per questo la classifica esce RV_RACE_WAIT ms dopo il traguardo. Chi sparisce (uscito, senza rete)
+   per 20 s non e' piu' in gara: prima restava li' da avversario fermo e lo si «batteva». */
+const RV_RACE_STARS=10, RV_RACE_WAIT=3000;
+const RV_RACE={ roster:{}, fin:null, html:"", t:0, bT:0 };
 function rvRaceLen(){ return RAMP.L+RIVER.TOT-RIVER.SW; }
 function rvRaceProg(){ if(!RIVER.on) return null;
   if(RIVER.dir>0) return RIVER.stage==="ramp"?RIVER.d:RAMP.L+Math.max(0,RIVER.p-RIVER.SW);
   return RIVER.stage==="road"?RIVER.p:(RIVER.TOT-RIVER.SW)+RIVER.d; }
+const _rvDs=()=>Math.round(radioNow()/100);                    // decimi di secondo dell'orologio comune
 function rvRaceField(){
-  if(RIVER.on && typeof AUTO!=="undefined" && AUTO.on){ const g=rvRaceProg(); if(g==null) return ""; return ",r"+(RIVER.dir>0?"o":"b")+Math.max(0,Math.min(46655,Math.round(g/10))).toString(36); }   // decine di metri in base 36: «p» ha 48 caratteri in tutto
-  if(RV_RACE.fin && Date.now()<RV_RACE.fin.until) return ",r"+RV_RACE.fin.d+"F";
+  if(RIVER.on && !RV_RACE.done && typeof AUTO!=="undefined" && AUTO.on){ const g=rvRaceProg(); if(g==null) return ""; return ",r"+(RIVER.dir>0?"o":"b")+Math.max(0,Math.min(46655,Math.round(g/10))).toString(36); }   // decine di metri in base 36: «p» ha 48 caratteri in tutto
+  if(RV_RACE.fin && Date.now()<RV_RACE.fin.until) return ",r"+RV_RACE.fin.d+"F"+(RV_RACE.fin.ds%1296).toString(36).padStart(2,"0");   // l'ora d'arrivo, modulo 129,6 s
   return ""; }
-function rvRaceReset(){ RV_RACE.roster={}; RV_RACE.html=""; RV_RACE.t=0; }
+function _rvFinDs(ft){ const n=_rvDs(); if(ft==null) return n; let d=(((n-ft)%1296)+1296)%1296; if(d>1266) d-=1296; return n-d; }
+function rvRaceReset(){ RV_RACE.roster={}; RV_RACE.html=""; RV_RACE.t=0; RV_RACE.done=false; }
 const _rvOrd=n=>n+(n===1?"st":n===2?"nd":n===3?"rd":"th");
+/* legge i compagni e aggiorna la gara R; join = chi e' in strada adesso puo' ancora entrare */
+function _rvRaceRead(R,me,join){
+  let L=[]; try{ L=Presenza.racePeers()||[]; }catch(e){ L=[]; } const now=Date.now();
+  L.forEach(P=>{ if(P.d!==me) return; const r=R[P.key];
+    if(P.g>=0 && P.age<5000){
+      if(!r){ if(!join) return; R[P.key]={ name:P.name, g:P.g, fin:false, seen:now };
+        try{ toast("\u{1F3C1} Race! "+P.name+" is on the motorway too. Answer well: the winner gets +"+RV_RACE_STARS+" ⭐ · Gara: chi arriva primo vince "+RV_RACE_STARS+" stelle!",5200); }catch(e){} }
+      else if(!r.fin){ r.g=P.g; r.name=P.name; r.seen=now; } }
+    else if(P.g<0 && r && !r.fin){ r.fin=true; r.ds=_rvFinDs(P.ft);
+      if(join) try{ toast("\u{1F3C1} "+P.name+" has arrived! · "+P.name+" è già al traguardo!",3000); }catch(e){} } });
+  for(const k in R) if(!R[k].fin && now-R[k].seen>20000) delete R[k]; }
 function rvRaceTick(dt){
+  if(RV_RACE.done) return;
+  /* all'andata il traguardo e' 12 m prima dell'ingresso del parcheggio: li' ci si puo' dover fermare per un'auto NPC che entra,
+     e chi era primo si vedeva passare davanti da fermo */
+  if(RIVER.dir>0 && RIVER.stage==="road" && RIVER.TOT-RIVER.p<=12){ rvRaceFinish(); return; }
   RV_RACE.t-=dt; if(RV_RACE.t>0) return; RV_RACE.t=0.5;
-  let L=[]; try{ L=Presenza.racePeers()||[]; }catch(e){ L=[]; }
-  const me=RIVER.dir>0?"o":"b", myG=rvRaceProg()||0, R=RV_RACE.roster, now=Date.now();
-  L.forEach(P=>{ if(P.d!==me) return;
-    if(P.g>=0 && P.age<5000){ const r=R[P.key];
-      if(!r){ R[P.key]={ name:P.name, g:P.g, fin:false };
-        try{ toast("\u{1F3C1} Race! "+P.name+" is on the motorway too. Answer well to arrive first! · Gara: rispondi bene per arrivare prima!",4200); }catch(e){} }
-      else if(!r.fin){ r.g=P.g; r.name=P.name; } }
-    else if(P.g<0 && R[P.key] && !R[P.key].fin){ R[P.key].fin=true; R[P.key].at=now;
-      try{ toast("\u{1F3C1} "+P.name+" has arrived! · "+P.name+" e' arrivato/a!",3000); }catch(e){} } });
-  /* chi non si sente piu' da 20 s (uscito, connessione persa) esce dalla gara */
-  L.forEach(P=>{ const r=R[P.key]; if(r && !r.fin && P.age>20000) delete R[P.key]; });
+  const myG=rvRaceProg()||0, R=RV_RACE.roster; _rvRaceRead(R,RIVER.dir>0?"o":"b",true);
   const keys=Object.keys(R); if(!keys.length){ if(RV_RACE.html){ RV_RACE.html=""; _rvRaceShow(); } return; }
-  const fin=keys.filter(k=>R[k].fin).length, run=keys.filter(k=>!R[k].fin).map(k=>R[k]);
+  const fin=keys.filter(k=>R[k].fin).length, run=keys.filter(k=>!R[k].fin).map(k=>R[k]), len=rvRaceLen();
   const place=1+fin+run.filter(r=>r.g>myG).length, tot=keys.length+1;
   const near=run.slice().sort((a,b)=>Math.abs(a.g-myG)-Math.abs(b.g-myG)).slice(0,3)
-    .map(r=>{ const d=Math.round(r.g-myG); return _escHtml(r.name)+" "+(d>=0?"+"+d:"−"+(-d))+" m"; });
+    .map(r=>{ const d=Math.round((r.g-myG)/10)*10; return _escHtml(r.name)+" "+(d>=0?"+"+d:"−"+(-d))+" m"; });
+  /* la striscia della strada: la tua auto e i compagni (l'iniziale), a che punto sono */
+  const at=g=>(2+Math.max(0,Math.min(1,g/len))*93).toFixed(1), dot=r=>'<span style="position:absolute;top:1px;left:'+at(r.fin?len:r.g)+'%;margin-left:-9px;width:18px;height:18px;border-radius:50%;background:'+(r.fin?"#15803d":"#1d4ed8")+';color:#fff;font:800 11px/18px sans-serif;text-align:center">'+_escHtml(String(r.name||"?").trim().charAt(0).toUpperCase())+'</span>';
   RV_RACE.html="\u{1F3C1} Race: you are <b>"+_rvOrd(place)+"</b> of "+tot+(fin?" · "+fin+" arrived":"")+(near.length?" · "+near.join(" · "):"")
-    +' <span style="opacity:.75;font-weight:600">('+Math.round(rvRaceLen()-myG)+" m to go)</span>";
+    +' <span style="opacity:.75;font-weight:600">('+Math.round(len-myG)+' m to go · 1st = +'+RV_RACE_STARS+' ⭐)</span>'
+    +'<div style="position:relative;height:20px;margin-top:3px"><div style="position:absolute;left:0;right:0;top:8px;height:4px;border-radius:2px;background:#c9bfa8"></div><span style="position:absolute;right:0;top:0;font-size:13px;line-height:20px">\u{1F3C1}</span>'
+    +keys.map(k=>dot(R[k])).join("")+'<span style="position:absolute;top:-1px;left:'+at(myG)+'%;margin-left:-10px;width:20px;height:20px;border-radius:50%;background:#e0584a;border:2px solid #fff;box-sizing:border-box;box-shadow:0 1px 3px rgba(0,0,0,.4);font-size:10px;line-height:16px;text-align:center">\u{1F697}</span></div>';
   _rvRaceShow(); }
 function _rvRaceShow(){ const el=document.getElementById("rv-race"); if(!el) return; el.innerHTML=RV_RACE.html; el.style.display=RV_RACE.html?"block":"none"; }
 function rvRaceFinish(){
-  const R=RV_RACE.roster, keys=Object.keys(R);
-  RV_RACE.fin={ d:RIVER.dir>0?"o":"b", until:Date.now()+120000 };
-  if(!keys.length) return;
-  const place=1+keys.filter(k=>R[k].fin).length, tot=keys.length+1;
-  const medal=place===1?"\u{1F947}":place===2?"\u{1F948}":place===3?"\u{1F949}":"\u{1F3C1}";
-  const en=place===1?"You won the race!":"You came "+_rvOrd(place)+" of "+tot+"!";
-  const it=place===1?"Hai vinto la gara!":"Sei arrivato/a "+place+"° su "+tot+".";
-  try{ toast(medal+" "+en+" · "+it,6000); }catch(e){}
-  try{ TTS.say(en,{ gender:"f" }); }catch(e){}
-  try{ if(place===1 && SFX.ding) SFX.ding(); }catch(e){}
-  RV_RACE.html=medal+" "+en; _rvRaceShow(); RV_RACE.roster={}; }
+  if(RV_RACE.done) return; RV_RACE.done=true;
+  const R=RV_RACE.roster, d=RIVER.dir>0?"o":"b", ds=_rvDs();
+  RV_RACE.fin={ d, until:Date.now()+120000, ds }; RV_RACE.roster={}; RV_RACE.html=""; _rvRaceShow();
+  if(!Object.keys(R).length) return;
+  try{ toast("\u{1F3C1} Finish line! · Traguardo!",RV_RACE_WAIT-200); }catch(e){}
+  setTimeout(()=>{ try{ _rvRaceResult(R,d,ds); }catch(e){ console.warn("[river] gara",e); } },RV_RACE_WAIT); }
+function _rvRaceResult(R,d,ds){
+  _rvRaceRead(R,d,false);
+  const keys=Object.keys(R); if(!keys.length) return;          // gli altri se ne sono andati: niente gara
+  const L=keys.map(k=>R[k]), before=L.filter(r=>r.fin && r.ds<ds), after=L.filter(r=>r.fin && r.ds>=ds), run=L.filter(r=>!r.fin).sort((a,b)=>b.g-a.g);
+  const place=before.length+1, tot=L.length+1, st=place===1?vehStars(RV_RACE_STARS,"Race winner","race"):0;
+  if(st) try{ refreshStarHud(true); }catch(e){}
+  const en=place===1?"You won the race!":"You came "+_rvOrd(place)+" of "+tot+"!", it=place===1?"Hai vinto la gara!":"Sei arrivato/a "+place+"° su "+tot+".";
+  const byT=(a,b)=>a.ds-b.ds, rows=before.sort(byT).concat([{ me:true, fin:true, name:"You" }],after.sort(byT),run), M=["\u{1F947}","\u{1F948}","\u{1F949}"];
+  let e=document.getElementById("rv-board");
+  if(!e){ e=document.createElement("div"); e.id="rv-board"; e.setAttribute("role","status");
+    e.style.cssText="position:fixed;left:50%;top:78px;transform:translateX(-50%);z-index:60;pointer-events:none;min-width:250px;max-width:86vw;padding:12px 18px;border-radius:16px;background:rgba(255,252,243,.96);color:#1f2937;box-shadow:0 8px 28px rgba(0,0,0,.35);font:600 15px/1.35 Inter,system-ui,sans-serif;text-align:center"; document.body.appendChild(e); }
+  e.innerHTML='<div style="font-size:20px;font-weight:800">'+(place===1?"\u{1F3C6} ":"\u{1F3C1} ")+en+'</div><div style="opacity:.7;font-size:13px">'+it+'</div>'
+    +(place===1?'<div style="margin:6px 0;font-size:19px;font-weight:800;color:#b45309">'+(st?"+"+st+" ⭐ winner's bonus":"⭐ bonus finished for today")+'</div>':'')
+    +'<div style="text-align:left;margin-top:6px">'+rows.slice(0,8).map((r,i)=>'<div style="display:flex;gap:8px;padding:2px 6px;border-radius:8px;'+(r.me?'background:#ffe9b8;font-weight:800':'')+'"><span style="width:24px;text-align:center">'+(r.fin?(M[i]||(i+1)):"\u{1F697}")+'</span><span style="flex:1">'+_escHtml(r.name)+'</span>'+(r.fin?'':'<span style="opacity:.6;font-size:13px">still driving</span>')+'</div>').join("")+'</div>';
+  e.style.display="block"; clearTimeout(RV_RACE.bT); RV_RACE.bT=setTimeout(()=>{ e.style.display="none"; },9000);
+  try{ TTS.say(en,{ gender:"f" }); }catch(x){}
+  try{ if(place===1 && SFX.ding) SFX.ding(); }catch(x){} }
+/* 24 dic: l'auto di un compagno in autostrada si disegna LUNGO LA STRADA, alla sua velocita'. I campioni sono 2 al secondo (meno
+   se la classe e' piena): andando dritti da uno all'altro l'auto tagliava le curve, girava il muso a scatti e si fermava ad
+   aspettare il campione dopo. Qui: metro della strada + velocita' (dalle ore di chi manda), e l'errore si riassorbe piano. */
+function rvPeerSample(o,p,t,ora){
+  const r=p.race; if(!r || r.g<0 || !p.auto || !RIVER.zone(p.x,p.z)) return null;
+  const d=r.d==="o"?1:-1, P=_rvPath(), ST=RIVER.ST, g=d>0?r.g-RAMP.L+RIVER.SW:RIVER.TOT-r.g;
+  if(g<0 || g>RIVER.TOT) return null;
+  let bi=-1, bd=30*30; for(let i=Math.max(0,Math.floor(g/ST)-6), n=Math.min(P.n-2,Math.ceil(g/ST)+6);i<=n;i++){ const q=(p.x-P.X[i])*(p.x-P.X[i])+(p.z-P.Z[i])*(p.z-P.Z[i]); if(q<bd){ bd=q; bi=i; } }
+  if(bi<0) return null;
+  const h=P.H[bi], s=Math.max(0,bi*ST+(p.x-P.X[bi])*Math.sin(h)+(p.z-P.Z[bi])*Math.cos(h)), a=_rvAt(s), lat=(p.x-a[0])*Math.cos(a[2])-(p.z-a[1])*Math.sin(a[2]);
+  let v=0, es=0, el=0;
+  if(o && o.d===d && t>o.t){ const raw=(s-o.s)*d*1000/(t-o.t);
+    if(raw>-3 && raw<110){ v=Math.max(0,o.n?o.v+(raw-o.v)*0.7:raw); const w=_rvPeerS(o,ora); es=w.s-s; el=w.lat-lat; if(Math.abs(es)>60 || !o.n){ es=0; el=0; } } else o=null; }
+  else if(o && t===o.t) return o; else o=null;
+  return { d, s, lat, v, t, ora, es, el, n:o?1:0 }; }
+function _rvPeerS(o,ora){ const u=Math.max(0,(ora-o.ora)/1000), k=Math.exp(-u/0.8); return { s:o.s+o.d*o.v*Math.min(u,3)+o.es*k, lat:o.lat+o.el*k }; }
+function rvPeerProg(o,ora){ const s=Math.min(RIVER.TOT,_rvPeerS(o,ora).s); return Math.max(0,o.d>0?RAMP.L+s-RIVER.SW:RIVER.TOT-s); }       // i metri fatti ADESSO, non quelli dell'ultimo campione
+function rvPeerPose(o,ora){ const w=_rvPeerS(o,ora), a=_rvAt(Math.min(RIVER.TOT,w.s)); let r=a[2]+(o.d<0?Math.PI:0); r=Math.atan2(Math.sin(r),Math.cos(r)); return { x:a[0]+Math.cos(a[2])*w.lat, z:a[1]-Math.sin(a[2])*w.lat, r }; }
 RIVER.peers=function(){ try{ return Presenza.autoPeers(); }catch(e){ return []; } };
 function _rvPeerStep(sMe,want){
   const L=RIVER.peers(), d=RIVER.dir, offMe=-d*(3.25+3.5*RIVER.laneO), now=performance.now()/1000, P=_rvPath(), ST=RIVER.ST, near=[];
@@ -113154,7 +113202,9 @@ const Presenza=(function(){
   function _pos(){
     { const b=_bumperPos(); if(b) return b; }                          // 23 dic: alla guida di una macchinina dell'autoscontro
     const s=_posa(), iv=_invitoCampo();
-    if(s){ const p=s.x.toFixed(2)+","+s.z.toFixed(2)+","+s.y.toFixed(2)+","+s.r.toFixed(2)+","+s.k;
+    if(s){ let p=s.x.toFixed(2)+","+s.z.toFixed(2)+","+s.y.toFixed(2)+","+s.r.toFixed(2)+","+s.k;
+      /* 24 dic: alla guida, l'auto e la gara prima di tutto il resto (col monopattino parcheggiato non c'era piu' posto e la gara spariva) */
+      const ia=_inAutoCampo(), ig=ia?_garaCampo():"", ar=(p+ia+ig).length<=48?ia+ig:((p+ia).length<=48?ia:""); p+=ar;
       /* ⚠️ le regole tengono `p` entro 48 caratteri: se non ci sta tutto si
          rinuncia prima al cameriere (si vede solo mentre porta), poi al tavolo */
       const w=s.w||"", o=s.o?(","+s.o):"";
@@ -113164,8 +113214,7 @@ const Presenza=(function(){
       /* 🛹 seduto con la tavola accanto: la vedono anche i compagni */
       try{ const rp=(typeof RIDE!=="undefined")?(RIDE.parked||RIDE.on):null; if(rp && (q+",v"+rp.code).length<=48) q+=",v"+rp.code; }catch(e){}
       try{ const rk=(typeof RIDE!=="undefined")?RIDE.racked:null; if(rk && rk.k>=0 && (q+",k"+rk.R.code+rk.k).length<=48) q+=",k"+rk.R.code+rk.k; }catch(e){}
-      { const a=_inAutoCampo(); if(a && (q+a).length<=48) q+=a; }       // 🚗 v616: seduto nella sua auto
-      { const r=_garaCampo(); if(r && (q+r).length<=48) q+=r; }         // 🏁 16 dic: la gara verso il fiume
+      { const r=ia?"":_garaCampo(); if(r && (q+r).length<=48) q+=r; }         // 🏁 16 dic: la gara verso il fiume
       { const g=_gtCampo(); if(g && (q+g).length<=48) q+=g; }           // 🌿 v625: i tavoli del suo gruppo
       { const t=_trenoCampo(); if(t && (q+t).length<=48) q+=t; }        // 🚆 19 dic: sul treno, il posto nella carrozza
       return q; }
@@ -113227,10 +113276,10 @@ const Presenza=(function(){
      stessa auto (tlAutoBuildCar, coi colori della flotta) attorno a lui,
      seduto anche in corsa (vedi _inAuto). */
   /* 🏁 16 dic (Giacomo: «una gara a chi arriva prima»): in autostrada «,r» + o (andata) / b (ritorno) + metri fatti,
-     (decine di metri in base 36), all'arrivo «,roF» / «,rbF» per due minuti. I client vecchi lo ignorano. */
+     (decine di metri in base 36), all'arrivo «,roF» / «,rbF» + ora d'arrivo (24 dic) per due minuti. I client vecchi lo ignorano. */
   function _garaCampo(){ try{ return (typeof rvRaceField==="function")?rvRaceField():""; }catch(e){ return ""; } }
   function racePeers(){ const out=[], now=Date.now();
-    for(const k in peers){ const e=peers[k]; if(!e || !e.race) continue; out.push({ key:k, name:_nomeDi(k)||"A classmate", d:e.race.d, g:e.race.g, age:now-(e.raceT||0) }); }
+    for(const k in peers){ const e=peers[k]; if(!e || !e.race) continue; out.push({ key:k, name:_nomeDi(k)||"A classmate", d:e.race.d, g:(e.rv && e.race.g>=0)?rvPeerProg(e.rv,now):e.race.g, ft:e.race.ft, age:now-(e.raceT||0) }); }
     return out; }
   function _inAutoCampo(){
     try{ if(typeof AUTO!=="undefined" && AUTO.on && AUTO.car && area==="town") return ",a"+({ auto1:1, turbo:2, penny:3, scarlet:4 }[AUTO.fid]||1); }catch(e){}
@@ -113260,7 +113309,7 @@ const Presenza=(function(){
       if(f==="h"){ tel=1; continue; }                                                              // 📱 ha il cellulare
       if(!rv && (mm=/^v([1-9])$/.exec(f))){ rv=+mm[1]; continue; }                                // 🛹🛴 in sella
       if(!rk && (mm=/^k([1-9])([0-9])$/.exec(f))){ rk={ code:+mm[1], k:+mm[2] }; continue; }       // 🅿️ il suo monopattino parcheggiato
-      if(!rc && (mm=/^r([ob])([0-9a-z]{1,3}|F)$/.exec(f))){ rc={ d:mm[1], g:mm[2]==="F"?-1:parseInt(mm[2],36)*10 }; continue; }   // 🏁 la gara verso il fiume
+      if(!rc && (mm=/^r([ob])(?:([0-9a-z]{1,3})|F([0-9a-z]{2})?)$/.exec(f))){ rc={ d:mm[1], g:mm[2]?parseInt(mm[2],36)*10:-1, ft:mm[3]?parseInt(mm[3],36):null }; continue; }   // 🏁 la gara verso il fiume
       if(!au && (mm=/^a([1-4])$/.exec(f))){ au=+mm[1]; continue; }                                  // 🚗 v616: nella sua auto
       if(!gg && (mm=/^g([0-7]{1,4})$/.exec(f))){ gg=mm[1]; continue; }                             // 🌿 v625: i tavoli del suo gruppo
       if(!sq && (mm=/^q([0-9a-z]{5,8})$/.exec(f))){ sq=parseInt(mm[1],36)||0; continue; }            // 16 dic: in fila al salone
@@ -113302,7 +113351,7 @@ const Presenza=(function(){
     const ora=Date.now(), p=_telCampo(_pos()), k=_look();
     const stato=area+"|"+p+"|"+k;
     if(!forza){
-      if(ora-ultimoInvio < 1000/hz()) return false;
+      if(ora-ultimoInvio < 1000/((typeof RIVER!=="undefined" && RIVER.on)?Math.max(1,hz()):hz())) return false;      // 24 dic: in gara almeno un campione al secondo
       if(stato===ultimoStato && ora-ultimoInvio < PRES_BATT) return false;
     }
     ultimoInvio=ora; ultimoStato=stato; nInv++;
@@ -113359,6 +113408,7 @@ const Presenza=(function(){
     e.ride=p.ride||0;                                  // 🛹🛴 skate (1) / monopattino (2)
     e.auto=p.auto||0;                                  // 🚗 v616: Nelson 1 (1) / The Beast (2)
     e.race=p.race||null; if(e.race) e.raceT=ora;       // 🏁 16 dic: la gara verso il fiume
+    try{ e.rv=rvPeerSample(e.rv,p,+v.t||ora,ora); }catch(err){ e.rv=null; }     // 🏁 24 dic
     e.rack=p.rack||null;                               // 🅿️ il suo monopattino nella rastrelliera
     e.sq=p.sq||0;                                      // 16 dic: numero d'arrivo in fila al salone
     e.bmp=p.bmp||null;                                 // 23 dic: alla guida all'autoscontro
@@ -113471,6 +113521,9 @@ const Presenza=(function(){
   }
   function dove(e){
     const t=Math.max(0, Math.min(1,(Date.now()-e.t0)/(e.dur||400)));
+    if(e.rv){ const w=rvPeerPose(e.rv,Date.now()); w.y=e.p0.y+(e.p1.y-e.p0.y)*t; return w; }      // 🏁 24 dic: in autostrada, lungo la strada
+    if(e.auto){ let d=e.p1.r-e.p0.r; d-=2*Math.PI*Math.round(d/(2*Math.PI));                       // 24 dic: in auto il muso gira piano, non a scatti
+      return { x:e.p0.x+(e.p1.x-e.p0.x)*t, z:e.p0.z+(e.p1.z-e.p0.z)*t, y:e.p0.y+(e.p1.y-e.p0.y)*t, r:e.p0.r+d*t }; }
     return { x:e.p0.x+(e.p1.x-e.p0.x)*t, z:e.p0.z+(e.p1.z-e.p0.z)*t,
              y:e.p0.y+(e.p1.y-e.p0.y)*t, r:e.p1.r };
   }
@@ -113922,7 +113975,7 @@ const Presenza=(function(){
          sposta con lui. Senza aggiornarlo qui, un compagno entrato in un
          negozio si porterebbe la targhetta in strada. */
       if(b.label){
-        b.label.area=_zv(e);
+        b.label.area=_zv(e); b.label.race=!!e.rv;
         if(!vis && b.label.ctrl) b.label.ctrl.isVisible=false;
       }
       if(!vis){ if(e.tavola) _sparecchia(e); if(b.sit) _alza(b); if(b.ballo) _fermaBallo(b); if(b.sk) _fermaPassi(b); _inAuto(b,0,null); continue; }
@@ -113985,7 +114038,8 @@ const Presenza=(function(){
      trasmettere un braccio che sale e scende, e non serve — basta sapere
      CHE sta mangiando. */
   function _siedi(b,q,s,ora,e){
-    const V=BABYLON.Vector3, key=[q.x,q.z,q.y,q.r,s.seat,s.gy,s.c?1:0].join("|");
+    /* 24 dic: in auto ci si siede una volta e poi si sposta solo il corpo (prima la posa si rifaceva a ogni fotogramma) */
+    const V=BABYLON.Vector3, inA=!!(e && e.auto), key=inA?["a",e.auto,q.y.toFixed(1),s.seat,s.gy].join("|"):[q.x,q.z,q.y,q.r,s.seat,s.gy,s.c?1:0].join("|");
     if(!b.sit || b.sit.key!==key){
       if(b.sit) _alza(b);
       b.play("Idle"); b.anim="Idle"; b.noPin=false;
@@ -114006,6 +114060,7 @@ const Presenza=(function(){
       if(r.hip) try{ accBagDown(b.meshes, r.hip.add(off), f, s.gy); }catch(err){}      // v306
     }
     const S=b.sit;
+    if(inA){ b.carrier.rotation.y=q.r; S.f.set(Math.sin(q.r),0,Math.cos(q.r)); }
     b.carrier.position.set(q.x+S.off.x, q.y, q.z+S.off.z);
     if(!S.rest) return;
     S.seat=s.seat; S.gy=s.gy;
