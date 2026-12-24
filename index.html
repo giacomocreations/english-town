@@ -66333,6 +66333,7 @@ window.addEventListener("keydown",e=>{ if(__typingNow(e)) return;   // non rubar
   });
 window.addEventListener("keyup",e=>{ if(__typingNow(e)) return; keys[e.key.toLowerCase()]=false; });
 document.addEventListener("focusin",e=>{ if(__typingNow(e)) for(const k in keys) keys[k]=false; });
+window.addEventListener("blur",()=>{ for(const k in keys) keys[k]=false; });      // 24 dic: tasto lasciato in un'altra finestra (Alt+Tab, video): non si cammina da soli
 let stickVec={x:0,y:0}; const stick=document.getElementById("stick"),knob=document.getElementById("knob"); let sid=null;
 stick.addEventListener("touchstart",e=>{ sid=e.changedTouches[0].identifier; sMove(e);
   try{ _dlgOkAdvance(); }catch(err){} },{passive:true});   // toccare la levetta = «vado avanti» sui messaggi col solo OK
@@ -69711,8 +69712,101 @@ const _fkBoot=scene.onBeforeRenderObservable.add(()=>{
    pi.pickInfo: il POINTERTAP arriva lo stesso (provato), il pick no. */
 scene.skipPointerDownPicking=true; scene.skipPointerUpPicking=true; scene.skipPointerMovePicking=true;
 let moveTarget=null, pendingInteract=null, started=false;
+/* =====================================================================
+   👆 TAPGO — CAMMINARE CON UN CLICK (24 dic 2026, Giacomo: «cliccando su
+   una parte del gioco a volte non e' preciso e, dipende come calchi,
+   cammina all'infinito finche' non lo fermi con la tastiera»)
+   ---------------------------------------------------------------------
+   Cause: · il click su un muro, una chioma o un palazzo lontano mandava
+   al punto SOTTO quel pixel, anche a 100 m e dentro l'edificio, e contro il
+   muro si strisciava pianissimo finche' ci si avvicinava di 1 mm a
+   fotogramma; · si andava solo dritti: il primo ostacolo fermava; · ci si
+   fermava 50 cm prima; · il tasto destro e le pressioni lunghe per girare
+   la visuale valevano come click.
+   Ora: _tapSpot trova il punto a terra libero (davanti al muro cliccato),
+   tapRoute fa la strada attorno agli ostacoli (npcPathFind), tapStall ferma
+   sempre chi non avanza. Vale per i click e per ogni moveTarget con
+   pendingInteract o oltre 6 m; gli spostamenti brevi decisi dal gioco
+   (file, casse) restano dritti come prima.
+   ===================================================================== */
+const TAP_FAR=60, TAP_FAR_I=90;      // metri: oltre, il click non muove (un oggetto interattivo puo' stare piu' lontano)
+const TAPGO={ t:null, pts:null, i:0, area:"", best:1e9, still:0, re:0, left:0, idle:false, inter:null, exact:false, pt:0, farT:0, down:null };
+/* il mouse tenuto giu' a lungo e spostato di qualche pixel sta girando la visuale: non e' un click */
+scene.onPrePointerObservable.add(pi=>{ const e=pi.event, T=BABYLON.PointerEventTypes;
+  if(pi.type===T.POINTERDOWN) TAPGO.down={ x:e.clientX, y:e.clientY, t:performance.now(), m:0 };
+  else if(pi.type===T.POINTERMOVE && TAPGO.down && e.buttons) TAPGO.down.m=Math.max(TAPGO.down.m,Math.hypot(e.clientX-TAPGO.down.x,e.clientY-TAPGO.down.y)); });
+function _tapIsLook(e){ if(!e || e.pointerType==="touch") return false; if(e.button) return true;
+  const d=TAPGO.down; return !!d && d.m>3 && performance.now()-d.t>400; }
+/* cosa si vede davvero sotto il mouse: niente palazzi sfumati fra la camera e te, niente veli invisibili */
+function _tapSee(m){ if(!m.isPickable || !m.isVisible || !m.isEnabled() || m===tapMark || m.layerMask===0) return false;
+  if(m.visibility<0.5 && !m.__ground && !m.__cinFloor && !m.__doorTap){ let c=m; while(c){ if(c.__inter) return true; c=c.parent; } return !!m.__hgPick; }
+  return true; }
+function tapTooFar(){ const now=performance.now(); if(now-TAPGO.farT<4000) return; TAPGO.farT=now;
+  toast("\u{1F446} Too far! Click somewhere closer. \u00b7 Troppo lontano: clicca più vicino."); }
+/* dal punto cliccato al punto dove si puo' stare in piedi, o null se e' troppo lontano */
+function _tapSpot(pick){ const p=pick.pickedPoint, m=pick.pickedMesh, P=player.position;
+  if(Math.hypot(p.x-P.x,p.z-P.z)>TAP_FAR) return null;
+  let x=p.x, z=p.z;
+  if(blocked(x,z)){                                                // un muro o un mobile: davanti alla faccia che si vede; un piano, un'aiuola: dalla tua parte
+    let n=null; try{ n=pick.getNormal(true,true); }catch(e){}
+    const c=camera.globalPosition; let nx=n?n.x:0, nz=n?n.z:0, l=Math.hypot(nx,nz);
+    const wall=l>=0.3; if(!wall){ nx=P.x-x; nz=P.z-z; l=Math.hypot(nx,nz)||1; } else if(nx*(c.x-x)+nz*(c.z-z)<0) l=-l;
+    nx/=l; nz/=l;
+    for(let d=wall?0.6:0.15;d<=(wall?2.4:5);d+=0.15) if(!blocked(x+nx*d,z+nz*d)){ x+=nx*d; z+=nz*d; break; } }
+  if(blocked(x,z)){ let b=null, bd=1e9;                              // il posto libero piu' vicino, a parita' dalla tua parte
+    for(let q=0.2;q<=5 && !b;q+=0.2) for(let k=0;k<24;k++){ const a=k*Math.PI/12, u=x+Math.cos(a)*q, v=z+Math.sin(a)*q;
+      if(blocked(u,v)) continue; const d=Math.hypot(u-P.x,v-P.z); if(d<bd){ bd=d; b=[u,v]; } }
+    if(b){ x=b[0]; z=b[1]; } }
+  const v=new BABYLON.Vector3(x,0,z); v.__tap=true; v.__y=(m.__ground||m.__cinFloor)?p.y:P.y; return v; }
+/* linea libera dai solidi? */
+function _tapClear(ax,az,bx,bz){ const n=Math.ceil(Math.hypot(bx-ax,bz-az)/0.2); for(let i=1;i<=n;i++) if(blocked(ax+(bx-ax)*i/n,az+(bz-az)*i/n)) return false; return true; }
+function _tapLen(L){ let d=0, x=player.position.x, z=player.position.z; for(const q of L){ d+=Math.hypot(q.x-x,q.z-z); x=q.x; z=q.z; } return d; }
+/* la strada fino a T: [punti]. npcs=true: si scansano anche le persone ferme (solo dopo essersi fermati contro qualcuno) */
+function _tapPlan(T,inter,npcs){ const P=player.position; let av=null;
+  if(npcs) av=NPCS.filter(n=>n.area===area && n.carrier && !n.__follow && Math.hypot(n.carrier.position.x-P.x,n.carrier.position.z-P.z)<12
+      && Math.hypot(n.carrier.position.x-T.x,n.carrier.position.z-T.z)>0.5).map(n=>{ const p=n.carrier.position; return { x0:p.x-0.1, x1:p.x+0.1, z0:p.z-0.1, z1:p.z+0.1 }; });
+  if(npcs && area==="town") try{ const C=new Set(townOpen()?_trafficCars:[]); for(const k in AUTO_FLEET){ const c=AUTO_FLEET[k].car; if(c && c.tc && c.root.isEnabled()) C.add(c.tc); } if(BUS.built && BUS.tc && BUS.root.isEnabled()) C.add(BUS.tc);
+    C.forEach(c=>{ const p=c.root && c.root.position; if(!p || Math.abs(p.x-P.x)>14 || Math.abs(p.z-P.z)>14) return;
+      const h=c.root.rotation.y-TRAFFIC_YAW, sn=Math.abs(Math.sin(h)), cs=Math.abs(Math.cos(h)), L=c.HL||CRASH_HL, W=c.HW||CRASH_HW, ex=L*sn+W*cs, ez=L*cs+W*sn; av.push({ x0:p.x-ex, x1:p.x+ex, z0:p.z-ez, z1:p.z+ez }); }); }catch(e){}
+  const D=Math.hypot(T.x-P.x,T.z-P.z), go=(x,z,max)=>{ if(!npcs && _tapClear(P.x,P.z,x,z)) return [{ x, z }];
+    const o={ cell:D<25?0.25:0.5, pad:D<25?10:20, avoid:av, max }; if(o.cell<0.5 && AREAS[area] && area!=="town") o.pad=6;
+    let L=null; try{ L=npcPathFind(P.x,P.z,x,z,o); if(!L && !max){ o.cell=0.5; o.pad=area==="town"?40:12; L=npcPathFind(P.x,P.z,x,z,o); } }catch(e){} if(!L) return null;   // siepi e staccionate lunghe: si riprova piu' al largo
+    if(!blocked(x,z)){ if(L.length) L[L.length-1]={ x, z }; else L.push({ x, z }); } return L; };
+  if(inter && blocked(T.x,T.z)){                                    // l'oggetto sta su un mobile o in un muro: il punto libero attorno, a portata, con la strada piu' corta
+    const C=[], R=inter.radius||2; for(const q of [0.6,0.9,1.2,1.6,2.1,2.7,3.2,3.7]){ if(q>R-0.15) break; for(let k=0;k<16;k++){ const a=k*Math.PI/8, x=T.x+Math.cos(a)*q, z=T.z+Math.sin(a)*q; if(!blocked(x,z)) C.push([x,z,Math.hypot(x-P.x,z-P.z)+q*0.5]); } }
+    C.sort((a,b)=>a[2]-b[2]); let best=null, bl=1e9, n=0; const tried=[];
+    for(const c of C){ if(n>=5 || (best && (n>=3 || c[2]>bl))) break; if(tried.some(t=>Math.hypot(t[0]-c[0],t[1]-c[1])<0.8)) continue; tried.push(c); n++;
+      const L=go(c[0],c[1],20000); if(L){ const d=_tapLen(L); if(d<bl){ bl=d; best={ L, c }; } } }
+    if(best) return best.L;
+    if(C.length){ const L=go(C[0][0],C[0][1]); if(L) return L; } }
+  const L=go(T.x,T.z); if(L) return L;
+  TAPGO.re=3; return [{ x:T.x, z:T.z }]; }                            // nessuna strada: dritti finche' si puo', e al primo ostacolo ci si ferma
+/* a ogni fotogramma con un moveTarget: dove andare adesso. null = non e' un percorso, si va dritti come prima */
+function tapRoute(){ const T=moveTarget, G=TAPGO, P=player.position;
+  if(G.t!==T){ const d=Math.hypot(T.x-P.x,T.z-P.z); G.t=T; G.area=area; G.inter=pendingInteract; G.idle=false; G.still=0; G.re=0; G.best=1e9; G.i=0; G.pt=performance.now();
+    G.pts=(T.__tap || pendingInteract || d>6) ? _tapPlan(T,pendingInteract,false) : null;
+    G.left=G.pts?_tapLen(G.pts)/1.2+6:0; }
+  if(!G.pts) return null;
+  /* la persona cliccata si e' spostata: la si segue */
+  if(pendingInteract){ const w=typeof pendingInteract.pos==="function"?pendingInteract.pos():pendingInteract.pos;
+    if(w && Math.hypot(w.x-T.x,w.z-T.z)>0.6 && performance.now()-G.pt>600){ T.x=w.x; T.z=w.z; G.pts=_tapPlan(T,pendingInteract,false); G.i=0; G.best=1e9; G.pt=performance.now(); } }
+  while(G.i<G.pts.length-1 && Math.hypot(G.pts[G.i].x-P.x,G.pts[G.i].z-P.z)<(RIDE.on?0.4:0.06)){ G.i++; G.best=1e9; }
+  return G.pts[G.i]; }
+/* dopo il passo: true = ci si ferma qui (nessun progresso, o ci si mette troppo) */
+function tapStall(q){ const G=TAPGO, P=player.position, dt=Math.min(0.1,(engine.getDeltaTime()||16)/1000), d=Math.hypot(q.x-P.x,q.z-P.z);
+  if((G.left-=dt)<0 || G.area!==area) return true;
+  if(d<G.best-0.02){ G.best=d; G.still=0; G.idle=false; return false; }
+  if(!G.still && !RIDE.on && G.pts.length<60){                       // uno spigolo che sporge di pochi centimetri nel passaggio stretto: un passetto di lato e si passa
+    const ux=(q.x-P.x)/(d||1), uz=(q.z-P.z)/(d||1); if(d>0.3 && blocked(P.x+ux*0.15,P.z+uz*0.15)) out:
+      for(const o of [0.08,0.16,0.24,0.32]) for(const k of [o,-o]){ const x=P.x+uz*k, z=P.z-ux*k;
+        if(!blocked(x,z) && !blocked(x+ux*0.15,z+uz*0.15) && !blocked(x+ux*0.3,z+uz*0.3)){ G.pts.splice(G.i,0,{ x, z },{ x:x+ux*0.3, z:z+uz*0.3 }); G.best=1e9; G.still=dt; return false; } } }
+  G.still+=dt; if(G.still>0.2) G.idle=true;                         // fermo davanti a qualcuno o a un'auto: le gambe non marciano sul posto
+  if(G.still<0.7 || performance.now()-AVD.gT<=250) return false;
+  if(++G.re>3) return true;
+  G.still=0; G.best=1e9; G.i=0; G.pts=_tapPlan(moveTarget,pendingInteract,true); return false; }
 scene.onPointerObservable.add(pi=>{
   if(pi.type!==BABYLON.PointerEventTypes.POINTERTAP||!started) return;
+  if(_tapIsLook(pi.event)) return;       // 24 dic: tasto destro o pressione per girare la visuale
   if(typeof SHOW!=="undefined" && SHOW.seated) return;
   if((typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride||RVA.ride))))){ try{ _dlgOkAdvance(); }catch(e){} return; }   // v500: in volo / in auto il clic non fa camminare
   if(performance.now()-(window._dlgOutAt||0)<400) return;      // 23 dic: questo tocco ha appena chiuso o mandato avanti una finestra
@@ -69720,10 +69814,10 @@ scene.onPointerObservable.add(pi=>{
     try{ _dlgOkAdvance(); }catch(e){}                          // ...ma un messaggio con il solo OK va avanti (vedi okSolo)
     return; }
   if(typeof RV_FIT!=="undefined" && RV_FIT.on){ rvFitTapHint(); return; }   // 23 dic: durante il workout un tocco (per girare la visuale) non fa scendere dall'attrezzo
-  const pick=scene.pick(scene.pointerX,scene.pointerY);
+  const pick=scene.pick(scene.pointerX,scene.pointerY,_tapSee);
   const doorTap=maxD=>{ try{ const p2=scene.pick(scene.pointerX,scene.pointerY,m=>m.__doorTap===true && m.isEnabled() && !!m.__inter && m.__inter.enabled && m.__inter.area===area);
       if(p2 && p2.hit && p2.distance<=maxD) return p2.pickedMesh.__inter; }catch(e){} return null; };
-  if(!pick.hit||!pick.pickedPoint){ const dI=doorTap(1e9); if(!dI) return;   // v699: niente sotto il dito, ma una porta si'
+  if(!pick.hit||!pick.pickedPoint){ const dI=doorTap(TAP_FAR_I); if(!dI){ if(moveTarget){ moveTarget=null; pendingInteract=null; tapMark.setEnabled(false); } return; }   // 24 dic: un click sul cielo ferma chi sta camminando   // v699: niente sotto il dito, ma una porta si'
     const w=typeof dI.pos==="function"?dI.pos():dI.pos; interSelId=interKeyOf(dI); _promptHtml=""; tapMark.setEnabled(false);
     if(w && Math.hypot(player.position.x-w.x, player.position.z-w.z) < dI.radius){ moveTarget=null; pendingInteract=null; dI.interact(); return; }
     if(w){ moveTarget=w.clone(); pendingInteract=dI; } return; }
@@ -69765,10 +69859,12 @@ scene.onPointerObservable.add(pi=>{
        il clic vale subito anche da piu' lontano del raggio del P */
     if(inter.tapAny || Math.hypot(player.position.x-w.x, player.position.z-w.z) < inter.radius){
       moveTarget=null; pendingInteract=null; inter.interact(); return; }
+    if(Math.hypot(player.position.x-w.x, player.position.z-w.z)>TAP_FAR_I){ moveTarget=null; pendingInteract=null; tapTooFar(); return; }
     moveTarget=w.clone(); pendingInteract=inter;
     return; }
-  const p=pick.pickedPoint; moveTarget=new BABYLON.Vector3(p.x,0,p.z); pendingInteract=null;
-  tapMark.position.set(p.x,0.06,p.z); tapMark.setEnabled(true);
+  const sp=_tapSpot(pick); pendingInteract=null;
+  if(!sp){ moveTarget=null; tapMark.setEnabled(false); tapTooFar(); return; }
+  moveTarget=sp; tapMark.position.set(sp.x,sp.__y+0.06,sp.z); tapMark.setEnabled(true);
 });
 
 function clampArea(){
@@ -70978,16 +71074,20 @@ scene.registerBeforeRender(()=>{
     kbMove=move(mx/len,mz/len, _spd());
     if(RIDE.on){ RIDE.dir={x:mx/len,z:mz/len}; RIDE.coast=kbMove; if(!kbMove) RIDE.v=0; } }
   else if(moveTarget){ const dx=moveTarget.x-player.position.x,dz=moveTarget.z-player.position.z,d=Math.hypot(dx,dz);
-    const stop=pendingInteract?(pendingInteract.radius-0.6):0.5;
-    if(d<=Math.max(stop,0.5)){ moveTarget=null; tapMark.setEnabled(false);
+    const _q=tapRoute(), stop=pendingInteract?(pendingInteract.radius-0.6):0.5;   // 24 dic: _q = la prossima tappa della strada (vedi TAPGO)
+    if(d<=((_q && !pendingInteract && !RIDE.on)?0.08:Math.max(stop,0.5))){ moveTarget=null; tapMark.setEnabled(false);
       if(pendingInteract){ const pp=pendingInteract; pendingInteract=null; pp.interact(); } }
-    else { tgtMove=true; RIDE.coast=false; RIDE.inpT=performance.now(); RIDE.dir={x:dx/d,z:dz/d}; move(dx/d,dz/d, _spd());
-      const nd=Math.hypot(moveTarget.x-player.position.x,moveTarget.z-player.position.z);
+    else { tgtMove=true; RIDE.coast=false; RIDE.inpT=performance.now();
+      const gx=_q?_q.x-player.position.x:dx, gz=_q?_q.z-player.position.z:dz, gd=Math.hypot(gx,gz)||1e-6;
+      RIDE.dir={x:gx/gd,z:gz/gd}; move(gx/gd,gz/gd, _q?Math.max(0.005,Math.min(_spd(),gd)):_spd());
+      const nd=moveTarget?Math.hypot(moveTarget.x-player.position.x,moveTarget.z-player.position.z):0;
       // stesso scivolamento di move() (permette di passare in spazi stretti tra
       // ostacoli, come W) ma ci si ferma nello STESSO frame in cui quello
       // scivolamento smette di avvicinare davvero al bersaglio: niente inseguimento
       // del bordo di un ostacolo per piu' di un frame senza progresso reale.
-      if(nd>=d-0.001 && performance.now()-AVD.gT>250){ moveTarget=null; tapMark.setEnabled(false); tgtMove=false;   // 23 dic: se chi e' in fila si sta spostando, si aspetta che abbia finito
+      if(!moveTarget) tgtMove=false;
+      else if(_q ? (tapStall(_q) || (TAPGO.i===TAPGO.pts.length-1 && Math.hypot(TAPGO.pts[TAPGO.i].x-player.position.x,TAPGO.pts[TAPGO.i].z-player.position.z)<0.07))
+             : (nd>=d-0.001 && performance.now()-AVD.gT>250)){ moveTarget=null; tapMark.setEnabled(false); tgtMove=false;   // 23 dic: se chi e' in fila si sta spostando, si aspetta che abbia finito
         /* v310: fermati da un ostacolo (il bersaglio sta dentro un mobile, un
            bancone, una rastrelliera)? Se l'oggetto cliccato e' comunque a
            portata della E, il clic vale lo stesso. Prima si restava li' e
@@ -71006,7 +71106,7 @@ scene.registerBeforeRender(()=>{
   /* 💃 chi balla e poi cammina smette di ballare (vedi PDANCE) */
   if(PDANCE.on && (kbMove||moveTarget)) danceStop();
   if(!FK.aim) playAvatarAnim(RIDE.on ? IDLE_ANIM      // in sella le gambe stanno ferme: va la tavola (⚽ in mira decide la punizione)
-    : (POS_GO.walk&&POS_GO.walk.on) ? "Walk" : (kbMove||moveTarget) ? (running&&(kbMove||tgtMove)?"Run":"Walk") : (PDANCE.on?PDANCE.anim:((typeof RV_FIT!=="undefined"&&RV_FIT.on)?RV_FIT.anim:(_cyMeGes()?"Interact":IDLE_ANIM))));   // 🎤 v545: rappa nel cypher
+    : (POS_GO.walk&&POS_GO.walk.on) ? "Walk" : (kbMove||(moveTarget&&!(tgtMove&&TAPGO.pts&&TAPGO.t===moveTarget&&TAPGO.idle))) ? (running&&(kbMove||tgtMove)?"Run":"Walk") : (PDANCE.on?PDANCE.anim:((typeof RV_FIT!=="undefined"&&RV_FIT.on)?RV_FIT.anim:(_cyMeGes()?"Interact":IDLE_ANIM))));   // 🎤 v545: rappa nel cypher
   // CINEMA: l\u0027avatar segue il dislivello (sale sulle gradinate, non sprofonda)
   if(area==="cinema"){
     _gTmp.set(player.position.x, player.position.y+8, player.position.z);
@@ -111445,7 +111545,7 @@ function gemResume(g){
   const B=g.__bumpInfo; g.__bumpInfo=null; if(!B) return;
   try{ if(B.ride && RIDE.on && RIDE.on.id===B.ride.id && B.ride.v>0.05){
     RIDE.v=B.ride.v; if(B.ride.dir) RIDE.dir={ x:B.ride.dir.x, z:B.ride.dir.z }; RIDE.coast=true; RIDE.inpT=performance.now(); } }catch(e){}
-  try{ if(B.mt && area==="town" && Math.hypot(B.mt.x-player.position.x,B.mt.z-player.position.z)>0.8) moveTarget=B.mt; }catch(e){}
+  try{ if(B.mt && area==="town" && Math.hypot(B.mt.x-player.position.x,B.mt.z-player.position.z)>0.8){ B.mt.__tap=true; moveTarget=B.mt; } }catch(e){}
 }
 /* Raccolta. `discovered` = era la scheda di scoperta, non una risposta:
    vale meno in stelle, ma vale — guardarlo bene E' il lavoro, quel giro. */
