@@ -70231,7 +70231,7 @@ const Needs={
   alert(en,it,ic){
     let el=document.getElementById("needs-alert");
     if(!el){ el=document.createElement("div"); el.id="needs-alert"; document.body.appendChild(el); }
-    const tone=/thirst|drink|parched|refresh|spot|dry/i.test(en)?"drink":/tired|exhaust|knackered|worn|legs|rest|breath|run any|sleep|bed|yawn|eyes|late|nap/i.test(en)?"tired"
+    const tone=/^Level down/.test(en)?"food":/^Level up/.test(en)?"ok":/thirst|drink|parched|refresh|spot|dry/i.test(en)?"drink":/tired|exhaust|knackered|worn|legs|rest|breath|run any|sleep|bed|yawn|eyes|late|nap/i.test(en)?"tired"
       :/hungry|starv|famish|stomach|horse|ravenous|peckish|eat|empty/i.test(en)?"food":"ok";
     el.className="na-"+tone;
     el.innerHTML='<div class="na-en">'+(ic?'<span class="na-ic">'+ic+'</span> ':'')+_escHtml(en)+'</div><div class="na-it">'+_escHtml(it)+'</div>';
@@ -70655,38 +70655,65 @@ const FIT_LV=[ { min:0,  en:"Couch potato", it:"Pantofolaio (modo di dire: «pat
   { min:55, en:"Fit",       it:"In forma",     ic:"\u{1F3C3}", col:"#2f7fd4", run:0.06, ease:0.84 },
   { min:75, en:"Super fit", it:"In super forma", ic:"\u{1F3C6}", col:"#d99a1c", run:0.10, ease:0.75 } ];
 const FIT_DAY=15, FIT_STARS=[0,0,3,5,8];
+/* 24 dic (Giacomo: «se un alunno impigrisce il livello di fitness scende giusto?»): un giorno in cui si e' giocato
+   almeno FIT_PLAY secondi facendo meno di FIT_LAZY punti di movimento (3 = circa 900 m a piedi, 450 di corsa o un
+   minuto di ballo) e' un giorno pigro: -2. Una visita piu' breve vale come un'assenza: -1 (senno' entrare un momento
+   costerebbe piu' che non entrare). I giorni in mezzo, senza gioco: -1 l'uno, al massimo 10. Il conto e' a giorni di
+   calendario, quindi lo stesso giorno non si paga due volte. */
+const FIT_LAZY=3, FIT_PLAY=300;
 const Fit={
-  f:12, n:50, day:"", td:null, loaded:false, lv:-1, last:null, saveT:0, kicks:null,
+  f:12, n:50, day:"", td:null, loaded:false, lv:-1, last:null, saveT:0, kicks:null, js:"", t0:0, g0:0,
   today(){ const d=new Date(); return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate(); },
-  blank(){ return { g:0, gn:0, w:0, r:0, k:0, s:0, x:{}, dn:0, fk:0, h:0, j:0 }; },
-  load(){ this.loaded=true; let d=null; try{ d=Sync.get("et_fit",null); }catch(e){}
+  blank(){ return { g:0, gn:0, w:0, r:0, k:0, s:0, x:{}, dn:0, fk:0, h:0, j:0, pl:0 }; },
+  /* quanto si perde passando dal giorno `day` (col suo td) a oggi */
+  lost(day,td){ const u=x=>{ const a=String(x||"").split("-"); return Date.UTC(+a[0],a[1]-1,+a[2])/86400000; }, n=Math.round(u(this.today())-u(day)); if(!(n>0)) return 0;
+    const v=(!td || td.pl===undefined || (td.g||0)>=FIT_LAZY)?0:td.pl>=FIT_PLAY?2:1;       // pl manca nei salvataggi di prima: non si conta
+    return v+Math.min(10,n-1); },
+  /* e' arrivato dal cloud un salvataggio piu' nuovo (un altro computer): si riparte da quello */
+  resync(){ if(!this.loaded) return; let d=null; try{ d=Sync.get("et_fit",null); }catch(e){} if(!d || JSON.stringify(d)===this.js) return;
+    const g=Math.max(0,this.td.g-this.g0); this.load(); this.gain(g); },                    // piu' quello fatto mentre il cloud arrivava
+  /* il cloud si legge DOPO l'ingresso: finche' non ha risposto non si scrive, senno' su un computer mai usato i valori
+     di partenza (o una copia vecchia) sarebbero «l'ultimo scritto» e cancellerebbero i livelli veri. Senza rete, dopo
+     un minuto si salva sul dispositivo, ma solo se una copia c'era gia'. */
+  ready(){ try{ if(!Student.code || Student.ospite || Student.teacher || Sincro.pronti) return true; }catch(e){ return true; } return !!this.js && performance.now()-this.t0>60000; },
+  load(){ this.loaded=true; this.t0=performance.now(); this.js=""; let d=null; try{ d=Sync.get("et_fit",null); }catch(e){}
     this.day=this.today(); this.td=this.blank();
     if(d && typeof d.f==="number"){ this.f=Math.max(0,Math.min(100,d.f)); this.n=Math.max(0,Math.min(100,+d.n||0));
-      if(d.day===this.day && d.td) this.td=Object.assign(this.blank(),d.td);
-      else if(d.t){ const gg=Math.floor((Date.now()-d.t)/86400000); if(gg>1) this.f=Math.max(0,this.f-Math.min(10,gg-1)); } }
-    this.lv=this.level(); },
-  save(force){ if(!this.loaded) return; const now=performance.now(); if(!force && now<this.saveT) return; this.saveT=now+45000;
-    const r1=v=>Math.round(v*10)/10, t=this.td; try{ Sync.set("et_fit",{ f:r1(this.f), n:r1(this.n), day:this.day, t:Date.now(),
-      td:{ g:r1(t.g), gn:r1(t.gn), w:Math.round(t.w), r:Math.round(t.r), k:Math.round(t.k), s:Math.round(t.s), x:t.x, dn:Math.round(t.dn), fk:t.fk, h:t.h, j:t.j } }); }catch(e){} },
+      this.lv=(d.lv>=0 && d.lv<FIT_LV.length)?d.lv|0:this.level();                 // il livello di allora: se nel frattempo si e' sceso, check() lo dice
+      if(d.day===this.day){ if(d.td) this.td=Object.assign(this.blank(),d.td); }
+      else if(d.day) this.f=Math.max(0,this.f-this.lost(d.day,d.td));
+      this.js=JSON.stringify(d); this.check("move",6000); }
+    else this.lv=this.level();
+    this.g0=this.td.g; },
+  save(force){ if(!this.loaded || !this.ready()) return; const now=performance.now(); if(!force && now<this.saveT) return; this.saveT=now+45000;
+    const r1=v=>Math.round(v*10)/10, t=this.td; try{ const o={ f:r1(this.f), n:r1(this.n), lv:this.lv, day:this.day, t:Date.now(),
+      td:{ g:r1(t.g), gn:r1(t.gn), w:Math.round(t.w), r:Math.round(t.r), k:Math.round(t.k), s:Math.round(t.s), x:t.x, dn:Math.round(t.dn), fk:t.fk, h:t.h, j:t.j, pl:Math.round(t.pl) } };
+      /* fermi non si riscrive: un computer lasciato acceso non deve vincere su quello dove si sta giocando */
+      let p=null; try{ p=JSON.parse(this.js); }catch(e){} if(p && JSON.stringify(Object.assign(p,{ t:0 }))===JSON.stringify(Object.assign({},o,{ t:0 }))) return;
+      this.js=JSON.stringify(o); Sync.set("et_fit",o); }catch(e){} },
   score(){ return 0.6*this.f+0.4*this.n; },
   level(){ const s=this.score(); let i=0; FIT_LV.forEach((L,k)=>{ if(s>=L.min) i=k; }); return i; },
   L(){ return FIT_LV[Math.max(0,this.lv)]; },
   run(){ return this.loaded?(this.L().run||0):0; },
   ease(){ return this.loaded?(this.L().ease||1):1; },
   gain(p){ if(!(p>0)) return; const q=Math.min(p,Math.max(0,FIT_DAY-this.td.g)); this.td.g+=q; this.f=Math.min(100,this.f+q); this.check(); },
-  check(){ const l=this.level(); if(l===this.lv) return; const up=l>this.lv;
+  check(why,wait){ const l=this.level(); if(l===this.lv) return; const up=l>this.lv;
     if(!up && this.score()>FIT_LV[this.lv].min-2) return;                     // niente altalena sul confine
-    this.lv=l; this.save(true); const L=FIT_LV[l]; if(!up) return;
-    const say=()=>{ if((typeof _dlgOpen==="function" && _dlgOpen()) || (typeof RV_FIT!=="undefined" && RV_FIT.on) || Needs.questOn()){ setTimeout(say,2500); return; }
+    this.lv=l; this.save(true); const L=FIT_LV[l], nm=(l<2?"a ":"")+L.en.toLowerCase();
+    const say=()=>{ if(!up && this.lv!==l) return;                              // intanto e' cambiato di nuovo
+      if((!up && !this.ready()) || (typeof _dlgOpen==="function" && _dlgOpen()) || (typeof RV_FIT!=="undefined" && RV_FIT.on) || Needs.questOn()){ setTimeout(say,2500); return; }
+      if(!up){ const fd=why==="food"; Needs.say("Level down! You're "+nm+" now. You should "+(fd?"eat healthier food!":"move more!"),
+        "Sei sceso al livello "+(l+1)+" di 5: "+L.it.replace(/ \(.*/,"")+(fd?". Dovresti mangiare cibo più sano":". Dovresti muoverti di più: cammina, corri, balla"),L.ic); return; }
       let got=0; try{ if(FIT_STARS[l]) got=Stars.award("fit:lv"+l,FIT_STARS[l],"fitness"); }catch(e){} try{ SFX.correct(); }catch(e){}
-      Needs.say("Level up! You're "+(l===1?"a beginner":L.en.toLowerCase())+" now!","Livello "+(l+1)+" di 5: "+L.it.replace(/ \(.*/,"")+(L.run?". Corri più veloce e ti stanchi meno":"")+(got?"  ⭐ +"+got:""),L.ic); };
-    setTimeout(say,1200); },
+      Needs.say("Level up! You're "+nm+" now!","Livello "+(l+1)+" di 5: "+L.it.replace(/ \(.*/,"")+(L.run?". Corri più veloce e ti stanchi meno":"")+(got?"  ⭐ +"+got:""),L.ic); };
+    setTimeout(say,wait||1200); },
   /* un boccone o un sorso (da Needs.eat): h = 1 sano, -1 spazzatura, niente = cosi' cosi' */
-  food(h,k){ if(!this.loaded) return; let p=h>0?5*k:h<0?-4*k:0.8*k; if(p>0){ p=Math.min(p,Math.max(0,20-this.td.gn)); this.td.gn+=p; } this.n=Math.max(0,Math.min(100,this.n+p)); this.check(); },
+  food(h,k){ if(!this.loaded) return; let p=h>0?5*k:h<0?-4*k:0.8*k; if(p>0){ p=Math.min(p,Math.max(0,20-this.td.gn)); this.td.gn+=p; } this.n=Math.max(0,Math.min(100,this.n+p)); this.check(h<0?"food":"move"); },
   meal(h,j){ if(!this.loaded) return; if(h>j && h>0) this.td.h++; else if(j>0) this.td.j++; this.save(true); },
   /* un esercizio in palestra (gymStop, rvFitStop): secondi veri, piu' un premio se la serie e' completa */
   sport(ex,secs,done){ if(!this.loaded || !(secs>0)) return; this.td.s+=secs; if(done) this.td.x[ex]=(this.td.x[ex]||0)+1; this.gain(secs/9+(done?0.6:0)); this.save(true); },
-  tick(){ if(!this.loaded) this.load(); if(this.day!==this.today()){ this.save(true); this.day=this.today(); this.td=this.blank(); }
+  tick(){ if(!this.loaded) this.load(); if(this.day!==this.today()){ this.f=Math.max(0,this.f-this.lost(this.day,this.td)); this.day=this.today(); this.td=this.blank(); this.check("move"); this.save(true); }   // mezzanotte a gioco aperto
+    if(this.td.pl<FIT_PLAY) this.td.pl=Math.min(FIT_PLAY,this.td.pl+Math.min(0.5,(engine.getDeltaTime()||16)/1000));
     const p=player.position, l=this.last, dt=Math.min(0.5,(engine.getDeltaTime()||16)/1000); this.last={ x:p.x, z:p.z }; if(!l) return;
     let d=Math.hypot(p.x-l.x,p.z-l.z); if(d>4) d=0;
     try{ if((typeof SKY!=="undefined" && SKY.on) || AUTO.on || BUS.ride || TRN.ride || RV_FIT.on) d=0; }catch(e){}
@@ -70704,7 +70731,7 @@ const Fit={
     if(act<30) o.push(riv?["You should try the outdoor gym at Riverside.","Dovresti provare la palestra all'aperto di Riverside."]:["You should dance or play football. It's fun!","Dovresti ballare o giocare a calcio: è divertente!"]);
     if(!o.length) o.push(["You're doing great! Keep it up!","Stai andando alla grande! Continua così!"]);
     return o; },
-  open(){ if(!this.loaded) return; const t=this.td, s=this.score(), li=this.level(), L=FIT_LV[li], nx=FIT_LV[li+1], km=m=>m>=1000?(m/1000).toFixed(1)+" km":Math.round(m)+" metres", tm=x=>x>=90?Math.round(x/60)+" minutes":Math.round(x)+" seconds", times=n=>n===1?"once":n===2?"twice":n+" times";
+  open(){ if(!this.loaded) return; const t=this.td, s=this.score(), li=this.lv, L=FIT_LV[li], nx=FIT_LV[li+1], km=m=>m>=1000?(m/1000).toFixed(1)+" km":Math.round(m)+" metres", tm=x=>x>=90?Math.round(x/60)+" minutes":Math.round(x)+" seconds", times=n=>n===1?"once":n===2?"twice":n+" times";
     const did=[]; if(t.w>=20) did.push(["\u{1F6B6}","You walked "+km(t.w)+"."]); if(t.r>=20) did.push(["\u{1F3C3}","You ran "+km(t.r)+"."]); if(t.k>=20) did.push(["\u{1F6F9}","You rode your skateboard for "+km(t.k)+"."]);
     if(t.s>=5) did.push(["\u{1F3CB}️","You worked out for "+tm(t.s)+"."]); if(t.dn>=5) did.push(["\u{1F483}","You danced for "+tm(t.dn)+"."]); if(t.fk) did.push(["⚽","You took "+t.fk+" free kick"+(t.fk>1?"s":"")+"."]);
     if(t.h) did.push(["\u{1F957}","You had healthy food "+times(t.h)+"."]); if(t.j) did.push(["\u{1F35F}","You had junk food "+times(t.j)+"."]);
@@ -70715,7 +70742,7 @@ const Fit={
         +bar("\u{1F4AA}","Fitness","quanto ti muovi",this.f,"#2f7fd4")+bar("\u{1F957}","Diet","come mangi",this.n,"#3c9a4b")
         +'<h4>Today · Oggi</h4>'+(did.length?'<ul>'+did.map(x=>'<li>'+x[0]+' '+x[1]+'</li>').join("")+'</ul>':'<p>You didn\'t do any exercise today. Let\'s start! <i>Oggi non ti sei ancora mosso: cominciamo!</i></p>')
         +'<h4>Advice · Consigli</h4>'+this.tips().map(x=>'<p>\u{1F4A1} '+x[0]+' <i>'+x[1]+'</i></p>').join("")
-        +'<p class="ft-nt">\u{1F6B6} walk · \u{1F3C3} run · \u{1F6F9} skate · \u{1F3CB}️ work out · \u{1F483} dance · ⚽ football · \u{1F34E} healthy food. <i>Tutto conta, un po\' ogni giorno. '+(L.run?"Al tuo livello corri più veloce e ti stanchi meno.":"Dal livello 3 corri più veloce e ti stanchi meno.")+'</i></p></div>',
+        +'<p class="ft-nt">\u{1F6B6} walk · \u{1F3C3} run · \u{1F6F9} skate · \u{1F3CB}️ work out · \u{1F483} dance · ⚽ football · \u{1F34E} healthy food. <i>Tutto conta, un po\' ogni giorno: se giochi e ti muovi poco, la barra Fitness scende di 2 punti. '+(L.run?"Al tuo livello corri più veloce e ti stanchi meno.":"Dal livello 3 corri più veloce e ti stanchi meno.")+'</i></p></div>',
       buttons:[{ label:"OK!", cls:"primary" },{ label:"⚡ Energy, food, drink", cls:"ghost", act:()=>setTimeout(()=>Needs.help(),60) }] }); }
 };
 try{ addEventListener("pagehide",()=>{ try{ Fit.save(true); }catch(e){} }); }catch(e){}
@@ -73825,6 +73852,7 @@ const Sincro=(function(){
     try{ checkFragments(false); }catch(e){}
     try{ photoCheckUnlocks(false); }catch(e){}
     try{ syncLook(); }catch(e){}
+    try{ Fit.resync(); }catch(e){}      // ❤️ 24 dic: la forma guadagnata su un altro computer
   }
   /* ============================================================================
      RITENTATIVO DELLA SESSIONE.
