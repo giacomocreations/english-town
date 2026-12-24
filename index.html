@@ -1508,7 +1508,7 @@
   <span><b>H</b> hide</span>
 </div>
 <div id="needs" title="Health · Energy · Sleep · Food · Drink"><div class="nd-row nd-h"><span>❤️<small>1</small></span><i><b></b></i></div><div class="nd-row nd-e"><span>⚡</span><i><b></b></i></div><div class="nd-row nd-s"><span>💤</span><i><b></b></i></div><div class="nd-row nd-f"><span>🍔</span><i><b></b></i></div><div class="nd-row nd-d"><span>💧</span><i><b></b></i></div><em>⏸</em></div>
-<button id="star-btn" title="Explorer's Diary"><span>⭐</span><span id="star-n">0</span><span id="money-n" title="My money · il tuo portafoglio">£50.00</span><i id="money-fx"></i></button>
+<button id="star-btn" title="Explorer's Diary"><span>⭐</span><span id="star-n">0</span><span id="money-n" title="My money · il tuo portafoglio">£50.00</span><span id="money-c" title="Cash · i contanti che hai con te" style="display:none"></span><i id="money-fx"></i></button>
 <div id="fade"></div>
 <div id="diary-ov">
   <div id="diary-card">
@@ -13292,6 +13292,7 @@ function buildPedestrians(){
   try{ buildDiner(); }catch(e){ console.warn("[diner]",e); }   // v288: il diner nel lotto a sud di Home
   try{ buildGreenTableOutside(); }catch(e){ console.warn("[green table]",e); }   // 🌿 v621: il ristorante raffinato nel New District
   try{ hshOutside(); }catch(e){ console.warn("[home shop]",e); }   // 🏠 24 dic: Home Sweet Home, accanto al Green Table
+  try{ atmBuild(); }catch(e){ console.warn("[atm]",e); }   // 🏧 24 dic: i bancomat
   halloweenDiner();   // v331: solo nei giorni di HALLOWEEN.on
   /* v594: la citta' e' pronta (edifici, café, diner): il Natale si accende se e' stagione */
   try{ XMAS.pronto=true; XMAS.sync(); }catch(e){ console.warn("[natale]",e); }
@@ -33030,16 +33031,32 @@ const Wallet=(function(){
   /* uscite: false = non bastano i soldi, e non si scala niente.
      ⚠️ Chi chiama dentro una QUEST non passa di qui: la quest non si
      blocca mai per i soldi (la paga la quest, o e' gratis). */
-  function spend(p,what){ p=Math.round(p||0); if(p<=0) return true;
+  function spend(p,what,hold){ p=Math.round(p||0); if(p<=0) return true;
     if(p>balance()) return false;
-    _bump("spend",p); _log(-p,what,"out"); _hud(-p); return true; }
+    _bump("spend",p); if(!hold) fixCash(); _log(-p,what,"out"); _hud(-p); return true; }   // hold: moneyPay mette a posto i contanti quando ha finito
+  /* 🏧 24 dic 2026: I CONTANTI sono la parte del saldo prelevata al bancomat, a pezzi veri { 2000:1, 50:3 }.
+     Due contatori che crescono soltanto, per dispositivo e per taglio (ci = entrati nel borsello, co = usciti):
+     si fondono col massimo come gli altri, e il saldo non li guarda nemmeno. Carta = saldo - contanti. */
+  function cash(){ const w=_all()[K]||{}, o={};
+    CASH_V.forEach(function(v){ let n=0; [["ci",1],["co",-1]].forEach(function(q){ const b=w[q[0]]||{}; Object.keys(b).forEach(function(d){ n+=q[1]*(Number((b[d]||{})["p"+v])||0); }); }); if(n>0) o[v]=Math.round(n); });
+    return o; }
+  function cashTotal(){ return cashSum(cash()); }
+  function card(){ return Math.max(0,balance()-cashTotal()); }
+  function moveCash(add,rem,what,p){
+    const a=_all(), w=Object.assign({}, a[K]||{}), d=_dev(), have=cash();
+    [["ci",add],["co",rem]].forEach(function(q){ if(!q[1]) return; const b=Object.assign({}, w[q[0]]||{}), m=Object.assign({}, b[d]||{});
+      CASH_V.forEach(function(v){ let n=Math.round(q[1][v]||0); if(q[0]==="co") n=Math.min(n,(have[v]||0)+((add&&add[v])||0)); if(n>0) m["p"+v]=(Number(m["p"+v])||0)+n; });
+      b[d]=m; w[q[0]]=b; });
+    a[K]=w; Sync.set("et_progress",a); if(what) _log(Math.round(p||0),what,"atm"); _hud(0); }
+  /* mai piu' contanti che saldo (la multa del treno, una versione vecchia del gioco che ha speso): si toglie il di piu' */
+  function fixCash(){ const m=cash(), x=cashSum(m)-balance(); if(x<=0) return; const r=cashSuggest(m,x); moveCash(cashMake(cashSum(r)-x),r); }
   /* il docente collauda gli acquisti come un alunno: niente regali, ma il
      portafoglio si ricarica quando vuole */
   function topUp(){ let prof=false; try{ prof=lookProf(); }catch(e){}
     if(!prof) return 0;
     _bump("top",WALLET_TOPUP); _log(WALLET_TOPUP,"Teacher top-up","top"); _hud(WALLET_TOPUP); return WALLET_TOPUP; }
   function _hud(delta){ try{ refreshMoneyHud(delta); }catch(e){} }
-  return { balance, earned, spent, topups, jobEarned, earn, fromStars, canPay, spend, topUp, log, state, migrate, starMoney, adjusted };
+  return { balance, earned, spent, topups, jobEarned, earn, fromStars, canPay, spend, topUp, log, state, migrate, starMoney, adjusted, cash, cashTotal, card, moveCash, fixCash };
 })();
 
 /* 💷 17 dic 2026 (Giacomo): i soldi arrivano SOLO dal lavoro. Una volta per account
@@ -33671,6 +33688,8 @@ function refreshMoneyHud(delta){
   const m=document.getElementById("money-n"); if(!m) return;
   let bal=WALLET_START; try{ bal=Wallet.balance(); }catch(e){}
   m.textContent=gbp(bal);
+  /* 🏧 quanti di questi sono in contanti (solo se ne hai) */
+  const cn=document.getElementById("money-c"); if(cn){ let c=0; try{ c=Math.min(bal,Wallet.cashTotal()); }catch(e){} cn.textContent=c>0?"\u{1F45B} "+gbp(c):""; cn.style.display=c>0?"":"none"; }
   const fx=document.getElementById("money-fx");
   if(fx && delta){ fx.textContent=(delta>0?"+":"\u2212")+_gbpShort(delta);
     fx.classList.toggle("neg", delta<0); fx.classList.remove("go"); void fx.offsetWidth; fx.classList.add("go"); }
@@ -37048,8 +37067,9 @@ function shopReceiptHtml(title,sub,rows,tot,res){      // 💷 res: come si e' p
    mostralo. Scontrino con totale, contanti, resto, saldo»).
    Si chiama DOPO il «cash or card?» che ogni negozio fa a modo suo:
      · carta    -> si paga e basta;
-     · contanti -> si sceglie la banconota da dare (le giuste e una che non
-       basta: «That's not enough!»), chi vende dice il resto a voce.
+     · contanti -> 24 dic: si danno le banconote e le monete che si hanno
+       davvero, prelevate al bancomat (cashCount: «That's not enough!»); chi
+       vende dice il resto a voce e il resto torna nel borsello.
    Senza soldi: «Sorry, you haven't got enough money.» — ma i negozi lo
    controllano PRIMA (moneyCan), prima di mangiare o di andare alla cassa.
    ⚠️ LE QUEST NON PASSANO DI QUI. Market (runShopping), Clothes Shop e
@@ -37062,22 +37082,12 @@ function shopReceiptHtml(title,sub,rows,tot,res){      // 💷 res: come si e' p
 function moneyOff(){ try{ return odOn(); }catch(e){ return false; } }
 function moneyCan(p){ if(moneyOff()) return true; try{ return Wallet.canPay(p); }catch(e){ return true; } }
 function moneyBal(){ try{ return Wallet.balance(); }catch(e){ return 0; } }
-/* quanto dare in contanti: le cifre «tonde» che coprono il totale, piu'
-   una che NON basta (l'errore vero: £5 per £7.40) */
-function moneyNotes(tot){
-  const up=u=>Math.ceil(tot/u)*u, ok=[];
-  [100,500,1000,2000,5000,10000].forEach(u=>{ const v=up(u); if(v>=tot && ok.indexOf(v)<0) ok.push(v); });
-  const giuste=ok.slice(0,3);
-  let poco=Math.floor((tot-1)/500)*500; if(poco<=0) poco=Math.floor((tot-1)/100)*100;
-  return { giuste, poco:(poco>0 && poco<tot)?poco:0 };
-}
-function moneyNoteLabel(v){ return v>=500 ? "\u{1F4B7} "+gbp(v) : "\u{1FA99} "+gbp(v); }
 /* «Cash or card?»: per i negozi che non lo chiedevano (Corner Shop, café,
    asporto del diner, bar del Green Table) */
 function moneyAskHow(o,next){
   if(moneyOff()) return next(false);
   DialogueBox.open({ npc:o.npc, icon:"\u{1F4B3}", sub:o.sub, text:"Cash or card?",
-    italian:"Come paghi? Con la carta (by card) o in contanti (in cash).",
+    italian:"Come paghi? Con la carta (by card) o in contanti (in cash).", html:cashLine(),
     choices:[ { label:"\u{1F4B7} In cash, please.", act:()=>next(true) },
               { label:"\u{1F4B3} By card, please.", act:()=>next(false) } ] });
 }
@@ -37095,16 +37105,20 @@ function moneyPay(o){
       italian:"Non hai abbastanza soldi: hai "+gbp(moneyBal())+", servono "+gbp(tot)+".",
       buttons:[{ label:"Oh, sorry!", cls:"primary", act:()=>{ if(o.fail) o.fail(); } }] });
     return; }
+  Wallet.fixCash(); const CARD=Wallet.card(), CASH=Wallet.cashTotal();       // 🏧 quanto c'e' sulla carta e quanto nel borsello
   /* con force (il cibo e' gia' in tavola) si addebita SUBITO: se la finestra
-     della banconota si chiude per caso, il conto e' comunque pagato */
+     del pagamento si chiude per caso, il conto e' comunque pagato */
   let preso=false;
-  if(o.force){ Wallet.spend(tot, o.what||""); preso=true; }
-  const pay=(given)=>{
-    const change=given ? given-tot : 0;
-    if(!preso){ Wallet.spend(tot, o.what||""); preso=true; }
-    const res={ method:given?"cash":"card", given:given||tot, change, after:Wallet.balance() };
+  if(o.force){ Wallet.spend(tot, o.what||"", true); preso=true; }
+  /* given = quanto si e' dato in contanti (0 = carta), map = quali pezzi; split = pezzi dati e il resto con la carta */
+  const pay=(given,map,split)=>{
+    const change=given ? given-tot : 0, back=cashMake(change);
+    if(!preso){ Wallet.spend(tot, o.what||"", true); preso=true; }
+    if(map) Wallet.moveCash(back,map);
+    Wallet.fixCash();
+    const res={ method:given?"cash":"card", given:given||tot, change, after:Wallet.balance(), split:split||0 };
     if(given && change>0 && !o.noChange){ const said="Here's your change: "+priceWords(change)+".";
-      DialogueBox.open({ npc:o.npc, icon:"\u{1FA99}", sub:o.sub, text:said,
+      DialogueBox.open({ npc:o.npc, icon:"\u{1FA99}", sub:o.sub, text:said, html:cashHtml(back),
         italian:"Ecco il resto: "+gbp(change)+" (hai dato "+gbp(given)+", il totale è "+gbp(tot)+").",
         buttons:[{ label:"Thank you!", cls:"primary", act:()=>{ posNoteAway(); o.done(res); } }] }); }   // il resto dato: la banconota va in cassa
     else { setTimeout(posNoteAway,1200); o.done(res); }
@@ -37113,20 +37127,234 @@ function moneyPay(o){
   const beep=()=>{ try{ SFX.pos(); }catch(e){} toast("\u{1F4B3} Beep! Payment accepted. · Pagamento accettato.",2400); };
   /* 7 dic 2026 (Giacomo): col lettore vicino prima ci si avvicina (posApproach);
      in taxi e in auto niente gesto (o.noGesture): li' un lettore non c'e' */
-  const give=v=>{ if(o.noGesture){ if(!v) beep(); return pay(v); }
-    posApproach(v?"cash":"card",()=>{ if(o.prep) try{ o.prep(); }catch(e){} posPlayerGesture(v?"cash":"card", v?null:beep, ()=>pay(v)); }); };
-  if(!o.cash) return give(0);
-  const N=moneyNotes(tot), opts=shuffle(N.giuste.concat(N.poco?[N.poco]:[]));
-  let errs=0;
-  const ask=()=>DialogueBox.open({ npc:o.npc, icon:"\u{1F4B7}", sub:o.sub,
-    text:"That's "+priceWords(tot)+", please.",
-    italian:"Paghi in contanti: quanto dai? Scegli soldi che bastino ("+gbp(tot)+").",
-    choices:opts.map(v=>({ label:moneyNoteLabel(v), act:()=>{
-      if(v<tot){ errs++; toast("❌ That's not enough! · Non basta: il totale è "+gbp(tot),3200);
-        if(errs>=2) return give(N.giuste[0]); return ask(); }
-      give(v); } })) });
-  ask();
+  const give=(v,map,split)=>{ const k=map?"cash":"card", end=()=>{ if(split) beep(); pay(v,map,split); };
+    if(o.noGesture){ if(!v && !split) beep(); return end(); }
+    posApproach(k,()=>{ if(o.prep) try{ o.prep(); }catch(e){} posPlayerGesture(k, map?null:beep, end, map&&CASH_V.find(q=>map[q])); }); };
+  const box=(text,italian,choices)=>DialogueBox.open({ npc:o.npc, icon:o.icon||"\u{1F4B7}", sub:o.sub, text, italian, html:cashLine(CASH,CARD), choices });
+  /* 🏧 ne' la carta ne' i contanti bastano da soli, ma insieme si': il saldo e' gia' stato controllato sopra */
+  const split=()=>{ const m=cashSuggest(Wallet.cash(),tot-CARD), c=cashSum(m); return { label:"\u{1F4B7}+\u{1F4B3} Can I pay "+gbp(c)+" in cash and the rest by card?", act:()=>give(0,m,c) }; };
+  const later=o.force||!o.fail?[]:[{ label:"\u{1F3E7} Sorry, I need a cash machine first.", act:()=>{ atmGuide(); o.fail(); } }];
+  const cash=()=>cashCount(o,tot,m=>give(cashSum(m),m),CARD>=tot?()=>give(0):null);
+  if(!o.cash){ if(CARD>=tot) return give(0);
+    return box("Sorry, your card was declined. There isn't enough money on it.","Carta rifiutata: sulla carta hai "+gbp(CARD)+", servono "+gbp(tot)+". Il resto dei tuoi soldi è in contanti.",
+      [CASH>=tot?{ label:"\u{1F4B7} OK, I'll pay in cash.", act:cash }:split()].concat(later)); }
+  if(CASH>=tot) return cash();
+  box("That's "+priceWords(tot)+", please.","Non hai abbastanza contanti: servono "+gbp(tot)+". I contanti si prelevano al bancomat (cash machine).",
+    [CARD>=tot?{ label:"\u{1F4B3} Sorry, I haven't got enough cash. Can I pay by card?", act:()=>give(0) }:split()].concat(later));
 }
+/* =====================================================================
+   🏧 24 dic 2026 — IL BANCOMAT E I CONTANTI VERI (Giacomo: «aggiungi anche
+   un atm per prelevare soldi, così in tasca o nel borsello hai vere
+   banconote in base ai soldi che hai nella carta, quando paghi in cash dai
+   quello che hai prelevato!»).
+   · Il saldo (Wallet.balance) resta UNO e non cambia formula: i contanti
+     sono la parte che hai tirato fuori. Sulla carta c'e' il resto:
+     carta = saldo − contanti. Prelevare sposta soldi, non ne crea.
+   · Il borsello e' fatto di pezzi veri { 2000:1, 500:2, 20:3 } (pence:quanti),
+     Wallet.cash(); il resto di chi vende torna li' in monete.
+   · moneyPay: in contanti si scelgono i pezzi da dare (cashCount). Se i
+     contanti o la carta da soli non bastano ma il saldo si', c'e' sempre
+     un'uscita: l'altro modo, o meta' e meta'. Nessun muro.
+   · Gli sportelli stanno in ATM_AT; quello del fiume lo mette _rvAtm.
+     Open Day: fuori servizio (moneyOff).
+   ===================================================================== */
+const CASH_V=[5000,2000,1000,500,200,100,50,20,10,5,2,1];
+function cashSum(m){ let n=0; for(const v in (m||{})) n+=v*m[v]; return n; }
+function cashCopy(m){ const o={}; CASH_V.forEach(v=>{ if(m && m[v]>0) o[v]=m[v]; }); return o; }
+/* la somma p in pezzi (il resto, o le banconote dello sportello: mai da 50) */
+function cashMake(p){ const o={}; CASH_V.forEach(v=>{ if(v>2000) return; const n=Math.floor(p/v); if(n>0){ o[v]=n; p-=n*v; } }); return o; }
+/* quali pezzi di m dare per arrivare almeno a p, senza darne di inutili (m deve bastare) */
+function cashSuggest(m,p){
+  const o={}, L=[]; CASH_V.forEach(v=>{ for(let i=0;i<(m[v]||0);i++) L.push(v); });
+  let r=p; const no=[]; L.forEach(v=>{ if(v<=r){ o[v]=(o[v]||0)+1; r-=v; } else no.push(v); });
+  if(r>0 && no.length){ const v=no[no.length-1]; o[v]=(o[v]||0)+1; r-=v;
+    CASH_V.slice().reverse().forEach(q=>{ while(o[q] && r+q<=0){ o[q]--; r+=q; } }); }
+  return cashCopy(o); }
+function cashName(v,n){ const w=v>=100?_numW(v/100)+"-pound":_numW(v)+(v===1?"-penny":"-pence"), k=v>=500?" note":" coin"; return n>1?_numW(n)+" "+w+k+"s":(/^(e|eighty)/.test(w)?"an ":"a ")+w+k; }
+/* ---- il disegno: banconote della Bank of QuestTown e monete ---- */
+const CASH_ART={ cv:{}, url:{}, mat:{} };
+const CASH_NOTE={ 500:["#2f8f8a","#bfe6df","#17534f"], 1000:["#c8702c","#f8dcb8","#7a3a10"], 2000:["#7a4f9e","#e2d2ee","#43245f"], 5000:["#b23a3a","#f4d0c8","#6b1a1a"] };
+const CASH_COIN={ 1:["cu",20.3], 2:["cu",25.9], 5:["ag",18], 10:["ag",24.5], 20:["ag",21.4,7], 50:["ag",27.3,7], 100:["bi",23.4,12], 200:["bi2",28.4] };   // metallo, diametro vero in mm, lati
+function _cashNote(c,W,H,v){ const [A,B,D]=CASH_NOTE[v], n=v/100, r=_seedRand("note"+v), g=c.createLinearGradient(0,0,W,H);
+  g.addColorStop(0,B); g.addColorStop(0.45,"#fbf6ea"); g.addColorStop(1,B); c.fillStyle=g; c.fillRect(0,0,W,H);
+  c.lineWidth=1; for(let k=0;k<26;k++){ c.strokeStyle=A; c.globalAlpha=0.20; c.beginPath(); for(let x=0;x<=W;x+=5){ const y=H*0.5+Math.sin(x*0.021+k*0.24)*H*0.36*Math.cos(k*0.12)+Math.sin(x*0.055+k)*7; x?c.lineTo(x,y):c.moveTo(x,y); } c.stroke(); }   // l'arabesco di linee
+  for(let k=0;k<34;k++){ c.globalAlpha=0.35; c.beginPath(); c.ellipse(W*0.555,H*0.50,H*0.36,H*0.15,k*Math.PI/34,0,7); c.stroke(); } c.globalAlpha=1;
+  c.strokeStyle=A; c.lineWidth=5; c.strokeRect(7,7,W-14,H-14); c.lineWidth=1.5; c.strokeRect(13,13,W-26,H-26);
+  /* la finestra trasparente con l'ologramma */
+  const wx=W*0.155, wy=H*0.50; c.save(); c.beginPath(); c.ellipse(wx,wy,H*0.20,H*0.31,0,0,7); c.clip(); const q=c.createLinearGradient(wx-60,wy-90,wx+60,wy+90); ["#dff3f4","#f6e6f7","#e4f6df","#fdf3d2","#d9e8fb"].forEach((k,i)=>q.addColorStop(i/4,k)); c.fillStyle=q; c.fillRect(0,0,W*0.4,H);
+  c.fillStyle=A; c.globalAlpha=0.75; c.font="bold "+Math.round(H*0.24)+"px Georgia"; c.textAlign="center"; c.textBaseline="middle"; c.fillText("£"+n,wx,wy); c.restore(); c.globalAlpha=1; c.strokeStyle=D; c.lineWidth=3; c.beginPath(); c.ellipse(wx,wy,H*0.20,H*0.31,0,0,7); c.stroke();
+  /* i luoghi della citta': torre dell'orologio, ruota, tram a due piani, municipio */
+  const x=W*0.555, b=H*0.79; c.fillStyle=D; c.strokeStyle=D; c.lineCap="round";
+  if(v===500){ c.fillRect(x-17,H*0.36,34,b-H*0.36); c.beginPath(); c.moveTo(x-22,H*0.36); c.lineTo(x,H*0.22); c.lineTo(x+22,H*0.36); c.fill(); c.fillStyle=B; c.beginPath(); c.arc(x,H*0.455,12,0,7); c.fill(); c.strokeStyle=D; c.lineWidth=2.5; c.beginPath(); c.moveTo(x,H*0.40); c.lineTo(x,H*0.455); c.lineTo(x+7,H*0.48); c.stroke(); for(let i=0;i<3;i++) c.fillRect(x-6,H*(0.56+i*0.075),12,8); }
+  else if(v===1000){ c.lineWidth=4; c.beginPath(); c.arc(x,H*0.49,H*0.24,0,7); c.stroke(); c.lineWidth=2; for(let i=0;i<12;i++){ const a=i*Math.PI/6, X=x+Math.cos(a)*H*0.24, Y=H*0.49+Math.sin(a)*H*0.24; c.beginPath(); c.moveTo(x,H*0.49); c.lineTo(X,Y); c.stroke(); c.beginPath(); c.arc(X,Y,6,0,7); c.fill(); } c.lineWidth=6; c.beginPath(); c.moveTo(x-34,b); c.lineTo(x,H*0.49); c.lineTo(x+34,b); c.stroke(); }
+  else if(v===2000){ c.beginPath(); c.roundRect(x-68,H*0.29,136,H*0.43,9); c.fill(); c.fillStyle=B; for(let j=0;j<2;j++) for(let i=0;i<5;i++) c.fillRect(x-60+i*25,H*(0.34+j*0.19),19,H*0.11); c.fillStyle=D; [-38,38].forEach(k=>{ c.beginPath(); c.arc(x+k,H*0.74,14,0,7); c.fill(); }); c.fillStyle=B; [-38,38].forEach(k=>{ c.beginPath(); c.arc(x+k,H*0.74,6,0,7); c.fill(); }); }
+  else { c.beginPath(); c.moveTo(x-74,H*0.40); c.lineTo(x,H*0.23); c.lineTo(x+74,H*0.40); c.fill(); for(let i=0;i<6;i++) c.fillRect(x-66+i*24,H*0.42,12,H*0.28); c.fillRect(x-76,H*0.72,152,12); }
+  c.fillStyle=D; c.fillRect(x-86,b,172,3);
+  c.textAlign="left"; c.textBaseline="alphabetic"; c.font="italic bold "+Math.round(H*0.092)+"px Georgia"; c.fillText("Bank of QuestTown",W*0.27,H*0.155);
+  c.textAlign="right"; c.font="bold "+Math.round(H*(n>9?0.25:0.30))+"px Georgia"; c.fillText("£"+n,W*0.965,H*0.36); c.font="bold "+Math.round(H*0.085)+"px Georgia"; c.fillText(_numW(n).toUpperCase(),W*0.955,H*0.80); c.fillText("POUNDS",W*0.955,H*0.90);
+  c.textAlign="left"; c.font=Math.round(H*0.065)+"px monospace"; c.fillText("QT"+String(10+Math.floor(r()*89))+" "+String(100000+Math.floor(r()*899999)),W*0.27,H*0.91); }
+function _cashCoin(c,S,v){ const [k,,n]=CASH_COIN[v], R=S*0.48, m=S/2, P={ cu:["#e0a070","#a85c30","#6e3417"], ag:["#f2f4f5","#aeb6ba","#6c757a"], au:["#f4dc92","#cfa03c","#7e5a14"] };
+  const path=r=>{ c.beginPath(); if(!n) c.arc(m,m,r,0,7); else for(let i=0;i<=n*10;i++){ const a=i/(n*10)*Math.PI*2-Math.PI/2, w=Math.PI/n, d=((a+Math.PI/2)%(2*w))-w, q=r*(1-(n===7?0.045:0.03)*(1-Math.cos(d)/1)/(1-Math.cos(w))*-1-(n===7?0.045:0.03)); c.lineTo(m+Math.cos(a)*q,m+Math.sin(a)*q); } };
+  const disc=(p,r,pt)=>{ const g=c.createLinearGradient(m-r,m-r,m+r,m+r); g.addColorStop(0,p[0]); g.addColorStop(0.55,p[1]); g.addColorStop(1,p[2]); c.fillStyle=g; pt(r); c.fill(); };
+  const circ=r=>{ c.beginPath(); c.arc(m,m,r,0,7); }, out=k==="cu"?P.cu:(k==="ag"?P.ag:P.au);
+  disc([out[2],out[2],out[2]],R,path); disc(out,R*0.965,path); c.strokeStyle=out[0]; c.lineWidth=S*0.016; path(R*0.89); c.stroke();
+  if(k==="bi"||k==="bi2"){ disc(P.ag,R*0.66,circ); c.strokeStyle=P.ag[2]; c.lineWidth=S*0.012; circ(R*0.66); c.stroke(); }
+  const t=v>=100?"£"+v/100:String(v), D=k==="cu"?"#5a2a10":"#3c4448"; c.textAlign="center"; c.textBaseline="middle"; c.font="bold "+Math.round(S*(v>=100?0.34:0.42))+"px Georgia"; const y=m-(v>=100?0:S*0.05); c.fillStyle="rgba(255,255,255,.7)"; c.fillText(t,m+S*0.012,y+S*0.014); c.fillStyle=D; c.fillText(t,m,y);
+  if(v<100){ c.font="bold "+Math.round(S*0.13)+"px Georgia"; c.fillText(v===1?"PENNY":"PENCE",m,m+S*0.25); } }
+function cashCanvas(v){ if(CASH_ART.cv[v]) return CASH_ART.cv[v]; const e=document.createElement("canvas"), note=v>=500; e.width=note?512:128; e.height=note?270:128; const c=e.getContext("2d"); if(note) _cashNote(c,512,270,v); else _cashCoin(c,128,v); return (CASH_ART.cv[v]=e); }
+function cashImg(v){ return CASH_ART.url[v]||(CASH_ART.url[v]=cashCanvas(v).toDataURL("image/png")); }
+/* i pezzi in fila, uno per taglio col numero; btn = si toccano (data-v) */
+function cashHtml(m,btn){ const L=CASH_V.filter(v=>m[v]>0); if(!L.length) return "";
+  return '<div class="csh">'+L.map(v=>{ const w=v>=500?({ 500:92, 1000:97, 2000:102, 5000:107 })[v]:Math.round(CASH_COIN[v][1]*1.75), t=btn?"button":"span";
+    return "<"+t+(btn?' type="button" data-v="'+v+'"':"")+' class="csh-p'+(m[v]>1?" many":"")+(v>=500?" nt":"")+'" title="'+cashName(v)+'" aria-label="'+cashName(v,m[v])+'"><img alt="" src="'+cashImg(v)+'" style="width:'+w+'px">'+(m[v]>1?"<b>×"+m[v]+"</b>":"")+"</"+t+">"; }).join("")+"</div>"; }
+/* la banconota (o la moneta) in mano nel gesto del pagamento: v in pence */
+function cashMesh(v){ v=v||2000; const note=v>=500, k=note?v:"c"+v; let m;
+  if(note){ m=BABYLON.MeshBuilder.CreateBox("posNote",{ width:0.14, height:0.003, depth:0.074, faceUV:[0,1,2,3,4,5].map(i=>i>3?new BABYLON.Vector4(0,0,1,1):new BABYLON.Vector4(0.03,0.03,0.05,0.05)) },scene); m.bakeTransformIntoVertices(BABYLON.Matrix.RotationY(Math.PI/2)); }
+  else { const d=CASH_COIN[v][1]/1000*1.15; m=BABYLON.MeshBuilder.CreateCylinder("posNote",{ diameter:d, height:0.004, tessellation:24, faceUV:[new BABYLON.Vector4(0,0,1,1),new BABYLON.Vector4(0.1,0.45,0.12,0.5),new BABYLON.Vector4(0,0,1,1)] },scene); }
+  if(!CASH_ART.mat[k]){ const e=cashCanvas(v), t=new BABYLON.DynamicTexture("cash_"+k,{ width:e.width, height:e.height },scene,true); t.getContext().drawImage(e,0,0); t.update(); t.anisotropicFilteringLevel=8;
+    const q=CASH_ART.mat[k]=new BABYLON.StandardMaterial("cash_"+k,scene); q.diffuseTexture=t; q.specularColor=note?new BABYLON.Color3(0.06,0.06,0.06):new BABYLON.Color3(0.5,0.5,0.5); q.emissiveColor=new BABYLON.Color3(0.12,0.12,0.12); }
+  m.material=CASH_ART.mat[k]; return m; }
+/* dove li tieni: nella borsa, se ne porti una, se no in tasca */
+function cashWhere(){ let b=null; try{ b=Look.state().bag; }catch(e){} return b?["in your bag","nella borsa"]:["in your pocket","in tasca"]; }
+
+/* ---- IN CONTANTI: si scelgono i pezzi ---------------------------------
+   o = { npc, sub, icon }, tot in pence; ok(pezzi dati, errori), card() = cambia idea (o null) */
+function cashCount(o,tot,ok,card){
+  let has=Wallet.cash(), put={}, errs=0, fin=false, box=null; const easy=helpYear()<=1, el=document.getElementById("quest-modal");
+  const say="That's "+priceWords(tot)+", please.";
+  const give=()=>{ const s=cashSum(put), big=CASH_V.find(v=>put[v]>0)||0;
+    const no=(en,it)=>{ errs++; toast("❌ "+en+" · "+it,3600); try{ TTS.say(en,_dlgVoice()); }catch(e){}
+      if(errs>=2){ const all=cashCopy(has); CASH_V.forEach(v=>{ if(put[v]) all[v]=(all[v]||0)+put[v]; }); put=cashSuggest(all,tot); has={}; CASH_V.forEach(v=>{ const n=(all[v]||0)-(put[v]||0); if(n>0) has[v]=n; }); draw("\u{1F4A1} Like this!"); } };
+    if(s<tot) return no("That's not enough!","Non basta: hai dato "+gbp(s)+", il totale è "+gbp(tot));
+    if(s-big>=tot) return no("That's too much!","È troppo: bastano meno soldi");
+    end(); ok(cashCopy(put),errs); };
+  const end=()=>{ fin=true; clearInterval(iv); QModal.close(); };
+  const draw=tip=>{ if(!box||!box.isConnected) return; const s=cashSum(put);
+    box.innerHTML='<div class="csh-z on"><small>On the counter'+(easy?" · sul banco":"")+'</small>'+(cashHtml(put,true)||'<i>'+(easy?"Tocca i soldi da dare":"Tap the money you want to give")+'</i>')
+      +'<div class="csh-s">'+(easy?(s?gbp(s)+(s>=tot?" ✔":" · you need "+gbp(tot-s)+" more"):""):(tip||""))+'</div></div>'
+      +'<div class="csh-z"><small>\u{1F45B} '+cashWhere()[0]+(easy?" · "+cashWhere()[1]:"")+'</small>'+(cashHtml(has,true)||"<i>Empty</i>")+'</div>';
+    box.querySelectorAll(".csh-z").forEach((z,i)=>z.querySelectorAll("[data-v]").forEach(b=>b.onclick=()=>{ const v=+b.dataset.v, A=i?has:put, B=i?put:has; if(!A[v]) return; A[v]--; B[v]=(B[v]||0)+1; draw(); }));
+  };
+  const open=()=>{ const B=[]; if(card) B.push({ label:"\u{1F4B3} Sorry, can I pay by card?", cls:"ghost", act:()=>{ end(); card(); } });
+    B.push({ label:"Here you are.", cls:"primary", keepOpen:true, act:give });
+    QModal.open({ title:"\u{1F4B7} "+_escHtml(say), sub:_escHtml(((o.npc&&o.npc.name)?o.npc.name+" · ":"")+(o.sub||""))+(easy?" · Totale "+gbp(tot)+": tocca le banconote e le monete da dare.":""), html:'<div id="cashBox"></div>', buttons:B });
+    document.getElementById("qm-card").classList.add("qm-wide"); el.__npc=o.npc||null; box=document.getElementById("cashBox"); draw(); };
+  /* chiusa per caso (Esc): il conto non resta a meta', si riapre */
+  const iv=setInterval(()=>{ if(!fin && !_dlgOpen()) open(); },500);
+  open(); try{ TTS.say(say,(o.npc&&o.npc.gender)?{ gender:o.npc.gender, vary:o.npc.__vary }:{}); }catch(e){}
+}
+/* contanti e carta da mostrare dove si sceglie come pagare */
+function cashLine(c,k){ return '<div class="csh-l"><span>\u{1F45B} Cash <b>'+gbp(c==null?Wallet.cashTotal():c)+'</b></span><span>\u{1F4B3} Card <b>'+gbp(k==null?Wallet.card():k)+'</b></span></div>'; }
+
+/* ---- GLI SPORTELLI ---------------------------------------------------- */
+const ATM={ spots:[], want:0, st:null, obs:null };
+const ATM_AT=[ { x:-39.6, z:12.42, ry:Math.PI }, { x:14.55, z:12.42, ry:Math.PI }, { x:40.4, z:-13.50, ry:0 } ];
+function _atmMat(){ if(STR.mats.atm) return STR.mats.atm;
+  const t=_hdxTex("atm",512,512,(c,W,H)=>{ const T=(s,x,y,f,col)=>{ c.font=f; c.fillStyle=col; c.textAlign="center"; c.textBaseline="middle"; c.fillText(s,x,y); };
+    c.fillStyle="#1f4e79"; c.fillRect(0,0,512,150); c.fillStyle="#f2b63c"; c.fillRect(0,138,512,12); T("CASH MACHINE",300,60,"bold 50px Arial","#fff"); T("TOWN BANK · free cash withdrawals",300,108,"22px Arial","#dcebf7");
+    c.fillStyle="#f2b63c"; c.beginPath(); c.arc(62,69,42,0,7); c.fill(); T("£",62,72,"bold 62px Georgia","#1f4e79");
+    const g=c.createLinearGradient(0,156,0,406); g.addColorStop(0,"#0f5fa8"); g.addColorStop(1,"#0a3a6e"); c.fillStyle=g; c.fillRect(0,156,340,250); T("TOWN BANK",170,196,"bold 30px Arial","#f2c65c"); T("Welcome",170,262,"bold 46px Arial","#fff"); T("Please insert your card",170,318,"24px Arial","#dcebf7"); c.fillStyle="#f2c65c"; c.fillRect(118,350,104,8); T("£5  £10  £20",170,380,"bold 20px Arial","#9fd0f5");
+    c.fillStyle="#24292e"; c.fillRect(346,156,166,250); T("CARD",429,186,"bold 26px Arial","#7dffb0"); T("▼",429,218,"26px Arial","#7dffb0"); T("CASH",429,330,"bold 26px Arial","#ffd27a"); T("▼",429,362,"26px Arial","#ffd27a");
+    c.fillStyle="#e9edf0"; c.fillRect(0,412,512,100); T("Cover the keypad when you enter your PIN.",256,446,"bold 22px Arial","#1f4e79"); T("Never tell anyone your number.",256,482,"20px Arial","#33424f"); },false);
+  const m=new BABYLON.StandardMaterial("str_atm",scene); m.diffuseTexture=t; m.disableLighting=true; m.emissiveColor=new BABYLON.Color3(0.86,0.86,0.86); m.specularColor=BABYLON.Color3.Black(); m.dispose=function(){}; return (STR.mats.atm=m); }
+const _atmCell=(x,y,w,h)=>[(x+2)/512,1-(y+h-2)/512,(x+w-2)/512,1-(y+2)/512];
+function _atmGeo(K){ const g=K.g("gloss"), a=K.g("atm"), N="#1f4e79", S="#c3cad0", D="#23292f", W="#ffffff";
+  g.box(1.06,0.10,0.62,0,0.05,0,D,0.012); g.box(1.00,2.02,0.50,0,1.09,-0.03,N,0.03); [-1,1].forEach(s=>g.box(0.055,1.80,0.60,s*0.485,1.00,0.03,"#173a5b",0.015));                 // zoccolo, corpo, ali per la riservatezza
+  g.box(1.10,0.40,0.62,0,2.02,0.02,"#173a5b",0.03); a.at(0,2.02,0.345,0,0,0,()=>a.pic(1.02,0.30,0,W,_atmCell(0,0,512,150)));                                                     // l'insegna accesa
+  g.box(0.88,0.98,0.03,0,1.27,0.225,S,0.012);
+  g.at(-0.115,1.48,0.262,0,-0.10,0,()=>{ g.box(0.54,0.44,0.05,0,0,-0.02,D,0.012); }); a.at(-0.115,1.48,0.291,0,-0.10,0,()=>a.pic(0.47,0.345,0,W,_atmCell(0,156,340,250)));      // lo schermo
+  a.at(0.30,1.55,0.248,0,0,0,()=>a.pic(0.19,0.13,0,W,_atmCell(356,160,146,76))); g.box(0.17,0.035,0.05,0.30,1.445,0.25,"#3a4148",0.008); g.box(0.12,0.008,0.012,0.30,1.445,0.273,"#7dffb0",0.002);   // la fessura della carta
+  g.at(-0.06,1.115,0.315,0,-1.12,0,()=>{ g.box(0.62,0.26,0.05,0,0,0,"#9aa3aa",0.015);                                                                                         // il ripiano coi tasti
+    for(let r=0;r<4;r++) for(let k=0;k<3;k++) g.box(0.044,0.036,0.018,0.115-k*0.056,0.078-r*0.050,0.030,"#eef1f3",0.005);
+    ["#c8322c","#e0a63a","#3f8a4f"].forEach((q,i)=>g.box(0.062,0.036,0.018,-0.075,0.078-i*0.050,0.030,q,0.005)); });
+  g.box(0.34,0.012,0.13,-0.115,1.262,0.33,D,0.005);                                                                                                                         // la palpebra sopra i tasti
+  g.box(0.42,0.10,0.09,-0.06,0.900,0.255,"#3a4148",0.012); g.box(0.32,0.022,0.012,-0.06,0.895,0.302,"#0b0d0f",0.003); g.box(0.36,0.012,0.05,-0.06,0.862,0.320,S,0.004); g.box(0.10,0.008,0.012,-0.06,0.938,0.302,"#ffd27a",0.002);   // da qui escono i soldi
+  a.at(0.33,0.905,0.248,0,0,0,()=>a.pic(0.19,0.13,0,W,_atmCell(356,304,146,76)));
+  a.at(0,0.56,0.230,0,0,0,()=>a.pic(0.78,0.152,0,W,_atmCell(0,412,512,100))); }
+function atmPut(x,y,z,ry,id,par){ _atmMat(); const L=strPut("atm",_atmGeo,par||townRoot,x,y,z,ry,{ pick:true }), f={ x:Math.sin(ry), z:Math.cos(ry) };
+  const c=Math.abs(Math.cos(ry)), s=Math.abs(Math.sin(ry)), hx=0.55*c+0.32*s, hz=0.55*s+0.32*c; addSolid(x-hx,x+hx,z-hz,z+hz,"town");
+  const A={ id, x, y, z, ry, f, spot:{ x:x+f.x*0.80, z:z+f.z*0.80 } }; ATM.spots.push(A);
+  addInteract({ id:"atm_"+id, area:"town", radius:1.9, label:"Cash machine", pos:()=>new BABYLON.Vector3(A.spot.x,y+1,A.spot.z), meshes:L,
+    prompt:()=>moneyOff()?"\u{1F3E7} <b>Cash machine</b>: out of service today":"\u{1F3E7} Press <b>P</b>: <b>cash machine</b>", interact:()=>atmGo(A) });
+  try{ hm7Shadow(townRoot,1.5,1.1,x,z,y+0.03,0.5); }catch(e){}
+  return L; }
+function atmBuild(){ if(ATM.on) return; ATM.on=true; ATM_AT.forEach((q,i)=>{ const h=scene.pickWithRay(new BABYLON.Ray(new BABYLON.Vector3(q.x+Math.sin(q.ry)*0.8,4,q.z+Math.cos(q.ry)*0.8),new BABYLON.Vector3(0,-1,0),8),m=>m.__ground===true&&m.isEnabled());
+    atmPut(q.x,(h&&h.hit)?h.pickedPoint.y:0.04,q.z,q.ry,"t"+i); }); try{ refreshShadowCasters(); }catch(e){} }
+/* al fiume, sulla passeggiata vicino ai chioschi (W = coordinate della riva, hE = verso l'acqua) */
+function _rvAtm(W,hE){ if(ATM.rv) return; ATM.rv=true; const p=W(20.5,61.4); atmPut(p.x,0.02,p.z,hE,"rv"); }
+/* «mi servono contanti»: la bussola porta allo sportello piu' vicino (dentro un locale, appena esci) */
+function atmNear(){ const P=player.position; let b=null, bd=1e9; ATM.spots.forEach(A=>{ const d=Math.hypot(A.x-P.x,A.z-P.z); if(d<bd){ bd=d; b=A; } }); return b; }
+function atmGuide(){ toast("\u{1F3E7} Follow the compass to the cash machine! · Segui la bussola fino al bancomat"+(area==="town"?".":": esci e la vedi."),5200);
+  const go=()=>{ if(area!=="town" || _dlgOpen()) return false; const A=atmNear(); if(A) try{ NAV.target=new BABYLON.Vector3(A.spot.x,0,A.spot.z); NAV.label="Cash machine"; }catch(e){} return true; };
+  clearInterval(ATM.want); let n=0; if(!go()) ATM.want=setInterval(()=>{ if(go() || ++n>300) clearInterval(ATM.want); },1000); }
+function atmGo(A){
+  if(moneyOff()){ toast("\u{1F3E7} Sorry, this machine is out of service today. · Oggi è fuori servizio.",3600); return; }
+  if(NAV.label==="Cash machine"){ NAV.target=null; NAV.label=""; }
+  try{ if(RIDE.on){ toast("\u{1F6B2} Get off first! · Prima scendi.",2600); return; } }catch(e){}
+  posStepTo(A.spot,{ x:A.x, z:A.z },()=>atmOpen(A)); }
+/* il gesto: la carta nella fessura, i soldi presi dal cassetto */
+function atmHand(kind,v,then){ const A=ATM.st&&ATM.st.A; if(!A || posPlayerBusy()) return then&&then(); const r={ x:-A.f.z, z:A.f.x }, k=kind==="card"?[-0.30,1.46,0.34]:[0.06,0.93,0.40];   // r = la destra di chi guarda lo sportello
+  try{ const T=new BABYLON.Vector3(A.x+A.f.x*k[2]+r.x*k[0],A.y+k[1],A.z+A.f.z*k[2]+r.z*k[0]), f=new BABYLON.Vector3(-A.f.x,0,-A.f.z);
+    posGesture({ root:avatarRoot, T, f, kind, v, keep:true, doneOnAbort:true, alive:()=>!!avatarRoot, done:pr=>{ if(pr) try{ pr.dispose(); }catch(e){} if(then) then(); } }); }catch(e){ if(then) then(); } }
+/* il PIN: sempre lo stesso per alunno, si puo' riascoltare quando si vuole */
+function atmPin(){ const s=String(Student.code||"guest"); let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619)>>>0; } return String(1000+h%9000); }
+const _pinWords=p=>p.split("").map(d=>d==="0"?"oh":_numW(+d)).join(", ");
+function atmOpen(A){
+  Wallet.fixCash(); const st=ATM.st={ A, pin:"", err:0, amt:0, rc:false, scr:"" }, easy=()=>helpYear()<=1, voice={ gender:"f" }, card=document.getElementById("qm-card");
+  let noV=false; try{ noV=!TTS.available()||!(speechSynthesis.getVoices()||[]).length; }catch(e){ noV=true; }
+  QModal.open({ title:"", html:'<div class="atm"><div class="atm-h"><b>£</b> TOWN BANK<span>CASH MACHINE</span></div><div class="atm-m"><div class="atm-s" id="atmS"></div><div class="atm-k" id="atmK"></div></div></div>', buttons:[{ label:"Leave", cls:"ghost", act:()=>{} }] }); card.classList.add("qm-wide");
+  const S=()=>document.getElementById("atmS"), Kb=()=>document.getElementById("atmK");
+  const say=t=>{ try{ TTS.say(t,voice); }catch(e){} };
+  /* una schermata: frase inglese (detta e scritta), aiuto in italiano solo in prima, corpo, tasti a fianco dello schermo */
+  const scr=(id,en,it,body,btns,keys)=>{ if(!S()) return; st.scr=id; S().innerHTML='<div class="atm-t">'+en+' <button type="button" class="atm-r" aria-label="Listen again">\u{1F50A}</button></div>'+(it&&easy()?'<div class="atm-i">'+it+'</div>':"")+(body||"")+'<div class="atm-bs'+((btns||[]).length>4?" q":"")+'">'+(btns||[]).map((b,i)=>'<button type="button" class="atm-b '+(b.c||"")+'" data-i="'+i+'">'+b.t+(b.it&&easy()?"<small>"+b.it+"</small>":"")+'</button>').join("")+'</div>';
+    S().querySelectorAll("[data-i]").forEach(b=>b.onclick=()=>btns[+b.dataset.i].f()); const pl=en.replace(/<[^>]+>/g,""); S().querySelector(".atm-r").onclick=()=>say(st.say||pl); st.say=""; say(pl);
+    st.key=keys||null; Kb().innerHTML=keys?["1","2","3","4","5","6","7","8","9","CLEAR","0","ENTER"].map(k=>'<button type="button" data-k="'+k+'" class="'+(k.length>1?k.toLowerCase():"")+'">'+k+'</button>').join(""):""; Kb().style.display=keys?"":"none";
+    if(keys) Kb().querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>keys(b.dataset.k)); card.scrollTop=0; };
+  const msg=(en,it,f)=>scr("msg",en,it,"",[{ t:"OK", f }]);
+  const start=()=>scr("card","Welcome! Please insert your card.","Inserisci la carta: toccala.",'<button type="button" class="atm-card" id="atmC"><i></i><b>TOWN BANK</b><span>'+_escHtml(Student.code||"GUEST")+'</span></button>',[]);
+  const pinS=()=>{ const show=st.err>=2||ezL()>0; const dots=()=>{ const e=document.getElementById("atmP"); if(e) e.textContent="●".repeat(st.pin.length)+"○".repeat(4-st.pin.length); };
+    scr("pin",st.err?"Wrong PIN. Please try again.":"Please enter your PIN.",st.err?"PIN sbagliato, riprova.":"Scrivi il tuo codice segreto: ascoltalo e tocca i numeri.",'<div class="atm-p" id="atmP">○○○○</div>'+(show?'<div class="atm-i">Your PIN: <b>'+atmPin()+'</b></div>':(noV?'<div class="atm-i">Your PIN: <b>'+_pinWords(atmPin())+'</b></div>':"")),
+      [{ t:"\u{1F50A} What's my PIN?", it:"ascolta il tuo codice", c:"w", f:()=>say("Your PIN is: "+_pinWords(atmPin())+".") }],k=>{
+        if(k==="CLEAR") st.pin=""; else if(k==="ENTER"){ if(st.pin.length<4) return; if(st.pin===atmPin()){ st.pin=""; return menu(); } st.pin=""; st.err++; return pinS(); } else if(st.pin.length<4) st.pin+=k; dots(); }); };
+  const menu=()=>scr("menu","What would you like to do?","Cosa vuoi fare?","",[ { t:"\u{1F4B7} Cash withdrawal", it:"prelevare", f:amount }, { t:"\u{1F441} Check my balance", it:"vedere il saldo", f:balance },
+    { t:"\u{1F4B0} Pay in cash", it:"versare sulla carta", f:payIn }, { t:"\u{1F4B3} Return my card", it:"finire", f:()=>bye() } ]);
+  const balance=()=>{ st.k=1; scr("bal","Your balance is "+priceWords(Wallet.card())+".","Soldi sulla carta (e quelli che hai già in contanti).",'<table class="atm-tb"><tr><td>\u{1F4B3} On your card</td><td>'+gbp(Wallet.card())+'</td></tr><tr><td>\u{1F45B} Cash '+cashWhere()[0]+'</td><td>'+gbp(Wallet.cashTotal())+'</td></tr></table>',[{ t:"Another service", it:"altro", f:menu },{ t:"\u{1F4B3} Return my card", it:"finire", f:()=>bye() }]); };
+  const amount=()=>scr("amt","How much would you like?","Quanto vuoi prelevare?",'<div class="atm-i">Balance: '+gbp(Wallet.card())+'</div>',[5,10,20,30,50,100].map(n=>({ t:"£"+n, f:()=>take(n*100) })).concat([{ t:"Other amount", it:"altra cifra", f:other },{ t:"Cancel", it:"annulla", c:"r", f:menu }]));
+  const other=()=>{ let v=""; const d=()=>{ const e=document.getElementById("atmP"); if(e) e.textContent="£"+(v||"0"); };
+    scr("oth","Enter an amount: five, ten, fifteen, twenty…","Una cifra che finisce per 0 o per 5, al massimo £300.",'<div class="atm-p" id="atmP">£0</div>',[{ t:"Cancel", it:"annulla", c:"r", f:amount }],k=>{ if(k==="CLEAR") v=""; else if(k==="ENTER"){ const n=+v; if(!n) return; if(n%5) return msg("Sorry, this machine only has notes. Try "+gbp(Math.max(5,Math.round(n/5)*5)*100).replace(".00","")+".","Lo sportello ha solo banconote: niente monete.",other); if(n>300) return msg("Sorry, the limit is £300.","Al massimo £300 alla volta.",other); return take(n*100); } else if(v.length<3) v=String(+(v+k)); d(); }); };
+  const take=p=>{ if(p>Wallet.card()) return msg("Sorry, you haven't got enough money in your account.","Non hai abbastanza soldi sulla carta: hai "+gbp(Wallet.card())+".",amount); st.amt=p; st.k=1;
+    scr("rec","Would you like a receipt?","Vuoi la ricevuta?","",[{ t:"Yes, please", f:()=>{ st.rc=true; bye(true); } },{ t:"No, thank you", f:()=>{ st.rc=false; bye(true); } }]); };
+  /* prima la carta, poi i soldi: come gli sportelli inglesi. I soldi si muovono solo quando li prendi */
+  const bye=cash=>{ scr("cback",cash?"Please take your card. Your cash is coming.":"Please take your card.",cash?"Prendi la carta: i soldi arrivano subito dopo.":"Prendi la carta.",'<button type="button" class="atm-card out" id="atmC"><i></i><b>TOWN BANK</b><span>'+_escHtml(Student.code||"GUEST")+'</span></button>',[]);
+    const c=document.getElementById("atmC"); if(c) c.onclick=()=>{ c.disabled=true; atmHand("card"); if(cash) cashOut(); else { say("Thank you. Goodbye!"); QModal.close(); } }; };
+  const cashOut=()=>{ const m=cashMake(st.amt); scr("cash","Please take your cash.","Prendi i soldi: tocca le banconote.",'<div class="atm-slot"><button type="button" class="atm-out" id="atmN">'+CASH_V.map(v=>Array.from({ length:Math.min(6,m[v]||0) },()=>'<img alt="" src="'+cashImg(v)+'">').join("")).join("")+'</button></div>',[]);
+    const b=document.getElementById("atmN"); b.onclick=()=>{ b.disabled=true; if(st.amt>Wallet.card()) return QModal.close();
+      Wallet.moveCash(m,null,"Cash machine · withdrawal",st.amt); const top=CASH_V.find(v=>m[v]); atmHand("cash",top); say("Thank you. Goodbye!"); done(m); }; };
+  const done=m=>{ const L=CASH_V.filter(v=>m[v]).map(v=>cashName(v,m[v])), txt=L.length>1?L.slice(0,-1).join(", ")+" and "+L[L.length-1]:L[0], d=new Date();
+    const rc=st.rc?'<div class="atm-rc"><b>TOWN BANK</b><br>'+d.toLocaleDateString("en-GB")+" "+d.toLocaleTimeString("en-GB").slice(0,5)+'<table><tr><td>CASH WITHDRAWAL</td><td>'+gbp(st.amt)+'</td></tr><tr><td>CARD BALANCE</td><td>'+gbp(Wallet.card())+'</td></tr></table>Thank you</div>':"";
+    QModal.open({ title:"\u{1F45B} "+gbp(st.amt)+" "+cashWhere()[0]+"!", sub:"You've got "+txt+"."+(easy()?" Ora puoi pagare in contanti: \u00abIn cash, please\u00bb.":""), html:cashHtml(m)+rc+'<div class="csh-z"><small>All your cash: <b>'+gbp(Wallet.cashTotal())+'</b></small>'+cashHtml(Wallet.cash())+'</div>', buttons:[{ label:"OK!", cls:"primary" }] }); };
+  const payIn=()=>{ let has=Wallet.cash(), put={}; if(!cashSum(has)) return msg("You haven't got any cash to pay in.","Non hai contanti da versare.",menu);
+    scr("in","Which notes and coins would you like to pay in?","Tocca i soldi da mettere sulla carta.",'<div id="cashBox"></div>',[{ t:"Everything", it:"tutto", f:()=>{ CASH_V.forEach(v=>{ if(has[v]){ put[v]=(put[v]||0)+has[v]; has[v]=0; } }); d(); } },{ t:"✔ Pay in", it:"versa", c:"g", f:()=>{ const s=cashSum(put); if(!s) return; Wallet.moveCash(null,put,"Cash machine · paid in",s); st.k=1;
+        scr("ok","Thank you. "+priceWords(s).replace(/^./,q=>q.toUpperCase())+" "+(s===100?"is":"are")+" now on your card.","I soldi sono sulla carta.","",[{ t:"Another service", it:"altro", f:menu },{ t:"\u{1F4B3} Return my card", it:"finire", f:()=>bye() }]); } },{ t:"Cancel", it:"annulla", c:"r", f:menu }]);
+    const d=()=>{ const b=document.getElementById("cashBox"); if(!b) return; b.innerHTML='<div class="csh-z on"><small>In the machine: <b>'+gbp(cashSum(put))+'</b></small>'+cashHtml(put,true)+'</div><div class="csh-z"><small>\u{1F45B} '+cashWhere()[0]+'</small>'+cashHtml(has,true)+'</div>';
+      b.querySelectorAll(".csh-z").forEach((z,i)=>z.querySelectorAll("[data-v]").forEach(x=>x.onclick=()=>{ const v=+x.dataset.v, P=i?has:put, Q=i?put:has; if(!P[v]) return; P[v]--; Q[v]=(Q[v]||0)+1; d(); })); }; d(); };
+  start(); const c=document.getElementById("atmC"); if(c) c.onclick=()=>{ c.disabled=true; c.classList.add("in"); atmHand("card"); setTimeout(()=>{ if(ATM.st===st && document.getElementById("atmC")===c) pinS(); },700); };
+}
+/* sullo sportello si puo' usare anche la tastiera vera (e i numeri non muovono altro nel gioco) */
+document.addEventListener("keydown",e=>{ const st=ATM.st; if(!st || !st.key || !document.getElementById("atmK")) return;
+  const k=/^\d$/.test(e.key)?e.key:(e.key==="Enter"?"ENTER":(e.key==="Backspace"||e.key==="Delete"?"CLEAR":"")); if(!k) return; e.preventDefault(); e.stopPropagation(); if(!e.repeat) st.key(k); },true);
+(function(){ const s=document.createElement("style"); s.textContent=
+  ".csh{display:flex;flex-wrap:wrap;gap:7px 9px;align-items:center;justify-content:center;margin:4px 0}.csh-p{position:relative;display:inline-block;padding:3px;border:none;background:none;line-height:0;font-family:inherit}button.csh-p{cursor:pointer;min-width:40px;min-height:40px;transition:transform .12s;touch-action:manipulation}button.csh-p:hover{transform:translateY(-3px)}button.csh-p:active{transform:scale(.94)}"
+  +".csh-p img{display:inline-block;filter:drop-shadow(0 2px 3px rgba(20,30,40,.35));-webkit-user-drag:none;pointer-events:none}.csh-p.nt img{border-radius:3px}.csh-p.nt.many img{filter:drop-shadow(3px 3px 0 #fff) drop-shadow(1px 1px 1px rgba(20,30,40,.5))}.csh-p b{position:absolute;right:-5px;bottom:-3px;font:800 12px/18px system-ui,sans-serif;min-width:18px;padding:0 4px;box-sizing:border-box;border-radius:9px;background:var(--ink);color:#fff;text-align:center}"
+  +".csh-z{border-radius:12px;padding:7px 8px 9px;margin-top:8px;background:rgba(122,78,40,.13);text-align:center}.csh-z.on{background:rgba(63,138,79,.13);min-height:84px}.csh-z small{display:block;font-size:12.5px;font-weight:700;opacity:.75}.csh-z i{display:block;opacity:.6;font-size:14px;margin:12px 0}#cashBox{display:flex;flex-wrap:wrap;gap:8px}#cashBox .csh-z{flex:1 1 240px;margin-top:0;box-sizing:border-box}.csh-s{font-weight:800;font-size:15px;min-height:18px;color:#2c7a4b}.csh-l{display:flex;gap:8px;justify-content:center;font-size:14.5px}.csh-l span{background:rgba(29,42,50,.07);border-radius:9px;padding:4px 10px}"
+  +".atm{border-radius:14px;overflow:hidden;background:#c3cad0;border:3px solid #173a5b;box-sizing:border-box}.atm-h{background:#1f4e79;color:#fff;font:800 15px/1 system-ui,sans-serif;padding:8px 12px;display:flex;align-items:center;gap:8px}.atm-h b{width:24px;height:24px;line-height:24px;border-radius:50%;background:#f2b63c;color:#1f4e79;text-align:center;font-family:Georgia,serif;font-size:17px}.atm-h span{margin-left:auto;font-size:11.5px;opacity:.8}"
+  +".atm-m{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:9px;padding:9px}.atm-s{flex:1 1 250px;border-radius:9px;background:linear-gradient(#0f5fa8,#0a3a6e);color:#fff;padding:12px;min-height:168px;box-shadow:inset 0 0 0 3px #23292f;box-sizing:border-box}.atm-t{font-size:18px;font-weight:800;line-height:1.3;text-align:center}.atm-r{border:none;background:rgba(255,255,255,.18);border-radius:8px;font-size:15px;padding:4px 7px;cursor:pointer;vertical-align:middle}.atm-i{font-size:14px;opacity:.88;text-align:center;margin-top:5px;line-height:1.35}"
+  +".atm-bs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.atm-bs:empty{display:none}.atm-bs.q{grid-template-columns:repeat(4,1fr)}.atm-b{border:none;border-radius:9px;min-height:44px;padding:7px 8px;background:#e9f2fa;color:#0a3a6e;font:800 15px/1.2 system-ui,sans-serif;cursor:pointer;touch-action:manipulation}.atm-b small{display:block;font-weight:600;font-size:12px;opacity:.7}.atm-b.r{background:#f3d2cd;color:#8a2419}.atm-b.g{background:#cfecd6;color:#1f5a2f}.atm-b.w,.atm-b:only-child{grid-column:1/-1}.atm-b:active{transform:scale(.97)}"
+  +".atm-p{font:800 32px/1.1 ui-monospace,monospace;letter-spacing:8px;text-align:center;margin-top:10px}.atm-k{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;flex:0 0 190px}.atm-k button{border:none;border-radius:8px;min-height:42px;background:#f4f6f7;box-shadow:0 2px 0 #8d979e;font:800 18px/1 system-ui,sans-serif;color:#23292f;cursor:pointer;touch-action:manipulation}.atm-k button:active{transform:translateY(2px);box-shadow:none}.atm-k .clear{background:#e8b84a;font-size:13px}.atm-k .enter{background:#4f9e62;color:#fff;font-size:13px}"
+  +".atm-card{display:block;position:relative;margin:14px auto 4px;width:168px;height:104px;border:none;border-radius:11px;background:linear-gradient(135deg,#f2b63c,#d9702c 60%,#a8433a);box-shadow:0 5px 14px rgba(0,0,0,.4);color:#fff;text-align:left;cursor:pointer;font-family:system-ui,sans-serif;transition:transform .6s,opacity .6s;animation:atmBob 1.4s ease-in-out infinite}.atm-card i{position:absolute;left:14px;top:38px;width:28px;height:21px;border-radius:4px;background:linear-gradient(135deg,#fbe7a8,#c9a23e)}.atm-card b{position:absolute;left:14px;top:12px;font-size:14px}.atm-card span{position:absolute;left:14px;bottom:11px;font:700 13px ui-monospace,monospace;max-width:140px;overflow:hidden;white-space:nowrap}.atm-card.in{animation:none;transform:translateY(-70px) scale(.7);opacity:0}@keyframes atmBob{50%{transform:translateY(-6px)}}"
+  +".atm-slot{margin:14px auto 0;width:min(280px,96%);border-top:9px solid #0b0d0f;border-radius:5px;overflow:hidden;min-height:110px}.atm-out{border:none;background:none;width:100%;padding:0 0 8px;cursor:pointer;animation:atmOut .9s ease-out}.atm-out img{width:132px;margin:0 -44px 0 0;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45));border-radius:3px}.atm-out img:last-child{margin-right:0}@keyframes atmOut{0%{transform:translateY(-105%)}}.atm-tb{width:100%;margin-top:10px;font-size:16px}.atm-tb td{padding:6px 4px;border-bottom:1px solid rgba(255,255,255,.25)}.atm-tb td:last-child{text-align:right;font-weight:800}"
+  +"@media (max-height:480px){.atm-h{padding:5px 10px;font-size:13px}.atm-m{padding:6px}.atm-s{padding:8px;min-height:0}.atm-t{font-size:16px}.atm-p{font-size:24px;margin-top:5px}.atm-bs{margin-top:7px;gap:6px}.atm-b{min-height:38px;padding:4px 6px}.atm-k{gap:5px}.atm-k button{min-height:33px;font-size:16px}.atm-card{margin:8px auto 2px}}"
+  +".atm-rc{font:13px/1.5 ui-monospace,monospace;background:#fffef8;border:1px dashed #b9b2a0;padding:8px 12px;margin:8px auto 0;max-width:260px;text-align:center}.atm-rc table{width:100%}.atm-rc td:last-child{text-align:right}.atm-rc td:first-child{text-align:left}#money-c{margin-left:7px;color:#7a4e28}"; document.head.appendChild(s); })();
 /* =====================================================================
    💳 IL GESTO DEL POS (6 dic 2026, Giacomo: «Il gesto del cliente con il
    POS: devi zoomare la mano perché non è perfetto. La carta non è in mano»;
@@ -37256,8 +37484,8 @@ function posGesture(o){
   const kind=o.kind==="cash"?"cash":"card", card=kind==="card";
   let L=null; try{ L=posReachPins(o.root,o.T,o.f,kind); }catch(e){ L=null; }
   const H=_eatHandOf(o.root);
-  const pr=BABYLON.MeshBuilder.CreateBox(card?"posCard":"posNote",card?{ width:0.054, height:0.004, depth:0.086 }:{ width:0.072, height:0.003, depth:0.14 },scene);
-  pr.material=lpMat(card?"#2f5a9e":"#b8433a"); pr.isPickable=false;
+  const pr=card?BABYLON.MeshBuilder.CreateBox("posCard",{ width:0.054, height:0.004, depth:0.086 },scene):cashMesh(o.v);   // 24 dic: la banconota vera (o.v = taglio), non piu' un rettangolo rosso
+  if(card) pr.material=lpMat("#2f5a9e"); pr.isPickable=false;
   const T0=420, T1=card?1000:750, T2=420, t0=performance.now(); let half=false, fin=false, laid=false;
   const back=()=>{ if(L) L.forEach(k=>{ if(k.tn.rotationQuaternion) k.tn.rotationQuaternion.copyFrom(k.a); }); };
   const obs=scene.onBeforeRenderObservable.add(()=>{
@@ -37291,7 +37519,7 @@ function posPlayerBusy(){
     if(typeof HF!=="undefined" && HF.on) return true;                   // v664c: col gelato / l'hot dog in mano si paga senza gesto
     return !_eatHandOf(avatarRoot); }catch(e){ return true; } }
 function posNoteAway(){ if(POS_PL.note){ try{ POS_PL.note.dispose(); }catch(e){} POS_PL.note=null; } }
-function posPlayerGesture(kind,mid,then){
+function posPlayerGesture(kind,mid,then,v){
   posNoteAway();
   if(posPlayerBusy()){ if(mid) try{ mid(); }catch(e){} then(); return; }
   const V=BABYLON.Vector3, P=player.position;
@@ -37313,7 +37541,7 @@ function posPlayerGesture(kind,mid,then){
   const g=new V(T.x-S.x,0,T.z-S.z); const fd=g.length()>1e-3?g.normalize():f;
   const of=avatarRoot, x0=P.x, z0=P.z; POS_PL.face=ry;
   /* se ci si muove il gesto si interrompe (il braccio torna giu') e si paga lo stesso */
-  posGesture({ root:avatarRoot, T, f:fd, kind, keep:!lay, doneOnAbort:true,
+  posGesture({ root:avatarRoot, T, f:fd, kind, v, keep:!lay, doneOnAbort:true,
     alive:()=>typeof avatarRoot!=="undefined" && avatarRoot===of && Math.hypot(player.position.x-x0,player.position.z-z0)<0.08,
     mid, done:pr=>{ POS_PL.face=null; if(pr){ if(lay) POS_PL.note=pr; else try{ pr.dispose(); }catch(e){} } then(); } });
 }
@@ -37394,6 +37622,7 @@ function payLinesHtml(tot,res){
   let h="<table style='width:100%'>";
   if(res.house) h+=r("ON THE HOUSE",gbp(tot));
   else if(res.method==="cash") h+=r("CASH",gbp(res.given))+r("CHANGE",gbp(res.change));
+  else if(res.split) h+=r("CASH",gbp(res.split))+r("CARD",gbp(tot-res.split));
   else h+=r("CARD",gbp(tot));
   h+=r("<b>BALANCE</b>","<b>"+gbp(res.after)+"</b>");
   return h+"</table>";
@@ -71079,6 +71308,7 @@ function mapPlaces(){
   /* v636 (Giacomo: «aggiungi nella mappa il Green Table»): il taxi lascia davanti alla porta, girati verso l'ingresso */
   out.push({ ic:"\u{1F33F}", name:"Green Table", hub:true, x:GT_X, z:GT_Z, ax:GT_X, az:GT_Z+GT_HD+1.5, face:Math.PI, open:true });
   out.push({ ic:"\u{1F3E0}", name:"Home Sweet Home", hub:true, x:HSH_X, z:HSH_Z, ax:HSH_X, az:HSH_Z+HSH_HD+1.6, face:Math.PI, open:true });   // 24 dic: articoli per la casa
+  ATM_AT.forEach(q=>out.push({ ic:"\u{1F3E7}", name:"Cash machine", hub:true, x:q.x, z:q.z, ax:q.x+Math.sin(q.ry)*1.6, az:q.z+Math.cos(q.ry)*1.6, face:q.ry+Math.PI, open:true }));   // 24 dic: i bancomat
   /* 👟 FASE 5: il taxi lascia sul piazzale, davanti alla porta (sul retro) */
   out.push({ ic:"\u{1F45F}", name:"Shoes & Accessories", hub:true, x:40, z:15, ax:SHOES_DOOR.x, az:SHOES_DOOR.z+0.6, face:Math.PI, open:true });
   /* v309l (Giacomo: «metti skate park sulla mappa»): il taxi ti lascia sul
@@ -71272,6 +71502,11 @@ function buildMoney(){
   if(prof) h+='<div class="tc-prof" style="text-align:center">'
     +'\u{1F469}\u200D\u{1F3EB} Docente: ricarica il portafoglio per provare gli acquisti come un alunno'
     +'<br><button type="button" class="tc-mir-open" data-mtop="1" style="margin:8px auto 0">\u{1F4B3} +'+gbp(WALLET_TOPUP)+'</button></div>';
+  /* 🏧 24 dic: quello che hai davvero in mano, a pezzi */
+  Wallet.fixCash(); { const m=Wallet.cash(), w=cashWhere();
+    h+='<div class="dy-sec">Cash '+w[0]+' \u00b7 <span style="font-weight:400">contanti '+w[1]+'</span></div>'
+      +'<div class="csh-z"><small>\u{1F45B} Cash <b>'+gbp(cashSum(m))+'</b> &nbsp; \u{1F4B3} On your card <b>'+gbp(Wallet.card())+'</b></small>'
+      +(cashHtml(m)||'<i>No cash. Preleva a un bancomat: sulla mappa \u00e8 \u{1F3E7} Cash machine.</i>')+'</div>'; }
   h+='<div class="dy-sec">Your account</div>';
   const row=function(ic,nm,sub,val){ return '<div class="dy-row"><div class="ic">'+ic+'</div><div class="nm">'+nm
     +'<small>'+sub+'</small></div><div class="st">'+val+'</div></div>'; };
@@ -71299,6 +71534,7 @@ function buildMoney(){
     const hh=("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
     return oggi ? "today, "+hh : d.getDate()+" "+MESI[d.getMonth()]+", "+hh; };
   L.forEach(function(e){
+    if(e.k==="atm") return void(h+=row("\u{1F3E7}",_escHtml(e.w||"Cash machine"),quando(e.t),"<b>"+gbp(e.p)+"</b>"));   // prelievo o versamento: il saldo non cambia
     const ic = e.k==="stars" ? "\u2b50" : (e.k==="top" ? "\u{1F4B3}" : (e.k==="job" ? "\u{1F4BC}" : (e.p<0 ? "\u{1F6CD}\uFE0F" : "\u{1F4B7}")));   // 5c-1: 💼 il lavoro
     const nm = e.k==="stars" ? (e.s+" star"+(e.s===1?"":"s")) : _escHtml(e.w||"Payment");
     h+=row(ic,nm,quando(e.t),'<b style="color:'+(e.p<0?"#b3402f":"#2c7a4b")+'">'+(e.p<0?"\u2212":"+")+gbp(Math.abs(e.p))+'</b>'); });
@@ -71612,6 +71848,7 @@ function respawnIfStill(){
 }
 (function(){ const s=document.getElementById("star-btn"); if(s) s.onclick=()=>toggleDiary();
   const mn=document.getElementById("money-n");      // 💷 il saldo apre «My money»
+  const mc=document.getElementById("money-c"); if(mc && mn) mc.onclick=e=>mn.onclick(e);
   if(mn) mn.onclick=e=>{ e.stopPropagation(); if(diaryOpen && diaryTab==="money") closeDiary(); else openDiary("money"); };
   const d=document.getElementById("diary-close"); if(d) d.onclick=closeDiary;
   /* v294 (Giacomo: «il menu teca si puo' chiudere cliccando fuori dalla
@@ -92360,6 +92597,7 @@ function _rvZone(){
   try{ _rvHotDog(W,hE,solid); }catch(e){ console.warn("[river] hot dog",e); }
   try{ _trRiverside(Z,W,hE,rx,rz,fx,fz,rect,box,solid,PROM_B0); }catch(e){ console.warn("[train] Riverside",e); }
   try{ _rvFitness(W,hE,rx,rz,fx,fz,solid,rect,M); }catch(e){ console.warn("[river] fitness",e); }
+  try{ _rvAtm(W,hE); }catch(e){ console.warn("[river] bancomat",e); }
   try{ _rvClues(Z,W,hE,solid); }catch(e){ console.warn("[river] indizi",e); }
   const fresh2=scene.meshes.slice(m0).filter(m=>!m.__dyn); _rvReg(fresh2);
   return RIVER.zone_=Z; }
