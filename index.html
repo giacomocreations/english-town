@@ -5456,7 +5456,10 @@ function _softFaceTex(F,o){
     if(o.brows==="slit"&&s>0){ const u=cx+bw*0.42; x.strokeStyle=rgb(mul(sk,0.98)); x.lineWidth=5.5*S/1024; x.beginPath(); x.moveTo(X(u-0.0006),Y(by-0.004)); x.lineTo(X(u+0.0014),Y(by+0.0095)); x.stroke(); }
     soft(cx,by+0.001,bw*1.1,0.007,W,0.16,h); });
   /* naso: narici, ali, ombra sotto la punta */
-  const nb=ty-0.0065; soft(0,nb-0.003,0.013,0.0055,shade,0.55);
+  /* le narici stanno sotto il naso VERO: si cerca lo scalino fra la punta e il labbro. A quota
+     fissa finivano disegnate sul labbro, staccate dal naso, e ne sembravano un secondo */
+  let nb=ty-0.0065; if(F.surf){ let g=0.0012, z0=null; for(let y=ty+0.005;y>ty-0.013;y-=0.001){ const a=F.surf(0.0056,y), b=F.surf(-0.0056,y), z=a===null||b===null?null:(a+b)/2; if(z!==null&&z0!==null&&z0-z>g){ g=z0-z; nb=y+0.0012; } z0=z; } }
+  soft(0,nb-0.003,0.013,0.0055,shade,0.55);
   [-1,1].forEach(s=>{ soft(s*0.0056,nb-0.0006,0.0036,0.0021,mul(shade,0.35),0.95); soft(s*0.0125,nb+0.004,0.0035,0.0065,shade,0.42); soft(s*0.0095,nb+0.0035,0.006,0.0055,W,0.35,h); soft(s*0.0056,nb-0.0006,0.0036,0.0022,B,0.7,h); });
   soft(0,ty+0.002,0.007,0.007,W,0.22,h); soft(0,(ty+ey)/2+0.006,0.0045,0.018,mul(sk,1.12),0.30);
   /* labbra */
@@ -5483,16 +5486,23 @@ function _softFaceTex(F,o){
 /* le texture dei visi si dividono fra chi ha lo stesso viso; quelle rimaste senza
    padrone si buttano quando diventano troppe */
 function _softFaceGet(F,o,user){
-  const k=JSON.stringify(o); let e=SOFT.faces[k]; if(!e){ e=SOFT.faces[k]=_softFaceTex(F,o); e.u=new Set(); e.cv=null;
+  const mm=v=>Math.round(v*2000), k=JSON.stringify(o)+[F.ey,F.tip.y,F.my,F.chin,F.eyes[1].x].map(mm).join(); let e=SOFT.faces[k];      /* anche le misure: due modelli diversi non si dividono il disegno */ if(!e){ e=SOFT.faces[k]=_softFaceTex(F,o); e.u=new Set(); e.cv=null;
     const L=Object.keys(SOFT.faces); if(L.length>40) L.forEach(q=>{ const f=SOFT.faces[q]; if(q===k) return; f.u.forEach(m=>{ if(m.isDisposed()||m.__softFE!==f) f.u.delete(m); }); if(!f.u.size){ f.tc.dispose(); if(f.tg) f.tg.dispose(); delete SOFT.faces[q]; } }); }
   user.__softFE=e; e.u.add(user); return e; }
 /* dove cade il disegno sulla pelle della testa (M, F = misure del viso): vale per il
    modello, quindi una volta per geometria */
 function _softFaceUV(skin,M,F){
-  const g=skin.geometry; if(!g||g.__sfUV) return; g.__sfUV=1; const VB=BABYLON.VertexBuffer, V3=BABYLON.Vector3, sz=0.2, cy0=F.ey-0.018;
+  const g=skin.geometry; if(!g||g.__sfUV) return; g.__sfUV=M.s; const VB=BABYLON.VertexBuffer, V3=BABYLON.Vector3, sz=0.2, cy0=F.ey-0.018;
   const p=skin.__noseP0||skin.getVerticesData(VB.PositionKind), a=new Float32Array(p.length);   // sulle posizioni di fabbrica: narici e barba seguono naso e mento
   for(let i=0;i<p.length;i+=3){ const d=new V3(p[i],p[i+1],p[i+2]).subtract(M.E), x=V3.Dot(d,M.R)/M.s, y=V3.Dot(d,M.U)/M.s, z=V3.Dot(d,M.F)/M.s; a[i]=x/sz+0.5; a[i+1]=(y-cy0)/sz+0.5; a[i+2]=(z>-0.05&&y>F.chin-0.02&&y<0.14&&Math.abs(x)<0.11)?1:0; }
   skin.setVerticesData("sfc",a,false,3); }
+/* 24 dic (Giacomo: «vedo nasi sovrapposti, qui nel ranger ad esempio»). Le coordinate
+   qui sopra si calcolano una volta sola, con la scala del PRIMO personaggio che usa quel
+   modello; gli altri, piu' alti o piu' bassi, dipingevano con la propria: naso e bocca
+   cadevano fino a 7 mm piu' giu' del naso vero. Le misure del viso si riportano alla
+   scala con cui e' fatta la geometria. */
+function _softFaceF(skin,M,F){ const s0=skin.geometry&&skin.geometry.__sfUV, k=s0?M.s/s0:1; if(Math.abs(k-1)<1e-4) return F;
+  return Object.assign({},F,{ ey:F.ey*k, chin:F.chin*k, my:F.my*k, tip:{ y:F.tip.y*k, z:F.tip.z*k }, eyes:F.eyes.map(e=>({ x:e.x*k, y:e.y*k, w:e.w*k, h:e.h*k, s:e.s })), surf:(x,y)=>{ const z=F.surf(x/k,y/k); return z===null?null:z*k; } }); }
 /* da richiamare dopo che il guardaroba ha dipinto (giocatore; look = colori e forme del viso) */
 function _softDress(meshes,look){
   if(!SOFT.on||!meshes) return;
@@ -5514,7 +5524,7 @@ function _softHeadC(skin){ if(!skin) return [0,1.5,0]; const r=skin.getVerticesD
 function _softFace(H,skin,look,opt){
   const M=H.__accM, F=H.__faceM; if(!M||!F) return;
   _softFaceUV(skin,M,F);
-  const E=_softFaceGet(F,Object.assign({ skin:look.skin, hair:look.hair, eye:look.eye, f:!!look.f, eyes:look.eyes||"", mouth:look.mouth||"" },look.eye2?{ eye2:look.eye2 }:null,SF_BROWS[look.brows]?{ brows:look.brows }:null,look.marks?{ marks:look.marks }:null,look.beard?{ beard:look.beard }:null,opt),skin);
+  const E=_softFaceGet(_softFaceF(skin,M,F),Object.assign({ skin:look.skin, hair:look.hair, eye:look.eye, f:!!look.f, eyes:look.eyes||"", mouth:look.mouth||"" },look.eye2?{ eye2:look.eye2 }:null,SF_BROWS[look.brows]?{ brows:look.brows }:null,look.marks?{ marks:look.marks }:null,look.beard?{ beard:look.beard }:null,opt),skin);
   const pl=_softMat(skin.material,0); pl.face=E.tc; pl.faceG=E.tg; }
 
 /* coordinate della scarpa: lungo il piede 0..1, di traverso (m), altezza (m) */
@@ -5548,10 +5558,63 @@ function _softModel(key){
     let t=-9, zs=0, n=0; const hd=ms.filter(m=>/Hair|Skin/.test(m.material.name)).map(m=>m.getVerticesData("srp"));
     hd.forEach(r=>{ for(let i=1;i<r.length;i+=4) t=Math.max(t,r[i]); }); hd.forEach(r=>{ for(let i=0;i<r.length;i+=4) if(r[i+1]>t-0.2){ zs+=r[i+2]; n++; } });
     SOFT.hc=SOFT.hc||{}; SOFT.hc[key]=[0,t-0.12,zs/Math.max(1,n)];
+    if(key==="npcWoman") try{ _softWHair(c,ms); }catch(e){ console.warn("[soft] capelli",e); }
   }catch(e){ console.warn("[soft] modello",key,e); } }
+/* 24 dic (Giacomo: «sistema i capelli di questa ragazza inoltre»). Il modello npcWoman
+   (Wren, Jess, Amy, Kim...) aveva una calottina rasata con quattro strisce sulla fronte e
+   nemmeno le orecchie: sembrava calvo. Qui prende tre tagli veri a ciocche, gli stessi del
+   parrucchiere, costruiti UNA volta sul modello; ogni personaggio ne usa uno (sempre lo
+   stesso) e tiene il suo colore. Tagli che coprono le orecchie, che il modello non ha. */
+const SF_WHAIR=[ (g,M,S,Mt)=>HAIR_BUILD.bob(g,M,S,Mt,"f"),
+  (g,M,S,Mt)=>{ const X=_hxKit(M,S); X.cap(_hxL(HXL.low),0.008); _hxLong(X,{ part:0, yF:-0.112, yB:-0.150, a0:0.35, inn:0.006 }); _hxFringe(X,{ y:0.020, a:0.32, tip:0.8 }); X.done(g,Mt.hair,{ w:true }); },
+  (g,M,S,Mt)=>{ const X=_hxKit(M,S); X.cap(_hxL(HXL.low),0.009); _hxLong(X,{ part:0.035, yF:-0.112, yB:-0.145, a0:0.33, wave:0.0080, wk:58, lift:0.015, n2:9 }); X.done(g,Mt.hair,{ w:true }); } ];      // corti alle spalle: piu' lunghi si aprivano a tenda sulle spalle larghe del modello
+function _softWHair(c,ms){
+  const V3=BABYLON.Vector3, skM=ms.filter(m=>/(^|_)Skin$/.test(m.material.name)).sort((a,b)=>b.getTotalVertices()-a.getTotalVertices())[0], hair=ms.find(m=>/(^|_)Hair$/.test(m.material.name)), base=ms.find(m=>/(^|_)HairBase$/.test(m.material.name));
+  if(!skM||!hair) return;
+  const rp=skM.getVerticesData("position"), sp=skM.getVerticesData("srp"); let lo=0, hi=0; for(let i=0;i<sp.length/4;i++){ if(sp[4*i+1]<sp[4*lo+1]) lo=i; if(sp[4*i+1]>sp[4*hi+1]) hi=i; }
+  const s0=Math.hypot(rp[3*hi]-rp[3*lo],rp[3*hi+1]-rp[3*lo+1],rp[3*hi+2]-rp[3*lo+2])/Math.hypot(sp[4*hi]-sp[4*lo],sp[4*hi+1]-sp[4*lo+1],sp[4*hi+2]-sp[4*lo+2]);
+  const fake={ id:"wh", meshes:ms }, R0=_npcFaceRig(fake,{ s:s0 }); if(!R0) return;
+  const A=R0.M, bone=R0.hi, mi=skM.getVerticesData("matricesIndices"), mw=skM.getVerticesData("matricesWeights"), M={ E:A.E, R:A.R, U:A.U, F:A.F, s:s0 };
+  const loc=(p,i)=>{ const d=new V3(p[i],p[i+1],p[i+2]).subtract(M.E); return { x:V3.Dot(d,M.R)/M.s, y:V3.Dot(d,M.U)/M.s, z:V3.Dot(d,M.F)/M.s }; };
+  const head=[]; for(let v=0;v<rp.length/3;v++){ let w=0; for(let k=0;k<4;k++) if(mi[4*v+k]===bone) w+=mw[4*v+k]; if(w>=0.5) head.push(v); }
+  /* la pelle ha due fessure agli angoli della bocca (le copriva la bocca del modello, ora
+     dipinta) e ci si vedeva attraverso: si chiudono coi vertici che ci sono gia' */
+  { const I=Array.from(skM.getIndices()), kq=v=>[0,1,2].map(k=>Math.round(rp[3*v+k]/s0*20000)).join(), rep=new Map(), W=[]; for(let v=0;v<rp.length/3;v++){ const k=kq(v); if(!rep.has(k)) rep.set(k,v); W[v]=rep.get(k); }
+    const E=new Map(); for(let t=0;t<I.length;t+=3) for(let k=0;k<3;k++){ const a=W[I[t+k]], b=W[I[t+(k+1)%3]]; if(a!==b) E.set(a+"_"+b,[a,b]); }
+    const nx=new Map(); E.forEach(e=>{ if(E.has(e[1]+"_"+e[0])) return; const l=loc(rp,3*e[0]), q=loc(rp,3*e[1]); if([l,q].every(u=>Math.abs(u.x)<0.06&&u.y<-0.03&&u.y>-0.11&&u.z>-0.04)) nx.set(e[1],e[0]); });
+    const done=new Set(); let add=0; nx.forEach((_,a0)=>{ if(done.has(a0)) return; const L=[a0]; done.add(a0); let a=nx.get(a0); while(a!==undefined&&a!==a0&&!done.has(a)&&L.length<40){ L.push(a); done.add(a); a=nx.get(a); } if(a!==a0||L.length<3) return; for(let k=1;k<L.length-1;k++){ I.push(L[0],L[k],L[k+1]); add++; } });
+    c.__slits=add; if(add) skM.setIndices(I); }
+  /* la testa di questo modello riportata a quella per cui sono disegnati i tagli */
+  { const xs=head.map(v=>loc(rp,3*v)).filter(l=>l.y>0.01&&l.y<0.06).map(l=>Math.abs(l.x)).sort((a,b)=>a-b), rx=xs[Math.floor(xs.length*0.95)]||0.092; M.s*=rx/0.092; }
+  M.SPL=head.map(v=>loc(rp,3*v)); M.faceZ=Math.max(...M.SPL.filter(l=>Math.abs(l.x)<0.03&&l.y>0.01&&l.y<0.05).map(l=>l.z)); if(!isFinite(M.faceZ)) M.faceZ=0.02;
+  M.BPL=[]; ms.forEach(m=>{ if(/Hair|Eyebrows/.test(m.material.name)) return; const p=m.getVerticesData("position"); for(let i=0;i<p.length;i+=3){ const l=loc(p,i); if(l.y<-0.08&&l.y>-0.48&&Math.abs(l.x)<0.22) M.BPL.push(l); } });
+  /* dallo spazio della testa ai metri a riposo («srp», serve alla trama) */
+  let cx=0,cy=0,cz=0,co=0; head.forEach((v,i)=>{ const l=M.SPL[i]; cx+=sp[4*v]; cy+=sp[4*v+1]-l.y*M.s/s0; cz+=sp[4*v+2]; }); const n=head.length, mz=M.SPL.reduce((a,l)=>a+l.z,0)/n; cx/=n; cy/=n; cz/=n; let cox=0; head.forEach((v,i)=>{ co+=(M.SPL[i].z-mz)*(sp[4*v+2]-cz); cox+=M.SPL[i].x*(sp[4*v]-cx); }); const kz=(co<0?-1:1)*M.s/s0, kx=(cox<0?-1:1)*M.s/s0;
+  const vol=(p,I,on)=>{ let t=0; for(let i=0;i<I.length;i+=3){ const a=I[i]*3,b=I[i+1]*3,q=I[i+2]*3; if(on&&!on(I[i])) continue; const e=M.E, ax=p[a]-e.x,ay=p[a+1]-e.y,az=p[a+2]-e.z,bx=p[b]-e.x,by=p[b+1]-e.y,bz=p[b+2]-e.z,dx=p[q]-e.x,dy=p[q+1]-e.y,dz=p[q+2]-e.z; t+=ax*(by*dz-bz*dy)+ay*(bz*dx-bx*dz)+az*(bx*dy-by*dx); } return t; };
+  const isH=new Set(head), vs=vol(rp,skM.getIndices(),v=>isH.has(v)), S=_hairScalp(M), wfn=_hairWeights(R0.sk), L=[], lite0=HX.lite, hat0=HX.hat;
+  HX.lite=true; HX.hat=false;
+  try{ SF_WHAIR.forEach(cut=>{ const g=new BABYLON.TransformNode("wh",scene); cut(g,M,S,{ hair:null, hair2:null, fade:null, tie:null });
+      const D={ p:[], n:[], i:[], c:[], r:[], mi:[], mw:[] };
+      g.getChildMeshes().forEach(m=>{ const p=m.getVerticesData("position"), nn=m.getVerticesData("normal"), cc=m.getVerticesData("color"), I=m.getIndices(), b0=D.p.length/3;
+        for(let i=0,v=0;i<p.length;i+=3,v++){ const q=M.E.add(M.R.scale(p[i]*M.s)).addInPlace(M.U.scale(p[i+1]*M.s)).addInPlace(M.F.scale(p[i+2]*M.s)), t=M.R.scale(nn[i]).addInPlace(M.U.scale(nn[i+1])).addInPlace(M.F.scale(nn[i+2]));
+          D.p.push(q.x,q.y,q.z); D.n.push(t.x,t.y,t.z); if(cc) D.c.push(cc[4*v],cc[4*v+1],cc[4*v+2],1); else D.c.push(1,1,1,1);
+          D.r.push(cx+p[i]*kx,cy+p[i+1]*M.s/s0,cz+(p[i+2]-mz)*kz,0.07);
+          const w=wfn({ x:p[i], y:p[i+1], z:p[i+2] }); for(let k=0;k<4;k++){ D.mi.push(w[k]?w[k][0]:0); D.mw.push(w[k]?w[k][1]:0); } }
+        for(let i=0;i<I.length;i++) D.i.push(b0+I[i]); });
+      g.dispose(false,false);
+      if(vol(D.p,D.i)*vs<0) for(let i=0;i<D.i.length;i+=3){ const t=D.i[i+1]; D.i[i+1]=D.i[i+2]; D.i[i+2]=t; }
+      if(D.p.length) L.push(D); }); }
+  finally{ HX.lite=lite0; HX.hat=hat0; }
+  if(!L.length) return; c.__whair=L; _softWHairOn(c,hair,0);
+  if(base){ const p=new Float32Array(base.getVerticesData("position").length), q=M.E.subtract(M.F.scale(0.05*M.s)); for(let i=0;i<p.length;i+=3){ p[i]=q.x; p[i+1]=q.y; p[i+2]=q.z; } base.setVerticesData("position",p,false); } }
+function _softWHairOn(c,m,k){ const L=c.__whair, D=L[k%L.length]; let g=D.g;
+  if(!g||g.isDisposed()||!g.meshes.length){ const vd=new BABYLON.VertexData(); vd.positions=D.p; vd.normals=D.n; vd.indices=D.i; vd.colors=D.c; vd.matricesIndices=D.mi; vd.matricesWeights=D.mw;
+    g=D.g=new BABYLON.Geometry("whair"+k+"_"+(_lpN++),scene,vd,false); g.setVerticesData("srp",D.r,false,4); }
+  if(m.geometry!==g){ g.applyToMesh(m); m.subMeshes=[]; new BABYLON.SubMesh(0,0,D.p.length/3,0,D.i.length,m); } m.hasVertexAlpha=false; m.useVertexColors=true; m.__soft=true; }
 /* i materiali di un corpo clonato. cas = rig del guardaroba (compagni e NPC vestiti) */
 function _softBody(meshes,key){
   if(!SOFT.on||!containers[key]||!containers[key].__soft) return; const hc=(SOFT.hc&&SOFT.hc[key])||[0,1.6,0], cas=/^avatar/.test(key), uso=new Map();
+  if(containers[key].__whair) meshes.forEach(m=>{ const q=m.material&&m.material.name.match(/^(.*)_Hair$/); if(q){ let h=0; for(let i=0;i<q[1].length;i++) h=(h*31+q[1].charCodeAt(i))>>>0; _softWHairOn(containers[key],m,h); } });
   if(cas) meshes.forEach(m=>{ if(m.material&&/Casual_Feet/.test(m.name)&&!/Skin/.test(m.material.name)&&!/_feet$/.test(m.material.name)){ const o=m.material; let c=uso.get(o); if(!c) uso.set(o,c=o.clone(o.name)); m.material=c; m.material.__sfFeet=1; } });
   meshes.forEach(m=>{ const mt=m.material; if(!mt||!mt.albedoColor||!m.isVerticesDataPresent("srp")) return; m.hasVertexAlpha=false;
     if(cas&&/(^|_)(Eyebrows|Hair_Brown)/.test(mt.name)) m.isVisible=false;       // le sopracciglia sono dipinte
@@ -5641,6 +5704,10 @@ function _softPeer(meshes,key,root,look){
    sopracciglia del modello spariscono nella geometria comune (sono dipinti) */
 function _softNpcRig(npc){ const C=SOFT.rig=SOFT.rig||{}; let R=C[npc.__model];
   if(!R){ R=_npcFaceRig(npc); if(!R) return null; const by=new Map(); R.allV.forEach(e=>{ if(!by.has(e.mesh)) by.set(e.mesh,[]); by.get(e.mesh).push(e.v); });
+    /* sopracciglia del modello fatte coi capelli (npcMan2): pezzi staccati sopra gli occhi. Erano doppie, sotto quelle dipinte */
+    npc.meshes.forEach(m=>{ if(!m.material||!/_Hair$/.test(m.material.name)||npc.__model==="npcWoman") return; const p=m.getVerticesData("position"), I=m.getIndices(), n=p.length/3, U=new Int32Array(n), f=v=>{ while(U[v]!==v) v=U[v]=U[U[v]]; return v; }, at=new Map(); for(let v=0;v<n;v++){ U[v]=v; const k=[0,1,2].map(q=>Math.round(p[3*v+q]/R.M.s*5000)).join(); if(at.has(k)) U[v]=f(at.get(k)); else at.set(k,v); }
+      for(let t=0;t<I.length;t+=3){ U[f(I[t+1])]=f(I[t]); U[f(I[t+2])]=f(I[t]); } const G=new Map(); for(let v=0;v<n;v++){ const g=f(v); if(!G.has(g)) G.set(g,[]); G.get(g).push(v); }
+      const L=[]; G.forEach(vs=>{ if(vs.every(v=>{ const d=new BABYLON.Vector3(p[3*v],p[3*v+1],p[3*v+2]).subtract(R.M.E), x=BABYLON.Vector3.Dot(d,R.M.R)/R.M.s, y=BABYLON.Vector3.Dot(d,R.M.U)/R.M.s, z=BABYLON.Vector3.Dot(d,R.M.F)/R.M.s; return y>-0.005&&y<0.048&&Math.abs(x)<0.075&&z>-0.05; })) L.push(...vs); }); if(L.length) by.set(m,(by.get(m)||[]).concat(L)); });
     const c=R.M.E.subtract(R.M.F.scale(0.03*R.M.s)); by.forEach((vs,m)=>{ const P=Float32Array.from(m.getVerticesData("position")); vs.forEach(v=>{ P[v*3]=c.x; P[v*3+1]=c.y; P[v*3+2]=c.z; }); m.setVerticesData("position",P,false); });
     C[npc.__model]={ n:R.H.name.slice(npc.id.length), M:R.M, F:R.F, hi:R.hi }; }
   const S=C[npc.__model], H=npc.meshes.find(m=>m.name===npc.id+S.n); npc.meshes.forEach(m=>{ if(m.material&&/Eyebrows/.test(m.material.name)) m.isVisible=false; });
@@ -5649,7 +5716,7 @@ function _softNpcRig(npc){ const C=SOFT.rig=SOFT.rig||{}; let R=C[npc.__model];
 const _softFQ=[];
 function _softNpcFace(npc,H,M,F,skinM,face,hair){
   _softFaceUV(skinM,M,F); const mp=skinM.material.__softP, c0=skinM.material.albedoColor, lin=mp&&mp.a0&&c0&&c0.equalsWithEpsilon(mp.a0,0.002);
-  npc.__softF={ skin:skinM, F, o:{ skin:lin?c0.toGammaSpace().toHexString():face.skin, hair:hair||"#3a2a18", eye:(LOOK_EYEC.find(x=>x.id===face.eyec)||LOOK_EYEC[1]).hex, f:npc.gender==="f", eyes:face.eyes||"", mouth:face.mouth||"", size:512, lite:1 }, st:0 };
+  npc.__softF={ skin:skinM, F:_softFaceF(skinM,M,F), o:{ skin:lin?c0.toGammaSpace().toHexString():face.skin, hair:hair||"#3a2a18", eye:(LOOK_EYEC.find(x=>x.id===face.eyec)||LOOK_EYEC[1]).hex, f:npc.gender==="f", eyes:face.eyes||"", mouth:face.mouth||"", size:512, lite:1 }, st:0 };
   /* le palpebre che sbattono: lo stesso tono che ha la pelle a schermo */
   if(c0){ const e=(lin||c0===skinM.material.__sfPaint?1:2.2)/1.6; face.skin=new BABYLON.Color3(Math.pow(c0.r,e),Math.pow(c0.g,e),Math.pow(c0.b,e)).scale(0.86).toHexString(); } }
 function _softNpcNear(npc){ const s=npc.__softF; if(s&&!s.st){ s.st=1; _softFQ.push(npc); } }
@@ -109003,12 +109070,13 @@ function _accLens(w,h,d,n,taper){
    ad angolo retto piu' una barra dritta sopra le lenti. */
 function _accTemple(g,mat,s,x0,y0,z0,xw,zEnd,r){
   const V=BABYLON.Vector3;
-  const pts=BABYLON.Curve3.CreateQuadraticBezier(new V(s*x0,y0,z0), new V(s*(xw+0.003),y0,z0-0.001),
-                                                 new V(s*xw,y0-0.002,z0-0.032), 10).getPoints();
-  /* 24 dic: seguono la testa che si stringe dietro: dritte, spuntavano nel vuoto oltre la nuca */
-  const SP=(_accTemple.M&&_accTemple.M.SPL)||[], zA=z0-0.032;
-  for(let k=1;k<=6;k++){ const z=zA+(zEnd-zA)*k/6; let x=0; SP.forEach(l=>{ if(Math.abs(l.z-z)<0.015&&l.y>-0.01&&l.y<0.04) x=Math.max(x,Math.abs(l.x)); });
-    pts.push(new V(s*(x>0.03?Math.min(xw,x+r):xw),y0-0.002-0.005*k/6,z)); }
+  /* 24 dic: seguono la testa. La larghezza unica (quella all'orecchio) le faceva
+     sporgere di lato accanto alle lenti e nel vuoto dietro la nuca */
+  const SP=(_accTemple.M&&_accTemple.M.SPL)||[], zA=z0-0.032, wAt=z=>{ let x=0; SP.forEach(l=>{ if(Math.abs(l.z-z)<0.015&&l.y>-0.01&&l.y<0.04) x=Math.max(x,Math.abs(l.x)); }); return x>0.03?Math.min(xw,x+r+0.001):xw-Math.max(0,-0.085-z)*0.35; };      /* dove non c'e' pelle da misurare (ragazza) si stringe da sola */
+  const xa=Math.max(x0+0.003,wAt(zA));
+  const pts=BABYLON.Curve3.CreateQuadraticBezier(new V(s*x0,y0,z0), new V(s*(xa+0.003),y0,z0-0.001),
+                                                 new V(s*xa,y0-0.002,zA), 10).getPoints();
+  for(let k=1;k<=6;k++){ const z=zA+(zEnd-zA)*k/6; pts.push(new V(s*wAt(z),y0-0.002-0.005*k/6,z)); }
   const t=BABYLON.MeshBuilder.CreateTube("acc",{path:pts,radius:r,tessellation:10,cap:BABYLON.Mesh.CAP_ALL},scene);
   t.material=mat; t.parent=g; return t; }
 function _accBridge(g,mat,z,xi,y,r){
@@ -110638,9 +110706,9 @@ function npcFaceFor(id,o){
 function _npcMatHex(meshes,re,skip){ const m=meshes.find(x=>x.material && re.test(x.material.name) && !(skip&&skip.test(x.material.name)));
   return m?_npcCol(m.material):null; }
 /* misura generica della testa (rig NON del giocatore). Ritorna { H, hi, M, F, skin, eyes:[{mesh,idx}] } o null */
-function _npcFaceRig(npc){
+function _npcFaceRig(npc,o){            /* o = { s } : dal modello di partenza, con la scala gia' nota (capelli) */
   const V3=BABYLON.Vector3, VB=BABYLON.VertexBuffer;
-  const own=npc.meshes.filter(m=>m.skeleton && m.material && m.getTotalVertices()>0 && String(m.material.name).indexOf(npc.id+"_")===0);
+  const own=npc.meshes.filter(m=>m.skeleton && m.material && m.getTotalVertices()>0 && (o || String(m.material.name).indexOf(npc.id+"_")===0));
   if(!own.length) return null;
   const sk=own[0].skeleton, hi=sk.bones.findIndex(b=>b.name==="Head"); if(hi<0) return null;
   const headMask=m=>{ const mi=m.getVerticesData(VB.MatricesIndicesKind), mw=m.getVerticesData(VB.MatricesWeightsKind); if(!mi||!mw) return null;
@@ -110691,8 +110759,8 @@ function _npcFaceRig(npc){
     if(A.length&&B.length){ let Rr=avg(A).subtract(avg(B)); Rr=Rr.subtract(U.scale(V3.Dot(Rr,U)));
       if(Rr.length()>1e-9){ const Fn=V3.Cross(Rr.normalize(),U).normalize(); F=(V3.Dot(Fn,F)<0)?Fn.scale(-1):Fn; R=V3.Cross(U,F).normalize(); } } }
   /* la scala: unita' grezze per metro, dalle ossa (bind) contro il mondo (riposo) */
-  let s=0;
-  try{ const tn=n=>{ const b=sk.bones.find(x=>x.name===n); const t=b&&b.getTransformNode&&b.getTransformNode(); if(t){ t.computeWorldMatrix(true); return t.getAbsolutePosition().clone(); } return b?b.getAbsolutePosition(H):null; };
+  let s=o?o.s:0;
+  if(!s) try{ const tn=n=>{ const b=sk.bones.find(x=>x.name===n); const t=b&&b.getTransformNode&&b.getTransformNode(); if(t){ t.computeWorldMatrix(true); return t.getAbsolutePosition().clone(); } return b?b.getAbsolutePosition(H):null; };
     _botRest(sk);
     const wH=tn("Head"), wB=tn(pHip?(sk.bones.find(x=>x.name==="Hips")?"Hips":"Body"):"Neck");
     const rB=pHip||pn;
@@ -111027,21 +111095,27 @@ function _coatTrimMat(it,C){
   if(it.trim==="lapel") return _coatMat({ hex:_hexLum(C.hex)<0.12?"#08080b":_hexMul(C.hex,0.35), metal:false },0.95);   // raso
   const L=_hexLum(C.hex);
   return _coatMat({ hex:L<0.18?"#7d868f":"#262d33", metal:false },0.25); }
-/* il collo alto: una fascia che sale dal giro della giacca, aperta davanti
-   sulla cerniera, col bordo arrotondato */
-function _coatCollar(g,M,mat){
-  const V=BABYLON.Vector3, nz=M.nz, rN=_bodyRad(M,nz,true), N=36, H0=0.040, y0=M.neckY-0.008, A0=0.22;
-  const Rf=(a,y)=>Math.min(M.nr+0.072, Math.max(M.nr+0.014, rN(a,y)+0.015));
-  const R=[]; for(let i=0;i<=N;i++){ const a=A0+(2*Math.PI-2*A0)*i/N; R.push(Math.max(Rf(a,y0),Rf(a,y0+H0*0.5))); }
-  const R0=R.slice(); for(let k=0;k<5;k++){ const R2=R.map((r,i)=>Math.max(R0[i],(R[Math.max(0,i-1)]+r+R[Math.min(N,i+1)])/3)); for(let i=0;i<=N;i++) R[i]=R2[i]; }
-  const at=(a,y,r)=>new V(Math.sin(a)*r, y, nz+Math.cos(a)*r);
-  const pos=[], ind=[], top=[];
-  for(let i=0;i<=N;i++){ const a=A0+(2*Math.PI-2*A0)*i/N, y=y0+0.004*Math.cos(a);
-    const pb=at(a,y,R[i]), pt=at(a,y+H0,R[i]*0.94); pos.push(pb.x,pb.y,pb.z, pt.x,pt.y,pt.z); top.push(pt); }
-  for(let i=0;i<N;i++){ const k=2*i; ind.push(k,k+2,k+1, k+1,k+2,k+3); }
+/* il collo alto (rifatto il 24 dic): era un nastro rigido, sospeso sopra le spalle, che
+   davanti si apriva in due e lasciava vedere la felpa ai lati. Ora nasce DENTRO il giro
+   della giacca, sale stringendosi, ha uno spessore, e davanti si chiude sulla cerniera
+   aprendosi appena in alto con gli angoli tondi. */
+function _coatCollar(g,M,mat,ex){
+  const V=BABYLON.Vector3, nz=M.nz, rN=_bodyRad(M,nz,true), N=44, NJ=6, hood=_hairScalp(M).skull, q=hood?_hairScalp(M).rx/0.0947:1, nY=M.neckY*q, nR=hood?0.062*q:M.nr,      /* q: le misure valgono per chiunque, alto o basso */
+     bk=a=>{ const t=Math.max(0,Math.min(1,(0.02-Math.cos(a))/0.85)); return hood?t*t*(3-2*t):0; }, yb=a=>nY+q*(-(hood?0.040:0.004)+0.036*bk(a)), yt=a=>nY+q*((hood?0.026:0.034)+0.012*bk(a));      // il ragazzo ha dietro il cappuccio: li' nasce piu' in alto; la ragazza ha la maglietta: collo piu' stretto
+  const rows=[]; for(let j=0;j<=NJ;j++){ const t=j/NJ; let R=[]; for(let i=0;i<N;i++){ const a=i/N*2*Math.PI, y=yb(a)+(yt(a)-yb(a))*t, cap=(ex||0)+nR+(hood?q*(0.118-0.050*t*(1-bk(a))):0.066-0.034*t); R.push(Math.min(cap,Math.max(nR+0.014,rN(a,y)+0.011+(ex||0)))); }
+    const R0=R.slice(); for(let k=0;k<6;k++) R=R.map((r,i)=>Math.max(Math.min(R0[i],r+0.004),(R[(i+N-1)%N]+r+R[(i+1)%N])/3));
+    rows.push(R); }
+  for(let j=NJ-1;j>=0;j--) rows[j]=rows[j].map((r,i)=>Math.max(r,rows[j+1][i]+0.0015));      /* si stringe solo salendo */
+  if(hood) rows[0]=rows[0].map((r,i)=>r-0.014*bk(i/N*2*Math.PI));      /* dietro l'orlo si infila sotto la stoffa */
+  const rad=(j,a)=>{ const x=((a/(2*Math.PI)*N)%N+N)%N, i=Math.floor(x), u=x-i; return rows[j][i]*(1-u)+rows[j][(i+1)%N]*u; };
+  const NA=48, NC=NJ*2+3, pos=[], ind=[];
+  for(let i=0;i<=NA;i++) for(let c=0;c<NC;c++){           /* sezione: fuori dal basso in alto, bordo tondo, dentro dall'alto in basso */
+    const out=c<=NJ, j=out?c:c===NJ+1?NJ:NC-1-c, t=j/NJ, a0=0.035+0.11*Math.pow(t,2.4), a=a0+(2*Math.PI-2*a0)*i/NA, r=rad(j,a)-(out?0:c===NJ+1?0.003:0.0065), y=yb(a)+(yt(a)-yb(a))*t+(c===NJ+1?0.0032:0)-0.010*Math.cos(a)*(1-0.4*t);
+    pos.push(Math.sin(a)*r,y,nz+Math.cos(a)*r); }
+  for(let i=0;i<NA;i++) for(let c=0;c<NC-1;c++){ const k=i*NC+c; ind.push(k,k+NC,k+1, k+1,k+NC,k+NC+1); }
+  [0,NA].forEach(i=>{ for(let c=0;c<NJ;c++){ const a=i*NC+c, b=a+1, d=i*NC+NC-1-c, e=d-1; ind.push(a,b,d, b,e,d); } });      // i due bordi davanti
   const vd=new BABYLON.VertexData(); vd.positions=pos; vd.indices=ind; const nn=[]; BABYLON.VertexData.ComputeNormals(pos,ind,nn); vd.normals=nn;
-  const m=new BABYLON.Mesh("acc",scene); vd.applyToMesh(m,false); m.material=mat; m.parent=g;
-  const rim=BABYLON.MeshBuilder.CreateTube("acc",{path:top,radius:0.005,tessellation:6,cap:BABYLON.Mesh.CAP_ALL},scene); rim.material=mat; rim.parent=g; }
+  const m=new BABYLON.Mesh("acc",scene); vd.applyToMesh(m,false); m.material=mat; m.parent=g; }
 /* il collo di pelo: un salsicciotto fatto di ciuffi, appoggiato sulle spalle */
 function _coatFur(g,M,mat){ const V=BABYLON.Vector3, nz=M.nz, rN=_bodyRad(M,nz,true), y=M.neckY-0.012, NA=72, NB=11, P=[], T=[]; let R=[];
   for(let i=0;i<NA;i++){ const a=i/NA*2*Math.PI; R.push(Math.min(M.nr+0.075,Math.max(M.nr+0.022,rN(a,y)+0.010))); }
@@ -111267,7 +111341,7 @@ function dressCoat(meshes,coatId,colId,holder){
   if(it.collar||it.bow||it.fur){ try{
     const hsk=H.skeleton; let bi=-1; for(const n of ["Neck","Chest","Torso"]){ bi=hsk.bones.findIndex(b=>b.name===n); if(bi>=0) break; }
     if(bi>=0){ const g=new BABYLON.TransformNode("coatNeck",scene);
-      if(it.collar) _coatCollar(g,M,_coatTrimMat(it,C));
+      if(it.collar) _coatCollar(g,M,_coatTrimMat(it,C),it.trim==="yoke"||it.quilt?0.013:0);
       if(it.bow) _coatBow(g,M);
       if(it.fur) _coatFur(g,M,_accMat(it.fur,0.03));
       try{ _accMerge(g); }catch(e){}
@@ -111462,22 +111536,25 @@ const _hxV=(x,y,z)=>new BABYLON.Vector3(x,y,z);
    vertici della pelle a ogni punto */
 function _hxTable(S,M){
   if(S.hx) return S.hx; const key=(S.skull?"m":"f")+(M.SPL||[]).length, NA=48, NE=24; let T=HX.tab[key];
+  /* 24 dic: la tabella si divide fra corpi della stessa testa ma alti diversi: va riportata alla
+     loro scala, se no la pelle bucava i capelli (macchie sulla nuca di Cole, sulla fronte di Nora) */
+  const kS=T?S.rx/T.rx:1;
   if(!T){ T=new Float32Array((NE+1)*NA); const pt=S.pt;
     for(let j=0;j<=NE;j++) for(let i=0;i<NA;i++){ const p=pt(-Math.PI+i/NA*2*Math.PI,-Math.PI/2+j/NE*Math.PI,0).subtract(S.C); T[j*NA+i]=p.length(); }
     /* la ragazza: dove finisce la maschera del viso il raggio saltava di 5 mm e lasciava uno scalino in testa */
     if(!S.skull){ const T0=T.slice(); for(let k=0;k<5;k++){ const B=T.slice(); for(let j=1;j<NE;j++) for(let i=0;i<NA;i++) T[j*NA+i]=Math.max(T0[j*NA+i]-0.0025,(B[j*NA+i]*2+B[j*NA+(i+1)%NA]+B[j*NA+(i+NA-1)%NA]+B[(j-1)*NA+i]+B[(j+1)*NA+i])/6); } }
-    HX.tab[key]=T; }
+    T.rx=S.rx; HX.tab[key]=T; }
   /* l'elevazione della tabella e' quella di S.pt (non l'angolo vero): si passa dalla direzione */
     /* r per direzione vera: si ricampiona una volta */
   const pt1=S.pt; let Q=HX.tab[key+"q"];
-  const get0=(a,el)=>{ const x=((a+Math.PI)/(2*Math.PI)%1+1)%1*NA, y=Math.max(0,Math.min(NE-1e-4,(el/Math.PI+0.5)*NE)), i=Math.floor(x)%NA, i2=(i+1)%NA, j=Math.floor(y), u=x-Math.floor(x), v=y-j; return (T[j*NA+i]*(1-u)+T[j*NA+i2]*u)*(1-v)+(T[(j+1)*NA+i]*(1-u)+T[(j+1)*NA+i2]*u)*v; };
+  const get0=(a,el)=>{ const x=((a+Math.PI)/(2*Math.PI)%1+1)%1*NA, y=Math.max(0,Math.min(NE-1e-4,(el/Math.PI+0.5)*NE)), i=Math.floor(x)%NA, i2=(i+1)%NA, j=Math.floor(y), u=x-Math.floor(x), v=y-j; return ((T[j*NA+i]*(1-u)+T[j*NA+i2]*u)*(1-v)+(T[(j+1)*NA+i]*(1-u)+T[(j+1)*NA+i2]*u)*v)*kS; };
   const pt=(a,el,th)=>{ const d=pt1(a,el,0).subtract(S.C); return S.C.add(d.scale((get0(a,el)+th)/d.length())); };
   if(!Q){ Q=new Float32Array((NE+1)*NA);
     for(let i=0;i<NA;i++){ const a=-Math.PI+i/NA*2*Math.PI, L=[]; for(let j=0;j<=NE;j++){ const p=pt(a,-Math.PI/2+j/NE*Math.PI,0).subtract(S.C), r=p.length(); L.push([Math.asin(Math.max(-1,Math.min(1,p.y/r))),r]); }
       for(let j=0;j<=NE;j++){ const e=-Math.PI/2+j/NE*Math.PI; let k=0; while(k<NE-1&&L[k+1][0]<e) k++; const u=Math.max(0,Math.min(1,(e-L[k][0])/Math.max(1e-5,L[k+1][0]-L[k][0]))); Q[j*NA+i]=L[k][1]*(1-u)+L[k+1][1]*u; } }
     HX.tab[key+"q"]=Q; }
   const get=(B,a,e)=>{ const x=((a+Math.PI)/(2*Math.PI)%1+1)%1*NA, y=Math.max(0,Math.min(NE-1e-4,(e/Math.PI+0.5)*NE)), i=Math.floor(x)%NA, i2=(i+1)%NA, j=Math.floor(y), u=x-Math.floor(x), v=y-j;
-    return (B[j*NA+i]*(1-u)+B[j*NA+i2]*u)*(1-v)+(B[(j+1)*NA+i]*(1-u)+B[(j+1)*NA+i2]*u)*v; };
+    return ((B[j*NA+i]*(1-u)+B[j*NA+i2]*u)*(1-v)+(B[(j+1)*NA+i]*(1-u)+B[(j+1)*NA+i2]*u)*v)*kS; };
   S.hx={ r:d=>get(Q,Math.atan2(d.x,d.z),Math.asin(Math.max(-1,Math.min(1,d.y)))), S:Object.assign({},S,{ pt }) };
   return S.hx; }
 /* il «parrucchiere»: raccoglie le ciocche e alla fine ne fa una mesh sola */
