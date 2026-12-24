@@ -110075,13 +110075,14 @@ function _accMeasure(meshes){
   if(!head.length||!body.length) return null;
   const V3=BABYLON.Vector3, raw=m=>{ const p=m.getVerticesData(BABYLON.VertexBuffer.PositionKind)||[], o=[];
     for(let i=0;i<p.length;i+=3) o.push(new V3(p[i],p[i+1],p[i+2])); return o; };
-  const HP=[], EP=[], BP=[], SP=[], HR=[];
+  const HP=[], EP=[], BP=[], SP=[], HR=[]; let SK=null;
   /* ⚠️ nomi NON ancorati all'inizio: sui compagni i materiali clonati si
      chiamano «<id>_Skin», «<id>_Eye»... e con ^ non si trovavano gli occhi,
      quindi niente misure e niente accessori sui compagni. «Hair_Brown»
      (le sopracciglia della ragazza) resta fuori per via di «Hair». */
   head.forEach(m=>{ const nm=(m.material&&m.material.name)||"", eye=/(^|_)(Eye|Eyebrows|Brown)/.test(nm)&&!/Hair/.test(nm), sk=/(^|_)Skin/.test(nm);
     const hr=/Hair/.test(nm)&&m.getTotalVertices()>300;             // v281: i capelli, per la fascia
+    if(sk&&(!SK||m.getTotalVertices()>SK.getTotalVertices())) SK=m;
     raw(m).forEach(p=>{ HP.push(p); if(eye) EP.push(p); if(sk) SP.push(p); if(hr) HR.push(p); }); });
   body.forEach(m=>{ const cv=_toHeadRaw(head[0],m); raw(m).forEach((p,v)=>BP.push(cv(p.x,p.y,p.z,v))); });
   if(!EP.length) return null;
@@ -110131,7 +110132,7 @@ function _accMeasure(meshes){
   const BPL=[]; BP.forEach(p=>{ const l=loc(p); if(l.y>-0.45 && l.y<0 && Math.abs(l.x)<0.16) BPL.push(l); });
   SPL.forEach(l=>{ if(l.y<-0.08) BPL.push(l); });
   const HRL=HR.filter((p,i)=>i%2===0).map(loc);
-  return { E, R, U, F, s, top, back, front, faceZ, halfW, hwBrow:hwBrow||halfW, bot, neckY, nz, nr, nFront, chestF, skHW, SPL, BPL, HRL };
+  return { E, R, U, F, s, top, back, front, faceZ, halfW, hwBrow:hwBrow||halfW, bot, neckY, nz, nr, nFront, chestF, skHW, SPL, BPL, HRL, SK };
 }
 const _accM={};
 function _accMat(hex,spec,em){ const k=hex+"|"+(spec||0)+"|"+(em||""); if(_accM[k]) return _accM[k];
@@ -110159,17 +110160,50 @@ function _accLens(w,h,d,n,taper){
    parte dal bordo esterno della lente, curva morbido all'indietro fino alla
    tempia e poi corre dritto verso l'orecchio. Prima era un parallelepipedo
    ad angolo retto piu' una barra dritta sopra le lenti. */
-function _accTemple(g,mat,s,x0,y0,z0,xw,zEnd,r){
-  const V=BABYLON.Vector3;
+/* la pelle davanti agli occhi: quota z della faccia vera in (x,y), presa dai
+   triangoli (griglia di 3 mm, un lato e l'altro insieme). Solo per chi porta occhiali. */
+function _accSkinZ(M){
+  if(M.SKZ!==undefined) return M.SKZ;
+  const m=M.SK, D=0.003, NX=31, NY=31, Y0=-0.045, Z=new Float32Array(NX*NY).fill(-9), V=BABYLON.Vector3;
+  if(!m||m.isDisposed()) return (M.SKZ=null);
+  const p=m.__noseP0||m.getVerticesData(BABYLON.VertexBuffer.PositionKind), I=m.getIndices(), n=p.length/3, X=new Float32Array(n), Y=new Float32Array(n), W=new Float32Array(n);
+  for(let v=0;v<n;v++){ const d=new V(p[3*v],p[3*v+1],p[3*v+2]).subtract(M.E); X[v]=V.Dot(d,M.R)/M.s; Y[v]=V.Dot(d,M.U)/M.s; W[v]=V.Dot(d,M.F)/M.s; }
+  for(let t=0;t<I.length;t+=3){ const a=I[t], b=I[t+1], c=I[t+2]; if(W[a]<-0.10&&W[b]<-0.10&&W[c]<-0.10) continue;
+    const q=(Y[b]-Y[c])*(X[a]-X[c])+(X[c]-X[b])*(Y[a]-Y[c]); if(Math.abs(q)<1e-10) continue;
+    const y0=Math.max(0,Math.ceil((Math.min(Y[a],Y[b],Y[c])-Y0)/D)), y1=Math.min(NY-1,Math.floor((Math.max(Y[a],Y[b],Y[c])-Y0)/D)), x0=Math.max(1-NX,Math.ceil(Math.min(X[a],X[b],X[c])/D)), x1=Math.min(NX-1,Math.floor(Math.max(X[a],X[b],X[c])/D));
+    for(let j=y0;j<=y1;j++) for(let i=x0;i<=x1;i++){ const x=i*D, y=Y0+j*D, u=((Y[b]-Y[c])*(x-X[c])+(X[c]-X[b])*(y-Y[c]))/q, w=((Y[c]-Y[a])*(x-X[c])+(X[a]-X[c])*(y-Y[c]))/q; if(u<-1e-4||w<-1e-4||u+w>1.0001) continue;
+      const z=u*W[a]+w*W[b]+(1-u-w)*W[c], k=j*NX+Math.abs(i); if(z>Z[k]) Z[k]=z; } }
+  /* e di lato: larghezza della pelle sul lato s, alla quota y e profondita' z */
+  const side=(s,y,z)=>{ let x=0; for(let t=0;t<I.length;t+=3){ const a=I[t], b=I[t+1], c=I[t+2]; if((W[a]<z&&W[b]<z&&W[c]<z)||(W[a]>z&&W[b]>z&&W[c]>z)||(Y[a]<y&&Y[b]<y&&Y[c]<y)||(Y[a]>y&&Y[b]>y&&Y[c]>y)) continue;
+      const q=(W[b]-W[c])*(Y[a]-Y[c])+(Y[c]-Y[b])*(W[a]-W[c]); if(Math.abs(q)<1e-10) continue; const u=((W[b]-W[c])*(y-Y[c])+(Y[c]-Y[b])*(z-W[c]))/q, w=((W[c]-W[a])*(y-Y[c])+(Y[a]-Y[c])*(z-W[c]))/q; if(u<-1e-4||w<-1e-4||u+w>1.0001) continue; x=Math.max(x,s*(u*X[a]+w*X[b]+(1-u-w)*X[c])); } return x; };
+  return (M.SKZ={ Z, D, NX, NY, Y0, side }); }
+/* 24 dic (Giacomo: «gli occhiali sono fuori posto»): stavano a 2 cm fissi
+   davanti al punto piu' sporgente, quindi sospesi davanti al naso, e visti di
+   tre quarti finivano di lato agli occhi. Ora la lente (centro cx,cy, mezze
+   misure hw,hh) si ferma appena davanti alla pelle che copre. ry = quota del ponte,
+   t = mezzo spessore. La montatura curva un poco verso le tempie (_accWrap). */
+const ACC_WRAP=1.8;
+function _accEyeZ(M,cx,cy,hw,hh,t,ry,curve){
+  const S=_accSkinZ(M), f=curve||(x=>ACC_WRAP*x*x); if(!S) return Math.max(M.faceZ,0.015)+0.008;
+  let z=-9; for(let j=0;j<S.NY;j++) for(let i=0;i<S.NX;i++){ const q=S.Z[j*S.NX+i], x=i*S.D, y=S.Y0+j*S.D; if(q<-1) continue;
+    const a=(x-cx)/hw, b=(y-cy)/hh; if(a*a+b*b<=1.15||(x<0.007&&Math.abs(y-ry)<0.005)) z=Math.max(z,q+f(x)); }
+  return z>-1?z+t+0.0015:Math.max(M.faceZ,0.015)+0.008; }
+function _accWrap(g){ g.getChildMeshes().forEach(m=>{ if(m.__temple||!m.getTotalVertices()) return; m.computeWorldMatrix(true); m.makeGeometryUnique&&m.geometry&&m.makeGeometryUnique();
+    const W=m.getWorldMatrix(), p=m.getVerticesData(BABYLON.VertexBuffer.PositionKind), q=BABYLON.Matrix.Invert(W), v=new BABYLON.Vector3(); for(let i=0;i<p.length;i+=3){ BABYLON.Vector3.TransformCoordinatesFromFloatsToRef(p[i],p[i+1],p[i+2],W,v); v.z-=ACC_WRAP*v.x*v.x; const o=BABYLON.Vector3.TransformCoordinates(v,q); p[i]=o.x; p[i+1]=o.y; p[i+2]=o.z; } m.setVerticesData(BABYLON.VertexBuffer.PositionKind,p); }); }
+function _accTemple(g,mat,s,x0,y0,z0,xw,r,flat){
+  const V=BABYLON.Vector3, M=_accTemple.M||{};
   /* 24 dic: seguono la testa. La larghezza unica (quella all'orecchio) le faceva
-     sporgere di lato accanto alle lenti e nel vuoto dietro la nuca */
-  const SP=(_accTemple.M&&_accTemple.M.SPL)||[], zA=z0-0.032, wAt=z=>{ let x=0; SP.forEach(l=>{ if(Math.abs(l.z-z)<0.015&&l.y>-0.01&&l.y<0.04) x=Math.max(x,Math.abs(l.x)); }); return x>0.03?Math.min(xw,x+r+0.001):xw-Math.max(0,-0.085-z)*0.35; };      /* dove non c'e' pelle da misurare (ragazza) si stringe da sola */
-  const xa=Math.max(x0+0.003,wAt(zA));
-  const pts=BABYLON.Curve3.CreateQuadraticBezier(new V(s*x0,y0,z0), new V(s*(xa+0.003),y0,z0-0.001),
+     sporgere di lato accanto alle lenti; finiscono dietro l'orecchio, non alla nuca */
+  if(!flat) z0-=ACC_WRAP*x0*x0;
+  const K=_accSkinZ(M), zA=z0-0.026, wAt=(z,y)=>{ const x=K?Math.max(K.side(s,y,z),K.side(s,y+r,z),K.side(s,y-r,z),K.side(s,y,z-0.006)):0; return x>0.03?x+r+0.0008:xw-Math.max(0,-0.085-z)*0.35; };      /* dove non c'e' pelle da misurare (ragazza) si stringe da sola */
+  let zE=-0.105; try{ zE=_acLobe(M,s).z; }catch(e){} zE=Math.min(zA-0.03,Math.max(-0.135,zE));
+  const xa=Math.max(x0+0.001,wAt(zA,y0-0.002));
+  const pts=BABYLON.Curve3.CreateQuadraticBezier(new V(s*x0,y0,z0), new V(s*(xa+0.002),y0,z0-0.001),
                                                  new V(s*xa,y0-0.002,zA), 10).getPoints();
-  for(let k=1;k<=6;k++){ const z=zA+(zEnd-zA)*k/6; pts.push(new V(s*wAt(z),y0-0.002-0.005*k/6,z)); }
+  for(let k=1;k<=5;k++){ const z=zA+(zE-zA)*k/5; { const y=y0-0.002-0.004*k/5; pts.push(new V(s*wAt(z,y),y,z)); } }
+  const xe=wAt(zE,y0-0.006); [[0.008,0.005],[0.014,0.014],[0.018,0.025]].forEach(q=>{ const y=y0-0.006-q[1], z=zE-q[0]; pts.push(new V(s*Math.min(xe,wAt(z,y)),y,z)); });
   const t=BABYLON.MeshBuilder.CreateTube("acc",{path:pts,radius:r,tessellation:10,cap:BABYLON.Mesh.CAP_ALL},scene);
-  t.material=mat; t.parent=g; return t; }
+  t.material=mat; t.parent=g; t.__temple=true; t.__xa=xa; return t; }
 function _accBridge(g,mat,z,xi,y,r){
   const V=BABYLON.Vector3;
   const pts=BABYLON.Curve3.CreateQuadraticBezier(new V(-xi,y,z), new V(0,y+0.009,z+0.003), new V(xi,y,z), 8).getPoints();
@@ -110593,31 +110627,31 @@ const ACC_BUILD={
   /* v279 (Giacomo: «le lenti un po' piu' lunghe»): lenti larghe 6,6 cm
      invece di 5,5 e un filo piu' alte, a superellisse che si stringe in basso;
      montatura del colore scelto tutt'attorno, ponte ad arco, stanghette tonde. */
-  shades(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.02, fr=_accC(C,0.35), k=_accMat("#121417",0.8),
+  shades(g,M,C){ const z=_accEyeZ(M,0.043,0.003,0.038,0.0245,0.004,0.011), fr=_accC(C,0.35), k=_accMat("#121417",0.8),
       lw=0.066, lh=0.040, cx=0.010+lw/2, y=0.003, xw=Math.max(cx+lw/2+0.012,M.skHW+0.007);
     [-1,1].forEach(s=>{
       const f=_accLens(lw+0.010,lh+0.009,0.006,3.2,0.16); f.material=fr; f.position.set(s*cx,y,z-0.001); f.parent=g;
       const l=_accLens(lw,lh,0.006,3.2,0.16); l.material=k; l.position.set(s*cx,y,z+0.0016); l.parent=g;
-      _accTemple(g,fr,s,cx+lw/2+0.002,y+lh*0.26,z-0.002,xw,M.back+0.05,0.0042); });
-    _accBridge(g,fr,z,cx-lw/2+0.002,y+0.008,0.0036); },
+      _accTemple(g,fr,s,cx+lw/2+0.002,y+lh*0.26,z-0.002,xw,0.0042); });
+    _accBridge(g,fr,z,cx-lw/2+0.002,y+0.008,0.0036); _accWrap(g); },
   /* v292 (Giacomo: «aggiungi altri 2 tipi di occhiali da sole, via via piu'
      stilosi»). AVIATOR: lenti a goccia (larghe in alto, strette in basso
      verso il naso) in un filo di metallo sottile, doppio ponte, naselli,
      lenti verde scuro specchiate. Il colore scelto va sul metallo. */
-  aviator(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.021, fr=C.metal?_accC(C,0.9):_accMat(C.hex,0.9,_hexMul(C.hex,0.25)),
+  aviator(g,M,C){ const z=_accEyeZ(M,0.043,-0.003,0.0345,0.0285,0.003,0.011), fr=C.metal?_accC(C,0.9):_accMat(C.hex,0.9,_hexMul(C.hex,0.25)),
       lensM=_accMat("#23332c",0.95,"#08130f"), lw=0.064, lh=0.052, cx=0.011+lw/2, y=-0.003, xw=Math.max(cx+lw/2+0.01,M.skHW+0.007);
     [-1,1].forEach(s=>{ const n=new BABYLON.TransformNode("acc",scene); n.parent=g; n.position.set(s*cx,y,z); n.rotation.z=s*0.10;
       const f=_accLens(lw+0.005,lh+0.005,0.003,2.4,0.34); f.material=fr; f.position.z=-0.0009; f.parent=n;
       const l=_accLens(lw,lh,0.004,2.4,0.34); l.material=lensM; l.position.z=0.0011; l.parent=n;
-      _accTemple(g,fr,s,cx+lw/2,y+lh*0.3,z-0.002,xw,M.back+0.05,0.0023);
+      _accTemple(g,fr,s,cx+lw/2,y+lh*0.3,z-0.002,xw,0.0023);
       const pad=BABYLON.MeshBuilder.CreateSphere("acc",{diameter:0.0075,segments:6},scene);
       pad.material=_accMat("#e8e4da",0.5); pad.position.set(s*0.011,y-0.011,z-0.009); pad.parent=g; });
     _accBridge(g,fr,z,cx-lw/2+0.004,y+0.012,0.0021);            // ponte basso
-    _accBridge(g,fr,z+0.0005,cx-lw*0.18,y+lh*0.46,0.0018); },   // e la barra in alto, da lente a lente
+    _accBridge(g,fr,z+0.0005,cx-lw*0.18,y+lh*0.46,0.0018); _accWrap(g); },   // e la barra in alto, da lente a lente
   /* DESIGNER: grandi, a occhi di gatto (l'angolo esterno che sale), montatura
      spessa e lucida del colore scelto, lenti viola specchiate, tre brillanti
      d'oro sull'angolo, cerniere dorate sulle stanghette larghe. */
-  designer(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.023, fr=_accC(C,0.7), gold=_accMat("#e2bd4f",0.95,"#3a2c0c"),
+  designer(g,M,C){ const z=_accEyeZ(M,0.042,0.004,0.0375,0.025,0.006,0.015), fr=_accC(C,0.7), gold=_accMat("#e2bd4f",0.95,"#3a2c0c"),
       lensM=_accMat("#4a2f6e",0.95,"#23113a"), lw=0.062, lh=0.039, cx=0.011+lw/2, y=0.004, xw=Math.max(cx+lw/2+0.015,M.skHW+0.009);   // v292: un filo piu' piccoli (Giacomo: «troppo grandi»)
     [-1,1].forEach(s=>{ const n=new BABYLON.TransformNode("acc",scene); n.parent=g; n.position.set(s*cx,y,z); n.rotation.z=s*0.16;
       const f=_accLens(lw+0.013,lh+0.011,0.008,3.6,0.22); f.material=fr; f.position.z=-0.002; f.parent=n;
@@ -110627,15 +110661,15 @@ const ACC_BUILD={
       const w=_accLens(0.030,0.014,0.008,2.2,0); w.material=fr; w.parent=wn;
       for(let k=0;k<3;k++){ const d=BABYLON.MeshBuilder.CreateIcoSphere("acc",{radius:0.0024,subdivisions:1,flat:true},scene);
         d.material=gold; d.parent=n; d.position.set(s*(lw*0.22+k*0.0085),lh/2+0.004-k*0.0006,0.0042); }
-      _accTemple(g,fr,s,cx+lw/2+0.006,y+lh*0.3,z-0.004,xw,M.back+0.05,0.004);
+      const tm=_accTemple(g,fr,s,cx+lw/2+0.006,y+lh*0.3,z-0.004,xw,0.004);
       const h=BABYLON.MeshBuilder.CreateBox("acc",{width:0.004,height:0.009,depth:0.018},scene);
-      h.material=gold; h.position.set(s*(xw+0.0045),y+lh*0.3-0.004,z-0.03); h.parent=g; });
-    _accBridge(g,fr,z,cx-lw/2-0.003,y+0.011,0.0042); },
-  glasses(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.02, fr=_accC(C,0.3), cx=0.035, xw=Math.max(cx+0.034,M.skHW+0.006);
+      h.material=gold; h.position.set(s*(tm.__xa+0.0035),y+lh*0.3-0.002,z-0.036-ACC_WRAP*0.0063); h.parent=g; h.__temple=true; });
+    _accBridge(g,fr,z,cx-lw/2-0.003,y+0.011,0.0042); _accWrap(g); },
+  glasses(g,M,C){ const z=_accEyeZ(M,0.035,0.004,0.0275,0.0275,0.0033,0.013), fr=_accC(C,0.3), cx=0.035, xw=Math.max(cx+0.034,M.skHW+0.006);
     [-1,1].forEach(s=>{ const r=BABYLON.MeshBuilder.CreateTorus("acc",{diameter:0.048,thickness:0.0065,tessellation:24},scene);
       r.material=fr; r.rotation.x=Math.PI/2; r.position.set(s*cx,0.004,z); r.parent=g;
-      _accTemple(g,fr,s,cx+0.024,0.009,z-0.002,xw,M.back+0.05,0.003); });
-    _accBridge(g,fr,z,cx-0.022,0.009,0.003); },
+      _accTemple(g,fr,s,cx+0.024,0.009,z-0.002,xw,0.003); });
+    _accBridge(g,fr,z,cx-0.022,0.009,0.003); _accWrap(g); },
   /* v280 (Giacomo: «la necklace deve stare sopra la hoodie»): la catenina
      non e' piu' un anello di misura fissa attorno al collo — sul ragazzo il
      colletto della felpa e' piu' largo e la catenina ci passava DENTRO (se ne
@@ -110819,15 +110853,15 @@ Object.assign(ACC_BUILD,{
       for(let k=0;k<3;k++) rr=rr.map((x,i)=>Math.max(x,(rr[(i+NB-1)%NB]+x+rr[(i+1)%NB])/3)); F=rr; for(let i=0;i<NB;i++){ const a=i/NB*2*Math.PI, c=Math.cos(a), yT=ch+0.030+0.030*Math.max(0,-c), yB=M.neckY-0.040-0.055*Math.pow(Math.max(0,c),1.5), w=0.0045*Math.sin(t*15+a*1.0+0.8*Math.sin(a))*Math.min(1,t*3); r.push(new V(Math.sin(a)*(F[i]+w),yT+(yB-yT)*t,nz+Math.cos(a)*(F[i]+w))); } D.push(r); }
     _accRings(g,D,p=>new V(p.x,0,p.z-nz),m); const lo=D[NY].slice(); lo.push(lo[0]); _acTube(g,m,lo,0.0042,7); },
   /* ---- occhi ---- */
-  square(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.02, fr=_accC(C,0.35), w=0.054, h=0.040, cx=0.0095+w/2, xw=Math.max(cx+w/2+0.010,M.skHW+0.006); [-1,1].forEach(s=>{ _acFrame(g,fr,s*cx,0.002,z,w,h,5,0.10,0.0030); _acTube(g,fr,[new BABYLON.Vector3(s*(cx-w/2+0.003),0.002+h/2,z+0.0004),new BABYLON.Vector3(s*(cx+w/2-0.003),0.002+h/2,z+0.0004)],0.0040,7); _accTemple(g,fr,s,cx+w/2,0.015,z-0.002,xw,M.back+0.05,0.0032); }); _accBridge(g,fr,z,cx-w/2,0.009,0.0030); },
-  hearts(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.021, fr=_accC(C,0.5), ln=_accMat("#2a1220",0.9,"#1a0810"), cx=0.037, xw=Math.max(cx+0.040,M.skHW+0.007), H=k=>q=>[k*0.0305*Math.pow(Math.sin(q),3)*1.06, k*0.0019*(13*Math.cos(q)-5*Math.cos(2*q)-2*Math.cos(3*q)-Math.cos(4*q))+0.001];
-    [-1,1].forEach(s=>{ const n=new BABYLON.TransformNode("acc",scene); n.parent=g; n.position.set(s*cx,0,z); n.rotation.z=-s*0.10; _acPlate(n,fr,H(1.13),0.006,56); const l=_acPlate(n,ln,H(0.90),0.004,56); l.position.z=0.0022; _acBall(n,_accMat("#ffffff",0.9,"#c9c9c9"),-0.013,0.011,0.0046,0.007,1,0.6,0.15); _accTemple(g,fr,s,cx+0.030,0.010,z-0.002,xw,M.back+0.05,0.0038); }); _accBridge(g,fr,z,0.0085,0.007,0.0036); },
+  square(g,M,C){ const z=_accEyeZ(M,0.0365,0.002,0.029,0.022,0.003,0.013), fr=_accC(C,0.35), w=0.054, h=0.040, cx=0.0095+w/2, xw=Math.max(cx+w/2+0.010,M.skHW+0.006); [-1,1].forEach(s=>{ _acFrame(g,fr,s*cx,0.002,z,w,h,5,0.10,0.0030); _acTube(g,fr,[new BABYLON.Vector3(s*(cx-w/2+0.003),0.002+h/2,z+0.0004),new BABYLON.Vector3(s*(cx+w/2-0.003),0.002+h/2,z+0.0004)],0.0040,7); _accTemple(g,fr,s,cx+w/2,0.015,z-0.002,xw,0.0032); }); _accBridge(g,fr,z,cx-w/2,0.009,0.0030); _accWrap(g); },
+  hearts(g,M,C){ const z=_accEyeZ(M,0.037,0.001,0.036,0.034,0.003,0.011), fr=_accC(C,0.5), ln=_accMat("#2a1220",0.9,"#1a0810"), cx=0.037, xw=Math.max(cx+0.040,M.skHW+0.007), H=k=>q=>[k*0.0305*Math.pow(Math.sin(q),3)*1.06, k*0.0019*(13*Math.cos(q)-5*Math.cos(2*q)-2*Math.cos(3*q)-Math.cos(4*q))+0.001];
+    [-1,1].forEach(s=>{ const n=new BABYLON.TransformNode("acc",scene); n.parent=g; n.position.set(s*cx,0,z); n.rotation.z=-s*0.10; _acPlate(n,fr,H(1.13),0.006,56); const l=_acPlate(n,ln,H(0.90),0.004,56); l.position.z=0.0022; _acBall(n,_accMat("#ffffff",0.9,"#c9c9c9"),-0.013,0.011,0.0046,0.007,1,0.6,0.15); _accTemple(g,fr,s,cx+0.030,0.010,z-0.002,xw,0.0038); }); _accBridge(g,fr,z,0.0085,0.007,0.0036); _accWrap(g); },
   /* occhiali da sport: una visiera sola, curva, a specchio */
-  sport(g,M,C){ const V=BABYLON.Vector3, z=Math.max(M.faceZ,0.015)+0.026, fr=_accC(C,0.4), ln=_accMat("#c8562a",0.98,"#4a1c10"), X=M.skHW-0.004, N=26, xw=M.skHW+0.007, cz=x=>z-0.050*Math.pow(Math.abs(x)/X,2.6), hi=x=>0.021-0.004*Math.abs(x)/X, lo=x=>{ const t=Math.abs(x)/X; return -0.020+0.013*Math.exp(-Math.pow(x/0.013,2))+0.017*Math.pow(t,3); };
+  sport(g,M,C){ const V=BABYLON.Vector3, X=M.skHW-0.004, z=_accEyeZ(M,X*0.5,0.004,X*0.5,0.018,0.004,0.012,x=>0.050*Math.pow(Math.min(1,x/X),2.6)), fr=_accC(C,0.4), ln=_accMat("#c8562a",0.98,"#4a1c10"), N=26, xw=M.skHW+0.007, cz=x=>z-0.050*Math.pow(Math.abs(x)/X,2.6), hi=x=>0.021-0.004*Math.abs(x)/X, lo=x=>{ const t=Math.abs(x)/X; return -0.020+0.013*Math.exp(-Math.pow(x/0.013,2))+0.017*Math.pow(t,3); };
     const P=[],T=[],Q=[],U=[]; for(let i=0;i<=N;i++){ const x=-X+2*X*i/N; for(let j=0;j<=4;j++){ const y=lo(x)+(hi(x)-lo(x))*j/4; P.push(new V(x,y,cz(x)+0.003*Math.sin(j/4*Math.PI))); Q.push(new V(x,y,cz(x)-0.003)); } } for(let i=0;i<N;i++) for(let j=0;j<4;j++){ const a=i*5+j; T.push([a,a+5,a+6],[a,a+6,a+1]); }
     let m=_hairMesh(P,T,()=>new V(0,0,1)); m.material=ln; m.parent=g; m=_hairMesh(Q,T,()=>new V(0,0,-1)); m.material=_accMat("#1a1512",0.1); m.parent=g; const E=[]; for(let i=0;i<=N;i++){ const x=-X+2*X*i/N; E.push(new V(x,hi(x),cz(x))); U.push(new V(x,lo(x),cz(x))); } _acTube(g,fr,E,0.0042,8); _acTube(g,fr,U,0.0022,6);
-    [-1,1].forEach(s=>{ const p=[new V(s*X,0.016,cz(X)),new V(s*(xw+0.001),0.012,cz(X)-0.018),new V(s*xw,0.004,M.back+0.06)]; _acTube(g,fr,p,0.0050,8); }); },
-  specs3d(g,M,C){ const z=Math.max(M.faceZ,0.015)+0.021, fr=C.metal?_accC(C,0.12):_accMat(C.hex,0.08,_hexMul(C.hex,0.30)), w=0.056, h=0.036, cx=0.037, xw=Math.max(cx+w/2+0.012,M.skHW+0.007), L=[[-1,"#c3202e","#5a0d14"],[1,"#1f8fc4","#0c405c"]]; L.forEach(q=>{ const s=q[0], f=_accLens(w+0.018,h+0.018,0.005,9,0.06); f.material=fr; f.position.set(s*cx,0.001,z-0.001); f.parent=g; const l=_accLens(w,h,0.005,9,0.04); l.material=_accMat(q[1],0.8,q[2]); l.position.set(s*cx,0.001,z+0.0014); l.parent=g; _accTemple(g,fr,s,cx+w/2+0.008,0.012,z-0.002,xw,M.back+0.05,0.0042); }); const b=BABYLON.MeshBuilder.CreateBox("acc",{width:0.014,height:0.014,depth:0.005},scene); b.material=fr; b.position.set(0,0.010,z-0.001); b.parent=g; },
+    [-1,1].forEach(s=>_accTemple(g,fr,s,X,0.014,cz(X),xw,0.0042,true)); },
+  specs3d(g,M,C){ const z=_accEyeZ(M,0.037,0.001,0.037,0.027,0.0035,0.010), fr=C.metal?_accC(C,0.12):_accMat(C.hex,0.08,_hexMul(C.hex,0.30)), w=0.056, h=0.036, cx=0.037, xw=Math.max(cx+w/2+0.012,M.skHW+0.007), L=[[-1,"#c3202e","#5a0d14"],[1,"#1f8fc4","#0c405c"]]; L.forEach(q=>{ const s=q[0], f=_accLens(w+0.018,h+0.018,0.005,9,0.06); f.material=fr; f.position.set(s*cx,0.001,z-0.001); f.parent=g; const l=_accLens(w,h,0.005,9,0.04); l.material=_accMat(q[1],0.8,q[2]); l.position.set(s*cx,0.001,z+0.0014); l.parent=g; _accTemple(g,fr,s,cx+w/2+0.008,0.012,z-0.002,xw,0.0042); }); const b=BABYLON.MeshBuilder.CreateBox("acc",{width:0.014,height:0.014,depth:0.005},scene); b.material=fr; b.position.set(0,0.010,z-0.001); b.parent=g; _accWrap(g); },
   /* ---- collo ---- */
   pearls(g,M,C){ _accNecklace(g,M,C,"pearls"); },
   bowtie(g,M,C){ const nz=M.nz, rN=_bodyRad(M,nz,true), y=M.neckY-0.008, r=Math.min(M.nr+0.062,Math.max(M.nr+0.016,rN(0,y)+0.012)); _acBow(g,_accC(C,0.20),_accC({ hex:_hexMul(C.hex,0.80), metal:C.metal },0.20),new BABYLON.Vector3(0,y,nz+r+0.004),0.043,0,0,false); },
