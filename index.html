@@ -4099,7 +4099,7 @@ try{ const _gd=BABYLON.AbstractMesh.prototype._getData;
 }catch(e){ console.warn("_getData: ritocco non agganciato",e); }
 
 const canvas=document.getElementById("game");
-const engine=new BABYLON.Engine(canvas,true,{preserveDrawingBuffer:true,stencil:true});
+const engine=new BABYLON.Engine(canvas,true,{preserveDrawingBuffer:true,stencil:true,powerPreference:"high-performance"});
 /* v540 — SCENA CON LE MAPPE (opzioni di Babylon per le scene con tante mesh):
    ogni materiale tiene l'elenco delle mesh che lo usano (meshMap), le
    geometrie si cercano per id invece di scorrerle tutte (3700), i cloni si
@@ -7498,8 +7498,14 @@ const shadowGen=new BABYLON.ShadowGenerator(16, sun);
 let _ombraLista=null;
 function ombraMappa(px){ try{ if(shadowGen.mapSize===px) return;
   shadowGen.mapSize=px;
-  const sm=shadowGen.getShadowMap(); if(sm && _ombraLista) sm.getCustomRenderList=_ombraLista;
+  const sm=shadowGen.getShadowMap(); if(sm && _ombraLista) sm.getCustomRenderList=_ombraLista; ombraTurno();
 }catch(e){ console.warn("mappa ombre:",e); } }
+/* 24 dic: OMBRE UN FOTOGRAMMA SI' E UNO NO, a turno col bagliore (prima il bagliore si', le ombre a ogni fotogramma: fino a 950
+   disegni). Nel fotogramma di riposo sole e riquadro restano dov'erano (ombraSegui salta), se no l'ombra scivolerebbe: l'ombra di chi
+   cammina e' indietro di un fotogramma e basta. OMB_T.ogni=1 = come prima. */
+const OMB_T={ ogni:2, n:0 };
+function ombraDiTurno(){ return OMB_T.ogni<2 || (OMB_T.n%OMB_T.ogni)===0; }
+function ombraTurno(){ const sm=shadowGen.getShadowMap(); if(!sm || sm.__turno) return; sm.__turno=true; const f=sm._shouldRender; if(typeof f!=="function") return; sm._shouldRender=function(){ return ombraDiTurno() && f.call(this); }; }
 shadowGen.usePercentageCloserFiltering=true; shadowGen.filteringQuality=BABYLON.ShadowGenerator.QUALITY_HIGH;
 shadowGen.bias=0.0016; shadowGen.normalBias=0.028; shadowGen.setDarkness(0.34);
 sun.shadowEnabled=true;
@@ -7676,7 +7682,8 @@ function rebuildOctree(){
     oct.maxDepth=OCT_PROF;
     /* Babylon aggancia il fornitore solo alla PRIMA creazione: dopo un
        ET.octree(false) l'albero si aggiornerebbe senza che nessuno lo guardi. */
-    scene.getActiveMeshCandidates=function(){ const D=oct.dynamicContent, d=_octCull(D); if(!d) return oct.select(scene.frustumPlanes);
+    scene.getActiveMeshCandidates=function(){ const v=_visScegli(oct); if(v) return v;
+      const D=oct.dynamicContent, d=_octCull(D); if(!d) return oct.select(scene.frustumPlanes);
       oct.dynamicContent=d; try{ return oct.select(scene.frustumPlanes); } finally { oct.dynamicContent=D; } };
     const dyn=oct.dynamicContent; dyn.length=0;
     const visti=new Set();
@@ -7686,14 +7693,14 @@ function rebuildOctree(){
     /* cintura in piu': scheletri (personaggi), billboard (nuvole, targhette) e
        qualunque mesh gia' marcata come sempre-attiva restano fuori dal taglio.
        v556: anche le istanze sottili (la sfera d'ingombro puo' non coprirle). */
-    scene.meshes.forEach(m=>{ if(m.skeleton||m.alwaysSelectAsActiveMesh||m.__dyn===true||m.hasThinInstances||m.billboardMode) aggiungi(m); });
+    scene.meshes.forEach(m=>{ if(!m.__plP && (m.skeleton||m.alwaysSelectAsActiveMesh||m.__dyn===true||m.hasThinInstances||m.billboardMode)) aggiungi(m); });
     /* le ferme: matrice ricalcolata (come faceva getWorldExtends), sfera
        fotografata per il guardiano, e dentro l'albero se non sono enormi */
     for(let i=0;i<_octSt.length;i++) _octSt[i].__oS=false;
     _octSt=[]; _octI=0;
     const dentro=[], mn=new BABYLON.Vector3(1e9,1e9,1e9), mx=new BABYLON.Vector3(-1e9,-1e9,-1e9);
     scene.meshes.forEach(m=>{
-      if(visti.has(m)){ m.__oS=false; return; }
+      if(visti.has(m)){ m.__oS=false; return; } if(m.__plP) return;
       if(!m.subMeshes||!m.subMeshes.length||m.infiniteDistance){ m.__oS=false; aggiungi(m); return; }   // senza geometria o cielo: Babylon li scarta da se'
       m.computeWorldMatrix(true); _octFoto(m); m.__oS=true; _octSt.push(m);
       if(!(m.__oR<OCT_GRANDE)){ aggiungi(m); return; }
@@ -7708,7 +7715,7 @@ function rebuildOctree(){
       fatto=true;
     }catch(e){ console.warn("octree: riempimento veloce fallito, uso quello di serie",e); }
     if(!fatto) oct.update(mn,mx,dentro);
-    _octFast=true;
+    _octFast=true; _visFoto();
     _octN=scene.meshes.length;
   }catch(e){ _octSpegni(); console.warn("octree non attivo:",e); }
 }
@@ -7741,14 +7748,14 @@ function _octGuardia(){
    resta candidato per 5 s, quindi non sparisce mai niente che si muove. Solo in zona fiume; null = tutte come prima. */
 const OCT_CM=8; let _octCi=0; const _octCo=[];
 function _octCull(D){
-  try{ if(!RIVER.zone_ || !RIVER.zone(camera.position.x,camera.position.z)) return null;
-    const n=D.length, now=performance.now(), C=camera.globalPosition, F=scene.frustumPlanes, O=_octCo; if(!F || F.length<6) return null;
-    for(let k=Math.ceil(n/20);k>0;k--){ if(_octCi>=n) _octCi=0; const m=D[_octCi++]; if(!m || m.isDisposed() || m.infiniteDistance || !m.isEnabled()){ if(m) m.__cS=0; continue; }   // chi e' spento resta candidato: riappare subito, ovunque lo si rimetta
-      m.computeWorldMatrix(); const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld, r=b.radiusWorld;
+  try{ if(!_visOn && (!RIVER.zone_ || !RIVER.zone(camera.position.x,camera.position.z))) return null;
+    const n=D.length, now=performance.now(), C=(scene.activeCamera||camera).globalPosition, F=scene.frustumPlanes, O=_octCo; if(!F || F.length<6) return null; const cit=_visOn && !(RIVER.zone_ && RIVER.zone(C.x,C.z));
+    for(let k=Math.ceil(n/20);k>0;k--){ if(_octCi>=n) _octCi=0; const m=D[_octCi++]; if(cit && m && (m.skeleton || m.__vu)){ m.__cS=0; continue; }      // in citta' i personaggi li toglie taglioPersonaggi, i veicoli _visU if(!m || m.isDisposed() || m.infiniteDistance || !m.isEnabled()){ if(m) m.__cS=0; continue; }   // chi e' spento resta candidato: riappare subito, ovunque lo si rimetta
+      m.computeWorldMatrix(); const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld, r=b.radiusWorld; if(m.__vu===undefined) _visUnita(m,c,r);
       if(m.__cS && Math.abs(c.x-m.__cX)+Math.abs(c.y-m.__cY)+Math.abs(c.z-m.__cZ)+Math.abs(r-m.__cR)<0.02) m.__cS=2; else { if(m.__cS) m.__cT=now+5000; m.__cS=1; }
       m.__cX=c.x; m.__cY=c.y; m.__cZ=c.z; m.__cR=r; }
     let j=0;
-    for(let i=0;i<n;i++){ const m=D[i];
+    for(let i=0;i<n;i++){ const m=D[i]; if(_visOn && m.layerMask===0) continue;      // personaggio gia' tolto da taglioPersonaggi
       if(m.__cS>0 && !m.hasThinInstances && !m.billboardMode){ const x=m.__cX, y=m.__cY, z=m.__cZ, r=m.__cR;
         if(m.skeleton || m.alwaysSelectAsActiveMesh){ if(m.__cS===2){ const dx=x-C.x, dz=z-C.z; if(r<30 && dx*dx+dz*dz>202500) continue; } }
         else if(m.__cS===2 && !(m.__cT>now)){ let out=false; for(let q=0;q<6;q++){ const f=F[q], nn=f.normal; if(nn.x*x+nn.y*y+nn.z*z+f.d<-(r+OCT_CM)){ out=true; break; } } if(out) continue; } }
@@ -7756,15 +7763,116 @@ function _octCull(D){
     O.length=j; return O; }catch(e){ return null; } }
 const _octNew=new WeakSet();
 function _octSoft(){
-  try{ if(!RIVER.zone_ || !RIVER.zone(player.position.x,player.position.z)) return false;
+  try{ if(!_visOn && (!RIVER.zone_ || !RIVER.zone(player.position.x,player.position.z))) return false;
     const oct=scene.selectionOctree; if(!oct || !oct.dynamicContent || !_octFast) return false;
-    for(let i=0;i<_octSt.length;i++) if(_octSt[i].isDisposed()) return false;
+    if(!_visOn) for(let i=0;i<_octSt.length;i++) if(_octSt[i].isDisposed()) return false;
     const d=oct.dynamicContent, S=new Set(); let j=0, k=0;
     for(let i=0;i<d.length;i++){ const m=d[i]; if(m.isDisposed() || S.has(m)) continue; S.add(m); d[j++]=m; if(_octNew.has(m)) k++; }
     d.length=j;
-    for(const m of scene.meshes){ if(m.__oS===true || S.has(m)) continue; if(!m.skeleton && !m.__dyn && !m.alwaysSelectAsActiveMesh && !m.hasThinInstances){ _octNew.add(m); k++; } d.push(m); }
+    for(const m of scene.meshes){ if(m.__oS===true || m.__plP || S.has(m)) continue; if(!m.skeleton && !m.__dyn && !m.alwaysSelectAsActiveMesh && !m.hasThinInstances){ _octNew.add(m); k++; } d.push(m); }
     if(k>400) return false;
     _octN=scene.meshes.length; return true; }catch(e){ return false; } }
+/* =====================================================================
+   24 dic (Giacomo: «controlla se possiamo far aumentare la fluidita' … per avere FPS piu' alti»): SI DISEGNA SOLO CIO' CHE SI
+   VEDE. Misurato: il fotogramma e' fermo sul processore, non sulla scheda grafica (3-4.000 chiamate di disegno in centro, e
+   ~4.000 oggetti «mobili» valutati uno per uno anche guardando un prato). Tre cose, in un passaggio solo:
+   · le mesh FERME stanno in una lista piatta di sfere (_vis.s, numeri in fila): il campo visivo si controlla con pochi conti,
+     senza chiamare Babylon. L'albero resta come riserva (ET.nascosti(false));
+   · le mobili passano da _octCull (prima solo al fiume);
+   · CHI STA DIETRO UN PALAZZO NON SI DISEGNA. Ogni palazzo della citta' ha una scatola piena, piu' piccola di lui (_visScatola la
+     misura con dei raggi, una volta): cio' che, visto dalla camera, e' TUTTO dentro l'ombra della scatola non puo' vedersi.
+     Un palazzo che sta sfumando davanti alla camera, spento o spostato non copre piu' niente. L'ombra a terra di chi e' nascosto resta:
+     la mappa delle ombre ha la sua lista.
+   ⚠️ Vale solo per la camera di gioco: cartoline, specchi e finestre delle gallerie restano completi. */
+let _visOn=true; const VIS_MAX=14;
+const _vis={ n:0, s:new Float32Array(0), m:[], out:{ data:[], length:0 }, occ:null, act:[], vis:0, cop:0 };
+function _visFoto(){ const L=_octSt, n=L.length, s=_vis.s=new Float32Array(n*4); _vis.m=L; _vis.n=n;
+  for(let i=0;i<n;i++){ const m=L[i]; s[4*i]=m.__oX; s[4*i+1]=m.__oY; s[4*i+2]=m.__oZ; s[4*i+3]=m.__oR; } }
+/* la scatola piena di un palazzo: dai quattro lati e dall'alto si guarda quanto rientra la facciata (balconi, cornici, nicchie). null = non copre */
+function _visScatola(ms,MAX,y1,ta,tt){
+  const V=BABYLON.Vector3, mn=new V(1e9,1e9,1e9), mx=new V(-1e9,-1e9,-1e9); ms.forEach(m=>{ m.computeWorldMatrix(true); const b=m.getBoundingInfo().boundingBox; mn.minimizeInPlace(b.minimumWorld); mx.maximizeInPlace(b.maximumWorld); });
+  if(ta){ const a=ta<3?"x":"z", d=(mx[a]-mn[a])*0.36; if(ta%2) mn[a]+=d; else mx[a]-=d; }      // palazzo a L: si prova senza un terzo
+  const wx=mx.x-mn.x, wz=mx.z-mn.z, h=mx.y-mn.y; if(!(wx>3 && wz>3 && h>3)) return null;
+  const ray=new BABYLON.Ray(V.Zero(),V.Forward(),200), N=11, si=()=>true, hit=(ox,oy,oz,dx,dy,dz)=>{ ray.origin.set(ox,oy,oz); ray.direction.set(dx,dy,dz); const p=_pvCerca(ray,ms,si,false); return p&&p.hit?p.distance:1e9; };
+  /* il tetto: il punto piu' basso visto dall'alto, lontano dai bordi */
+  let top=1e9; for(let i=0;i<N;i++) for(let k=0;k<N;k++){ const d=hit(mn.x+MAX+(wx-2*MAX)*(i+0.5)/N,mx.y+1,mn.z+MAX+(wz-2*MAX)*(k+0.5)/N,0,-1,0); if(d>1e8) return null; top=Math.min(top,mx.y+1-d); }
+  if(tt){ if(top<tt) return null; top=tt; } if(top-mn.y<3) return null;
+  const rec=[0,0,0,0], y0=mn.y+(y1||0.15); if(top-y0<3) return null; const H=Math.max(8,Math.min(40,Math.ceil((top-y0)*2)));
+  const lato=(q,f)=>{ for(let j=0;j<H;j++) for(let i=0;i<N;i++){ const y=y0+(top-0.5-y0)*j/(H-1), u=(i+0.5)/N, d=f(y,u)-1; if(d>MAX) return false; if(d>rec[q]) rec[q]=d; } return true; };
+  const xx=u=>mn.x+MAX+(wx-2*MAX)*u, zz=u=>mn.z+MAX+(wz-2*MAX)*u;
+  if(!lato(0,(y,u)=>hit(mn.x-1,y,zz(u),1,0,0)) || !lato(1,(y,u)=>hit(mx.x+1,y,zz(u),-1,0,0)) || !lato(2,(y,u)=>hit(xx(u),y,mn.z-1,0,0,1)) || !lato(3,(y,u)=>hit(xx(u),y,mx.z+1,0,0,-1))) return null;
+  const e=0.12, b=[mn.x+rec[0]+e,mx.x-rec[1]-e,y1?y0+0.1:mn.y-0.5,top-0.6,mn.z+rec[2]+e,mx.z-rec[3]-e]; if(b[1]-b[0]<2 || b[5]-b[4]<2) return null;
+  return b.map(v=>+v.toFixed(2)); }
+/* si raccolgono i pezzi pieni e fermi di ogni palazzo (figlio diretto di townRoot) con il suo ingombro */
+function _visGruppi(){ const G=new Map(), out=[]; scene.meshes.forEach(m=>{ if(m.__oS!==true || m.skeleton || m.__ground===true || !m.isVisible || !m.parent || !m.getTotalVertices() || !m.isEnabled()) return; const mt=m.material;
+    if(!mt || mt.alpha<1 || mt.needAlphaBlending() || mt.needAlphaTesting()) return; let r=m; while(r.parent && r.parent!==townRoot) r=r.parent; if(!r.parent || !/___root__$/.test(r.name)) return; (G.get(r)||G.set(r,[]).get(r)).push(m); });
+  G.forEach((ms,r)=>{ let a=1e9,b=-1e9,c=1e9,d=-1e9,e=1e9,f=-1e9; ms.forEach(m=>{ const q=m.getBoundingInfo().boundingBox, u=q.minimumWorld, v=q.maximumWorld; a=Math.min(a,u.x); b=Math.max(b,v.x); c=Math.min(c,u.y); d=Math.max(d,v.y); e=Math.min(e,u.z); f=Math.max(f,v.z); });
+    if(b-a>3.4 && f-e>3.4 && d-c>3.2 && c<1 && a<400) out.push({ ms, o:[a,b,c,d,e,f] }); }); return out; }
+/* Misurate una volta con ET.palazziPieni() (dura 5 s, per questo stanno scritte qui): ingombro del palazzo x0,x1,z0,z1,altezza e poi la scatola
+   piena x0,x1,y0,y1,z0,z1. ⚠️ Un palazzo spostato o rifatto non torna piu' con la sua riga e smette di coprire (niente buchi): rifare la tabella. */
+const VIS_BOX=[
+  [-2.53,2.53,11.87,17.53,6.6,-2.28,2.28,-0.5,5.4,12.72,17.28],[-29.3,-23.46,12.46,17.54,12.6,-28.11,-23.89,-0.5,11.4,12.89,17.11],[22.27,29.73,10.67,18.73,15.6,22.69,29.31,-0.5,14.4,11.69,18.31],
+  [-60.13,-47.87,12.45,17.53,11.25,-59.71,-48.29,-0.5,8.4,12.89,17.11],[-5.13,5.13,-25,-7,6.05,-4.1,2.72,-0.5,2.69,-24.67,-7.34],[-28.53,-23.47,-18.53,-13.47,12.6,-28.11,-23.89,-0.5,11.4,-18.11,-13.89],
+  [19.87,32.13,-19.73,-12.27,12.6,20.29,31.71,-0.5,11.4,-18.71,-13.29],[-56.54,-50.7,-18.54,-13.46,12.6,-56.11,-51.89,-0.5,11.4,-18.11,-13.89],[47.87,60.13,-18.53,-13.45,11.25,48.29,59.71,-0.5,8.4,-18.11,-13.89],
+  [70.22,77.78,-19.78,-12.22,27.95,72.89,75.11,-0.5,24.47,-17.11,-14.89],[-3.78,3.78,-50.08,-42.52,27.95,-1.11,1.11,-0.5,24.47,-47.41,-45.19],[-66.13,-53.87,-50.73,-43.27,12.6,-65.71,-54.29,-0.5,11.4,-49.71,-44.29],
+  [-82.72,-73.28,-82.72,-73.28,34.94,-81.07,-74.93,-0.5,27.22,-81.07,-74.93],[-51.05,-36.95,-85.29,-76.71,14.49,-50.63,-37.37,-0.5,13.2,-84.14,-77.86],[59.21,64.79,-72.79,-67.21,13.86,59.66,64.34,-0.5,12.6,-72.34,-67.66],
+  [73.09,82.91,-78.91,-69.09,36.34,74.81,81.2,-0.5,28.33,-77.19,-70.8],[-37.84,-26.16,31.58,36.42,10.69,-37.42,-26.58,-0.5,7.95,32,36],[-17.36,-10.64,30.64,37.9,14.04,-16.97,-11.03,-0.5,12.9,31.03,37.01],
+  [11.71,16.97,31.71,36.29,11.34,12.11,15.89,-0.5,10.2,32.11,35.89],[33.87,46.13,31.47,36.55,11.25,34.29,45.71,-0.5,8.4,31.89,36.11],[-42.16,-37.19,12.84,17.16,10.71,-41.78,-38.22,-0.5,9.6,13.22,16.78],
+  [-15.8,-10.2,12.2,18.25,11.7,-15.45,-10.55,-0.5,10.65,12.55,17.45],[10.85,15.15,12.85,17.15,10.71,11.22,14.78,-0.5,9.6,13.22,16.78],[37.47,42.53,12.47,17.53,12.6,37.89,42.11,-0.5,11.4,12.89,17.11],
+  [-43.17,-36.83,-19.17,-12.32,13.26,-42.8,-37.2,-0.5,12.15,-18.8,-13.16],[-15.15,-10.85,-18.15,-13.85,10.71,-14.78,-11.22,-0.5,9.6,-17.78,-14.22],[10.85,15.15,-18.15,-13.85,10.71,11.22,14.78,-0.5,9.6,-17.78,-14.22],
+  [37.46,43.3,-18.54,-13.46,12.6,37.89,42.11,-0.5,11.4,-18.11,-13.89],[-50.22,-39.78,-48.46,-44.13,9.56,-49.84,-40.16,-0.5,7.05,-48.08,-44.52],[11.83,18.17,-49.47,-42.62,13.26,12.2,17.8,-0.5,12.15,-49.1,-43.46],
+  [-105.43,-98.57,-3.43,3.99,14.35,-105.04,-98.96,-0.5,13.2,-3.04,3.04]];
+function _visPrepara(){ if(_vis.occ || !started || area!=="town") return; const O=[]; _vis.occ=O; if(!VIS_BOX.length) return;
+  _visGruppi().forEach(g=>{ const o=g.o, r=VIS_BOX.find(q=>Math.abs(q[0]-o[0])<0.06 && Math.abs(q[1]-o[1])<0.06 && Math.abs(q[2]-o[4])<0.06 && Math.abs(q[3]-o[5])<0.06 && Math.abs(q[4]-o[3])<0.06);
+    if(r) O.push({ ms:g.ms, b:r.slice(5), o:[o[0]-0.4,o[1]+0.4,o[2],o[3]+0.4,o[4]-0.4,o[5]+0.4] }); }); }
+function _visCoperture(C,F){
+  const A=_vis.act; A.length=0; const O=_vis.occ; if(!O || !O.length) return A;
+  for(let i=0;i<O.length;i++){ const o=O[i], b=o.b, q=o.o;
+    if(C.x>q[0]&&C.x<q[1]&&C.y>q[2]&&C.y<q[3]&&C.z>q[4]&&C.z<q[5]) continue;      // camera dentro (o a filo): non copre
+    const cx=(b[0]+b[1])/2, cy=(b[2]+b[3])/2, cz=(b[4]+b[5])/2, hx=(b[1]-b[0])/2, hy=(b[3]-b[2])/2, hz=(b[5]-b[4])/2; let fuori=false;
+    for(let k=0;k<6;k++){ const f=F[k], n=f.normal; if(n.x*cx+n.y*cy+n.z*cz+f.d<-(Math.abs(n.x)*hx+Math.abs(n.y)*hy+Math.abs(n.z)*hz)){ fuori=true; break; } } if(fuori) continue;
+    const dx=cx-C.x, dz=cz-C.z, d2=dx*dx+dz*dz+1; o.w=(hx+hz)*Math.min(hy,12)/d2; if(o.w<0.004) continue; A.push(o); }
+  if(A.length>VIS_MAX){ A.sort((a,b)=>b.w-a.w); A.length=VIS_MAX; }
+  let j=0; for(let i=0;i<A.length;i++){ const o=A[i]; let ok=true; for(let k=0;k<o.ms.length;k++){ const m=o.ms[k]; if(m.visibility<1 || !m.isVisible || m.__oS!==true || m.isDisposed() || !m.isEnabled()){ ok=false; break; } } if(ok){ _visPiani(o,C); A[j++]=o; } }
+  A.length=j; return A; }
+/* i piani dell'ombra: le facce della scatola rivolte alla camera, e un piano per ogni spigolo del contorno. Dentro = sotto tutti */
+function _visPiani(o,C){ const b=o.b, P=o.P||(o.P=[]); let n=0; const c=[C.x,C.y,C.z], fr=[c[0]<b[0],c[0]>b[1],c[1]<b[2],c[1]>b[3],c[2]<b[4],c[2]>b[5]];
+  for(let f=0;f<6;f++) if(fr[f]){ const ax=f>>1, s=(f&1)?1:-1; P[n++]=ax===0?s:0; P[n++]=ax===1?s:0; P[n++]=ax===2?s:0; P[n++]=-s*b[f]; }      // normale verso fuori: dentro = valore negativo
+  const mx=(b[0]+b[1])/2, my=(b[2]+b[3])/2, mz=(b[4]+b[5])/2;
+  for(let f=0;f<6;f++) for(let g=f+1;g<6;g++){ const af=f>>1, ag=g>>1; if(af===ag || fr[f]===fr[g]) continue;      // spigolo fra una faccia vista e una no
+      const ax=3-af-ag, p=[0,0,0]; p[af]=b[f]; p[ag]=b[g]; p[ax]=b[2*ax]; const u=p[0]-c[0], v=p[1]-c[1], w=p[2]-c[2]; let nx,ny,nz;
+      if(ax===0){ nx=0; ny=w; nz=-v; } else if(ax===1){ nx=-w; ny=0; nz=u; } else { nx=v; ny=-u; nz=0; }
+      const l=Math.hypot(nx,ny,nz)||1; nx/=l; ny/=l; nz/=l; let d=-(nx*c[0]+ny*c[1]+nz*c[2]); if(nx*mx+ny*my+nz*mz+d>0){ nx=-nx; ny=-ny; nz=-nz; d=-d; }
+      P[n++]=nx; P[n++]=ny; P[n++]=nz; P[n++]=d; }
+  o.nP=n; }
+function _visCoperto(x,y,z,r){ const A=_vis.act;
+  for(let i=0;i<A.length;i++){ const o=A[i], P=o.P, n=o.nP; let k=0; for(;k<n;k+=4) if(P[k]*x+P[k+1]*y+P[k+2]*z+P[k+3]>-r) break; if(k>=n) return true; }
+  return false; }
+/* treni, bus e auto: decine di pezzi «sempre attivi» (ruote, assi, sedili), disegnati tutti anche alle spalle della camera. Qui
+   ogni vettura e' UNA sfera attorno al suo nodo: fuori quadro o dietro un palazzo si salta intera, e i pezzi minuti (un raggio di ruota)
+   si saltano da lontano, come gia' fanno gli arredi fermi (CULL_K). */
+const VIS_U=/^(trnCar|busR\d|auto_|auto\d|tcar\d)/, _visU=new Map();
+function _visUnita(m,c,r){ m.__vu=null; if(m.skeleton || m.hasThinInstances || m.billboardMode) return; let q=m; while(q.parent && q.parent!==townRoot) q=q.parent; if(!q.parent || !VIS_U.test(q.name||"")) return;
+  let u=_visU.get(q); if(!u){ u={ q, r:0, vis:true, d:0 }; _visU.set(q,u); } const p=q.getAbsolutePosition(); u.r=Math.max(u.r,Math.hypot(c.x-p.x,c.y-p.y,c.z-p.z)+r+0.5);
+  const e=m.material&&m.material.emissiveColor; m.__vuD=r>0.02?r/((e&&e.r+e.g+e.b>1.2)?0.0012:0.0035):1e9; m.__vu=u; }
+function _visScegli(oct){
+  const cam=scene.activeCamera, F=scene.frustumPlanes; if(!_visOn || !cam || !F || F.length<6 || !_vis.n) return null;
+  const D=_octCull(oct.dynamicContent); if(!D) return null;
+  const C=cam.globalPosition, gioco=cam===camera && cam.mode===0 && area==="town"; if(gioco){ _visCoperture(C,F); } else _vis.act.length=0;
+  const cop=_vis.act.length>0, O=_vis.out, d=O.data, s=_vis.s, L=_vis.m, n=_vis.n; let j=0, nc=0;
+  const p=[]; for(let k=0;k<6;k++){ const f=F[k], q=f.normal; p.push(q.x,q.y,q.z,f.d); }
+  giro: for(let i=0,q=0;i<n;i++,q+=4){ const x=s[q], y=s[q+1], z=s[q+2], r=s[q+3];
+    for(let k=0;k<24;k+=4) if(p[k]*x+p[k+1]*y+p[k+2]*z+p[k+3]<-(r+0.05)) continue giro;
+    const m=L[i]; if(m.__oS!==true) continue; if(m.isDisposed()){ m.__oS=false; continue; }
+    if(cop && r<12 && _visCoperto(x,y,z,r+0.1)){ nc++; continue; }
+    d[j++]=m; }
+  if(gioco) _visU.forEach((u,k)=>{ if(k.isDisposed()){ _visU.delete(k); return; } const q=k.getAbsolutePosition(), x=q.x, y=q.y, z=q.z, r=u.r; u.d=Math.hypot(x-C.x,y-C.y,z-C.z); u.vis=true; if(u.d<r+4) return;
+    for(let i=0;i<24;i+=4) if(p[i]*x+p[i+1]*y+p[i+2]*z+p[i+3]<-r){ u.vis=false; return; } if(cop && _visCoperto(x,y,z,r)) u.vis=false; });
+  for(let i=0;i<D.length;i++){ const m=D[i]; if(m.isDisposed()) continue; if(gioco){ if(m.__npS===true) continue; const u=m.__vu; if(u && (!u.vis || u.d-u.r>m.__vuD)){ nc++; continue; } }
+    if(cop && m.__cS===2 && !m.skeleton && !m.hasThinInstances && !m.billboardMode && !m.alwaysSelectAsActiveMesh && m.__cR<12 && _visCoperto(m.__cX,m.__cY,m.__cZ,m.__cR+0.25)){ nc++; continue; }
+    d[j++]=m; }
+  O.length=j; if(d.length>j+2000) d.length=j; _vis.vis=j; _vis.cop=nc; return O; }
+scene.onBeforeRenderObservable.add(()=>{ try{ _visPrepara(); }catch(e){ _vis.occ=[]; console.warn("palazzi che coprono:",e); } });
 scene.onBeforeRenderObservable.add(()=>{
   if(_octN<0) return;
   if(scene.meshes.length!==_octN){ if(!_octSoft()) rebuildOctree(); return; }
@@ -7789,7 +7897,11 @@ scene.onBeforeRenderObservable.add(()=>{
    Gira dentro la valutazione delle mesh, coi piani della camera che sta
    disegnando in quel momento: vale anche per la macchina fotografica delle
    cartoline. Via d'uscita in aula: ET.taglioPersonaggi(false). */
-const PG_DIST={ basso:70, medio:110, alto:1e9, max:1e9 };
+/* 24 dic: anche su High e Max oltre 170 m (una dozzina di pixel, gia' nella nebbia) un personaggio non si disegna: guardando
+   lungo la strada erano 50 persone del parco da 15 pezzi l'una. E i pezzi minuti si tolgono prima: vedi _npLim. */
+const PG_DIST={ basso:70, medio:110, alto:170, max:170 };
+/* da quanti metri un pezzo del personaggio e' piu' piccolo di un paio di pixel */
+function _npLim(m){ const n=m.name; return /^(coatBtn|coatFlap|coatZip|eyelid)/.test(n)?32:/^acc/.test(n)?85:1e9; }
 let _pgOn=true, _pgN=-1; const _pgMesh=new Map(), _pgC=new BABYLON.Vector3();
 function _pgMostra(ms,vis){ for(let i=0;i<ms.length;i++){ const m=ms[i];
   if(vis){ if(m.__pgMask!==undefined){ m.layerMask=m.__pgMask; m.__pgMask=undefined; } }
@@ -7799,14 +7911,21 @@ function taglioPersonaggi(){
   if(scene.meshes.length!==_pgN){ _pgN=scene.meshes.length; _pgMesh.clear(); }
   const cam=scene.activeCamera, pl=scene.frustumPlanes; if(!cam||!pl) return;
   const cp=cam.globalPosition, dMax=_pgOn?(PG_DIST[qLevel]||1e9):1e9, r=(sun.shadowEnabled?5:2.5);
+  const cop=_visOn && cam===camera && cam.mode===0 && area==="town" && _visCoperture(cp,pl).length>0;
   for(let i=0;i<L.length;i++){ const n=L[i]; if(!n||!n.carrier||!n.holder) continue;
     let ms=_pgMesh.get(n); if(!ms){ ms=n.holder.getChildMeshes(false); _pgMesh.set(n,ms); }
     let vis=true;
     if(_pgOn){ n.carrier.getAbsolutePosition().addToRef(BABYLON.Vector3.UpReadOnly,_pgC);
       if(BABYLON.Vector3.Distance(_pgC,cp)>Math.min(dMax,n.__pgMax||1e9)+r) vis=false;   // v309g: __pgMax per NPC (la crew)
-      else for(let k=0;k<pl.length;k++){ if(pl[k].dotCoordinate(_pgC)< -r){ vis=false; break; } } }
+      else for(let k=0;k<pl.length;k++){ if(pl[k].dotCoordinate(_pgC)< -r){ vis=false; break; } }
+      if(vis && cop && _visCoperto(_pgC.x,_pgC.y,_pgC.z,r)) vis=false;
+      if(vis){ const d=BABYLON.Vector3.Distance(_pgC,cp), t=cam!==camera?0:d<32?0:d<85?1:2; if(n.__npT!==t || n.__npM!==ms){ n.__npT=t; n.__npM=ms; const q=t===0?0:t===1?32:85; for(let i=0;i<ms.length;i++){ const m=ms[i]; m.__npS=_npLim(m)<=q; } }
+        const g=d<55?0:d<95?40:75; if(n.__npG!==g || n.__npH!==ms){ n.__npG=g; n.__npH=ms; for(let i=0;i<ms.length;i++){ const k=ms[i].skeleton; if(k) k.__ogni=g; } } } }
     _pgMostra(ms,vis); } }
 scene.onBeforeActiveMeshesEvaluationObservable.add(()=>{ try{ taglioPersonaggi(); }catch(e){} });
+/* 24 dic: lo scheletro di chi e' lontano si ricalcola al massimo 25 volte al secondo oltre 55 m e 13 oltre 95 (il corpo si sposta
+   comunque a ogni fotogramma: si dirada solo il movimento di braccia e gambe). ET.nascosti(false) lo spegne. */
+try{ const SP=BABYLON.Skeleton.prototype, f=SP.prepare; if(typeof f==="function") SP.prepare=function(x){ const g=this.__ogni; if(g>0 && _visOn && !x){ const t=performance.now(); if(t-(this.__fatto||0)<g) return; this.__fatto=t; } return f.apply(this,arguments); }; }catch(e){}
 
 /* =====================================================================
    OGGETTI PICCOLI E LONTANI (6 ott: «verso il parco va piu' lento che verso
@@ -7832,6 +7951,8 @@ const CULL_K={ basso:0.012, medio:0.006, alto:0.003, max:0.003 };
 let _cullK=0.006, _cullOn=true;
 scene.customLODSelector=function(m,cam){
   const k=_cullOn?_cullK:0;
+  if(k>0 && m.__oS===true && _vis.n && _visOn && cam===camera && m.__noCull!==true && m.__horizon!==true){      // ferma: basta la sfera ricordata
+    const p=cam.globalPosition, dx=m.__oX-p.x, dy=m.__oY-p.y, dz=m.__oZ-p.z, lim=m.__oR/k; return dx*dx+dy*dy+dz*dz>lim*lim?null:m.getLOD(cam); }
   if(k>0 && cam===camera && !m.alwaysSelectAsActiveMesh && m.__noCull!==true && !m.infiniteDistance && m.__horizon!==true){
     const bi=m.getBoundingInfo(), bs=bi&&bi.boundingSphere;
     if(bs){ const c=bs.centerWorld, p=cam.globalPosition, lim=bs.radiusWorld/k;
@@ -7862,7 +7983,7 @@ const OMBRA_K={ basso:0.02, medio:0.02, alto:0.02, max:0.02 };   // v557: Max co
 let _oOn=true, _oA=0, _oB=0;
 const _oX=new BABYLON.Vector3(), _oY=new BABYLON.Vector3(), _oZ=new BABYLON.Vector3(), _oList=[];
 function ombraSegui(){
-  if(!_oOn || !sun.shadowEnabled) return;
+  if(!_oOn || !sun.shadowEnabled || !ombraDiTurno()) return;
   let p; try{ p=player.position; }catch(e){ return; } if(!p) return;
   _oZ.copyFrom(sun.direction).normalize();
   BABYLON.Vector3.CrossToRef(BABYLON.Vector3.UpReadOnly,_oZ,_oX); _oX.normalize();
@@ -7873,7 +7994,8 @@ function ombraSegui(){
   sun.position.set(_oX.x*_oA+_oY.x*_oB+_oZ.x*c, _oX.y*_oA+_oY.y*_oB+_oZ.y*c, _oX.z*_oA+_oY.z*_oB+_oZ.z*c);
   if(sun.orthoRight!==OMBRA_S){ sun.orthoLeft=-OMBRA_S; sun.orthoRight=OMBRA_S; sun.orthoTop=OMBRA_S; sun.orthoBottom=-OMBRA_S; } }
 function ombraFissa(){ sun.position.set(70,120,-50); sun.orthoLeft=-170; sun.orthoRight=170; sun.orthoTop=170; sun.orthoBottom=-170; }
-scene.onBeforeRenderObservable.add(()=>{ try{ ombraSegui(); }catch(e){} });
+scene.onBeforeRenderObservable.add(()=>{ OMB_T.n++; try{ ombraSegui(); }catch(e){} });
+try{ ombraTurno(); const gm=glowL._mainTexture, f=gm&&gm._shouldRender; if(typeof f==="function") gm._shouldRender=function(){ if(sun.shadowEnabled && OMB_T.ogni===2){ if(ombraDiTurno()) return false; this.resetRefreshCounter(); } return f.call(this); }; }catch(e){}
 try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,list,n){
   if(!_oOn) return null;
   const out=_oList; out.length=0; const S=OMBRA_S;
@@ -7882,7 +8004,7 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
     /* personaggi nascosti dal loro taglio (layerMask 0): con una lista
        propria Babylon non guarda il layerMask, e avrebbero fatto ombra lo
        stesso — con lo scheletro calcolato apposta */
-    if(m.layerMask===0) continue;
+    if(m.layerMask===0 || (_visOn && m.__npS===true)) continue;
     const bs=m.getBoundingInfo().boundingSphere, c=bs.centerWorld, r=bs.radiusWorld+0.5;
     const a=c.x*_oX.x+c.y*_oX.y+c.z*_oX.z-_oA, b=c.x*_oY.x+c.y*_oY.y+c.z*_oY.z-_oB;
     if(!(a>-S-r && a<S+r && b>-S-r && b<S+r)) continue;
@@ -7890,6 +8012,73 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
       if(dx*dx+dy*dy+dz*dz>lim*lim) continue; }
     out.push(m); }
   return out; }; }catch(e){ console.warn("ombre attorno al giocatore non agganciate",e); }
+
+/* =====================================================================
+   24 dic (Giacomo: FPS piu' alti): GLI ARREDI FERMI DELLO STESSO MATERIALE IN UN DISEGNO SOLO (modulo BAT). In citta' ~2.000 mesh ferme usano
+   ~340 materiali: ogni mesh era un disegno a se' (materiale, matrice, controlli), piu' uno per le ombre e uno per il bagliore.
+   Come: qualche secondo dopo l'avvio, a pezzetti (2,5 ms a fotogramma), i vertici di quelle mesh si copiano gia' in posizione in pochi blocchi.
+   Le mesh originali RESTANO, con tutto quello che fanno (clic, spegnersi, sfumare, essere scelte o nascoste): cambia solo l'ultimo passo.
+   Quando un gruppo di disegno sta per partire (RenderingGroup.render), chi ha un posto in un blocco (m.__pl) e in quel momento e' ferma,
+   piena (visibility 1) e col suo materiale, viene disegnata tutta insieme alle altre con quel materiale, un tratto di indici per mesh.
+   Chi si muove, gira, sfuma o cambia materiale torna da sola al disegno normale, nello stesso fotogramma.
+   Nella mappa delle ombre e per le parti nere del bagliore il materiale non conta: li' il blocco intero va in uno o due disegni.
+   ⚠️ Fuori: trasparenti, scheletri, istanze, vertici modificabili e materiali con un plugin che legge la posizione LOCALE (BAT_OK = ammessi).
+   Via d'uscita: ET.gruppi(false). */
+const BAT_OK=/^(DetailMap|WetFX|FacadeFX|WindowFX|PBR.*|Sheen)$/, BAT_V=2500;
+const BAT={ on:true, P:[], q:null, tot:0, t0:0, area:"", giri:0, mesh:0, ext:null };
+function _batMat(mt){ if(mt.__batOk===undefined){ let ok=/^(StandardMaterial|PBRMaterial)$/.test(mt.getClassName()) && !mt.subMaterials && !mt.wireframe && !mt.pointsCloud; const pm=mt.pluginManager; if(ok && pm) ok=pm._plugins.every(p=>BAT_OK.test(p.name)); mt.__batOk=ok; } return mt.__batOk; }
+/* chi e' escluso dal bagliore (_noGlow) sta in blocchi suoi; chi lo diventa dopo lascia il posto e rientra al giro seguente */
+const _batFuori=new Set(((glowL._thinEffectLayer||glowL)._excludedMeshes)||[]);
+["addExcludedMesh","removeExcludedMesh"].forEach((k,i)=>{ const f=glowL[k]; glowL[k]=function(m){ if(m){ if(i) _batFuori.delete(m.uniqueId); else _batFuori.add(m.uniqueId); if(!m.__plP) m.__pl=null; } return f.apply(this,arguments); }; });
+function _batKey(m){ const g=m.geometry, mt=m.material; if(!g || !mt || m.__oS!==true || m.__pl || m.skeleton || m.morphTargetManager || m.isAnInstance || m.hasInstances || m.hasThinInstances || m.billboardMode || m.renderingGroupId || !m.isEnabled() || !m.isVisible || m.visibility!==1 || m.hasVertexAlpha || m.overlayAlpha===0) return null;
+  if(!m.subMeshes || m.subMeshes.length!==1 || m.hasLODLevels || m._edgesRenderer || m._unIndexed || m.onBeforeDrawObservable.hasObservers() || m.onBeforeRenderObservable.hasObservers()) return null; const n=m.getTotalVertices(); if(n<3 || n>BAT_V || !_batMat(mt) || mt.needAlphaBlendingForMesh(m)) return null;
+  if(m.lightSources.length!==scene.lights.filter(l=>l.isEnabled()).length) return null; const k=m.getVerticesDataKinds(); for(const x of k){ if(!/^(position|normal|uv|uv2|color)$/.test(x)) return null; const vb=m.getVertexBuffer(x); if(!vb || vb.isUpdatable()) return null; } if(k.indexOf("normal")<0) return null;
+  return [k.slice().sort().join(),m.receiveShadows?1:0,m.applyFog?1:0,m.useVertexColors?1:0,m.sideOrientation==null?"":m.sideOrientation,_batFuori.has(m.uniqueId)?1:0].join("|"); }
+/* 1) chi entra: gruppi di almeno due con lo stesso materiale, i piu' leggeri prima, in blocchi da meno di 65.536 vertici */
+function _batRaccogli(){ BAT.P=BAT.P.filter(P=>{ let v=0; P.m.forEach(m=>{ if(!m.isDisposed() && m.__pl && m.__pl.P===P) v++; }); if(v>P.m.length*0.3) return true; P.m.forEach(m=>{ if(m.__pl && m.__pl.P===P) m.__pl=null; }); P.px.forEach(x=>x.dispose(false,false)); BAT.tot-=P.nv; return false; });
+  const G=new Map(), max=(qLevel==="basso"||qLevel==="medio")?300000:620000; _octSt.forEach(m=>{ if(m.isDisposed()) return; const k=_batKey(m); if(!k) return; const q=k+"#"+m.material.uniqueId; let g=G.get(q); if(!g) G.set(q,g={ k, L:[], v:0 }); g.L.push(m); g.v+=m.getTotalVertices(); });
+  const L=[...G.values()].filter(g=>g.L.length>1 && g.v<60000).sort((a,b)=>a.v/a.L.length-b.v/b.L.length), B=new Map(), out=[]; let tot=BAT.tot;
+  for(const g of L){ if(tot+g.v>max) break; tot+=g.v; let b=B.get(g.k); if(!b || b.v+g.v>65000){ b={ k:g.k, L:[], v:0 }; B.set(g.k,b); out.push(b); } b.L.push(...g.L); b.v+=g.v; }
+  const N=out.reduce((a,b)=>a+b.L.length,0); if(N<60) return null; return out; }
+/* 2) un blocco: vertici in coordinate mondo; una matrice che specchia ribalta i triangoli (cosi' il davanti resta davanti) */
+function _batApri(b){ const kk=b.k.split("|")[0].split(","); b.kk=kk; b.pos=new Float32Array(b.v*3); b.nor=new Float32Array(b.v*3); if(kk.indexOf("uv")>=0) b.uv=new Float32Array(b.v*2); if(kk.indexOf("uv2")>=0) b.uv2=new Float32Array(b.v*2); if(kk.indexOf("color")>=0) b.col=new Float32Array(b.v*4);
+  b.ix=new Uint16Array(b.L.reduce((a,m)=>a+m.getTotalIndices(),0)); b.i=0; b.nv=0; b.ni=0; b.rec=[]; }
+function _batCopia(b,m){ const p=m.getVerticesData("position"), n=m.getVerticesData("normal"), I=m.getIndices(), sm=m.subMeshes[0], N=p?p.length/3:0; if(!p || !n || !I || n.length!==p.length || N!==m.getTotalVertices() || b.nv+N>b.v) return; const uv=b.uv&&m.getVerticesData("uv"), u2=b.uv2&&m.getVerticesData("uv2"), co=b.col&&m.getVerticesData("color"); if((b.uv&&!uv)||(b.uv2&&!u2)||(b.col&&!co)) return;
+  const W=m.computeWorldMatrix(true).clone(), w=W.m, det=W.determinant(); if(!(Math.abs(det)>1e-12)) return; const iv=new BABYLON.Matrix(); W.invertToRef(iv); const v=iv.m, o=b.nv, P=b.pos, Q=b.nor;
+  for(let i=0;i<N;i++){ const x=p[3*i],y=p[3*i+1],z=p[3*i+2],k=3*(o+i), a=n[3*i],c=n[3*i+1],d=n[3*i+2]; P[k]=x*w[0]+y*w[4]+z*w[8]+w[12]; P[k+1]=x*w[1]+y*w[5]+z*w[9]+w[13]; P[k+2]=x*w[2]+y*w[6]+z*w[10]+w[14];
+    const nx=a*v[0]+c*v[1]+d*v[2], ny=a*v[4]+c*v[5]+d*v[6], nz=a*v[8]+c*v[9]+d*v[10], l=Math.hypot(nx,ny,nz)||1; Q[k]=nx/l; Q[k+1]=ny/l; Q[k+2]=nz/l; }
+  if(uv) b.uv.set(uv.length===2*N?uv:uv.slice(0,2*N),2*o); if(u2) b.uv2.set(u2.length===2*N?u2:u2.slice(0,2*N),2*o); if(co){ const s=co.length/N; for(let i=0;i<N;i++){ for(let j=0;j<4;j++) b.col[4*(o+i)+j]=j<s?co[s*i+j]:1; } }
+  const s0=sm.indexStart, sn=sm.indexCount, i0=b.ni, X=b.ix; for(let i=0;i<sn;i+=3){ const a=I[s0+i]+o, c=I[s0+i+1]+o, d=I[s0+i+2]+o; X[b.ni++]=a; if(det<0){ X[b.ni++]=d; X[b.ni++]=c; } else { X[b.ni++]=c; X[b.ni++]=d; } }
+  b.nv+=N; b.rec.push([m,{ P:null, a:i0*2, n:sn, W, uf:m._worldMatrix.updateFlag, g:m.geometry, mt:m.material, ne:-1 }]); }
+function _batSt(mt){ return (mt.zOffset||mt.zOffsetUnits)?-1:(mt.backFaceCulling?1:0)|(mt.cullBackFaces===false?2:0)|((mt.sideOrientation==null?0:mt.sideOrientation+1)<<2); }
+function _batChiudi(b){ if(b.rec.length<2) return; const vd=new BABYLON.VertexData(); vd.positions=b.pos.subarray(0,3*b.nv); vd.normals=b.nor.subarray(0,3*b.nv); if(b.uv) vd.uvs=b.uv.subarray(0,2*b.nv); if(b.uv2) vd.uvs2=b.uv2.subarray(0,2*b.nv); if(b.col) vd.colors=b.col.subarray(0,4*b.nv); vd.indices=b.ix.subarray(0,b.ni);
+  const f=b.k.split("|"), P={ m:b.rec.map(r=>r[0]), nv:b.nv, px:[], mt:new Map(), sh:new Map() }, geo=new BABYLON.Geometry("etGruppo"+BAT.P.length+"_"+BAT.giri,scene,vd,false);
+  const px=(mt)=>{ const x=new BABYLON.Mesh("etGruppo",scene); x.__plP=true; geo.applyToMesh(x); x.subMeshes=[]; new BABYLON.SubMesh(0,0,b.nv,0,b.ni,x,undefined,false); x.material=mt; x.receiveShadows=f[1]==="1"; x.applyFog=f[2]==="1"; x.useVertexColors=f[3]==="1"; x.hasVertexAlpha=false; if(f[4]!=="") x.sideOrientation=+f[4]; x.isPickable=false; x.__camSkip=true; x.__noTint=true; x.alwaysSelectAsActiveMesh=true; x.freezeWorldMatrix(); if(f[5]==="1") glowL.addExcludedMesh(x);
+    const D=x.__R={ x, sub:x.subMeshes[0], c:new Int32Array(8), o:new Int32Array(8), k:0, st:0, first:null };
+    x._draw=function(sm,fill){ const k=D.k; if(!k) return this; D.k=0; const e=engine, gl=e._gl; e.applyStates(); if(e._reportDrawCall) e._reportDrawCall(); const mode=e._drawMode?e._drawMode(fill):gl.TRIANGLES; if(BAT.ext) BAT.ext.multiDrawElementsWEBGL(mode,D.c,0,gl.UNSIGNED_SHORT,D.o,0,k); else for(let i=0;i<k;i++) gl.drawElements(mode,D.c[i],gl.UNSIGNED_SHORT,D.o[i]); return this; };
+    P.px.push(x); return D; };
+  b.rec.forEach(([m,r])=>{ if(!P.mt.has(r.mt.uniqueId)) P.mt.set(r.mt.uniqueId,px(r.mt)); const s=_batSt(r.mt); if(s>=0 && !P.sh.has(s) && !r.mt.needAlphaTestingForMesh(m)) { const D=[px(r.mt),px(r.mt)]; D[1].x.__glowBlack=true; P.sh.set(s,D); } });
+  b.rec.forEach(([m,r])=>{ r.P=P; if(!m.isDisposed() && m.__oS===true && m.material===r.mt) m.__pl=r; }); BAT.P.push(P); BAT.tot+=b.nv; BAT.mesh+=b.rec.length; }
+function _batTick(){ if(!BAT.on || !_visOn || !started || _octN<0) return; const now=performance.now();
+  if(BAT.q){ const t=performance.now(); while(BAT.q.length && performance.now()-t<2.5){ const b=BAT.q[0]; if(!b.pos) _batApri(b); if(b.i<b.L.length){ const m=b.L[b.i++]; if(!m.isDisposed() && m.__oS===true && !m.__pl) try{ _batCopia(b,m); }catch(e){} } else { BAT.q.shift(); _batChiudi(b); break; } } if(!BAT.q.length) BAT.q=null; return; }
+  if(BAT.area!==area){ BAT.area=area; BAT.t0=now+(BAT.giri?2500:6000); BAT.rip=2; } if(!BAT.t0 || now<BAT.t0) return; if(PRERISC.corre){ BAT.t0=now+1000; return; }
+  BAT.t0=--BAT.rip>0?now+30000:0; BAT.giri++; BAT.q=_batRaccogli(); }
+/* 3) il disegno: si accorcia la lista del gruppo un attimo prima che parta */
+let _batN=0; const _batT=[], _batR=[];   // il blocco prende il posto della sua prima mesh; nel bagliore i blocchi neri vanno per primi, cosi' non coprono i fiocchi e gli orologi appoggiati ai muri
+function _batAccorcia(L,ombra,nero){ const d=L.data, n=L.length; if(n<8) return; const st=++_batN, T=_batT, R=_batR; T.length=0; R.length=0;
+  for(let i=0;i<n;i++){ const sub=d[i], m=sub._mesh, r=m.__pl; let D=null;
+    if(r && m.__oS===true && m.visibility===1 && m.geometry===r.g && m.material===r.mt && !m.renderOverlay && !m.renderOutline){
+      const w=m._worldMatrix; if(w.updateFlag!==r.uf){ const a=w.m, b=r.W.m; let ok=true; for(let q=0;q<16;q++) if(Math.abs(a[q]-b[q])>1e-5){ ok=false; break; } if(ok) r.uf=w.updateFlag; else m.__pl=null; }
+      if(m.__pl){ if(ombra||nero){ const s=_batSt(r.mt); if(s>=0 && (ombra || m.__glowBlack===true || !_glowAcceso(m))){ const e=r.P.sh.get(s); if(e) D=e[ombra?0:1]; } } if(!D && !(nero && m.__glowBlack)) D=r.P.mt.get(r.mt.uniqueId); } }
+    if(!D){ R.push(sub); continue; }
+    if(D.st!==st){ D.st=st; D.k=0; D.first=sub; T.push(D); D.i=D.x.__glowBlack===true?-1:R.push(D.sub)-1; } if(D.k>=D.c.length){ const c=new Int32Array(D.k*2), o=new Int32Array(D.k*2); c.set(D.c); o.set(D.o); D.c=c; D.o=o; } D.c[D.k]=r.n; D.o[D.k++]=r.a; }
+  let j=0; for(let i=0;i<T.length;i++){ const D=T[i], uno=D.k<2; if(uno) D.k=0; if(D.i<0) d[j++]=uno?D.first:D.sub; else if(uno) R[D.i]=D.first; D.first=null; }
+  for(let i=0;i<R.length;i++) d[j++]=R[i]; L.length=j; }
+try{ BAT.ext=engine._gl.getExtension("WEBGL_multi_draw"); const RP=BABYLON.RenderingGroup.prototype, f=RP.render;
+  if(typeof f==="function") RP.render=function(){ if(BAT.on && _visOn && BAT.P.length && this._scene===scene){ const rt=engine._currentRenderTarget, sm=shadowGen.getShadowMap(), gm=glowL._mainTexture; const om=!!(rt && sm && sm.renderTarget===rt), ne=!!(rt && gm && gm.renderTarget===rt);
+      try{ _batAccorcia(this._opaqueSubMeshes,om,ne); _batAccorcia(this._alphaTestSubMeshes,false,false); }catch(e){ BAT.on=false; console.warn("gruppi: spenti",e); } } return f.apply(this,arguments); };
+  else BAT.on=false; }catch(e){ BAT.on=false; }
+scene.onBeforeRenderObservable.add(()=>{ if(BAT.on) try{ _batTick(); }catch(e){ BAT.q=null; BAT.t0=0; console.warn("gruppi:",e); } });
 
 /* =====================================================================
    RAGGI VELOCI (5 ott) — il ciclo di gioco lancia tre raggi a OGNI frame
@@ -8522,7 +8711,16 @@ function updateDayNight(dt){ if(!DAY.enabled) return;
 
 /* ---- CARTELLI GUI (testo 2D: non si specchia MAI) ---- */
 let adt=null; const labels=[];
-function ensureUI(){ if(!adt && BABYLON.GUI) { adt=BABYLON.GUI.AdvancedDynamicTexture.CreateFullscreenUI("ui",true,scene); qGui(); } return adt; }
+function ensureUI(){ if(!adt && BABYLON.GUI) { adt=BABYLON.GUI.AdvancedDynamicTexture.CreateFullscreenUI("ui",true,scene); qGui(); adtFoglio(); } return adt; }
+/* 24 dic: LE TARGHETTE SU UN FOGLIO DEL BROWSER. Babylon le disegna su un canvas grande quanto lo schermo e a ogni fotogramma ricopia tutto
+   il canvas nella scheda grafica (8 MB in Full HD), anche per due nomi. Lo stesso canvas si mette sopra la scena e la copia non si fa piu':
+   il browser le sovrappone da se', con la stessa posizione e la stessa misura, e le scritte non passano dalla nitidezza e dal tono della scena.
+   Le foto (etSnapshot, telefono, cartoline) leggono solo la scena, quindi escono senza targhette. */
+function adtFoglio(){ try{ const cv=adt.getContext().canvas, g=engine.getRenderingCanvas(); if(!cv || !cv.style || !adt.layer || !g || !g.parentNode) return;
+  cv.id="adt-foglio"; cv.style.cssText="position:absolute;left:0;top:0;pointer-events:none;"; g.parentNode.insertBefore(cv,g.nextSibling);
+  const mis=()=>{ cv.style.left=g.offsetLeft+"px"; cv.style.top=g.offsetTop+"px"; cv.style.width=g.clientWidth+"px"; cv.style.height=g.clientHeight+"px"; };
+  mis(); if(typeof ResizeObserver==="function") new ResizeObserver(mis).observe(g); else window.addEventListener("resize",()=>setTimeout(mis,0));
+  adt.layer.isEnabled=false; adt.update=function(){}; }catch(e){ console.warn("targhette: resto sulla scena",e); } }
 function guiLabel(anchor,title,sub,active,areaName){
   if(!ensureUI()){ make3DLabel(anchor,title,sub,active); return; }   // ripiego 3D se GUI non c'è
   const G=BABYLON.GUI;
@@ -72796,7 +72994,10 @@ const CG_NO=/^(sky|cloud|rain|h7sh|csh|tm$|anc$|gif_)|halo|glow|_AO|shadow/i;
 function _cgMesh(m){ if(m.__ground===true || m.__cinFloor===true || m.__camSkip===true || m.skeleton || !m.isVisible&&!m.__cgH || m.isDisposed() || CG_NO.test(m.name||"")) return false; if(!(m.getTotalVertices && m.getTotalVertices()>0)) return false;
   const t=m.material; if(!t || t.alpha<0.6 || t.disableColorWrite || (m.visibility<0.6 && !m.__cgF)) return false; return true; }
 function _cgScan(wish){ const T=player.position, C=camera.position, R=Math.max(wish,3)+2.5, out=CAMG.L, sm=CAMG.S, ins=area!=="town"; out.length=0; sm.length=0; const av=avatarRoot, S=scene.meshes;
-  for(let i=0;i<S.length;i++){ const m=S[i]; let x,y,z,r; if(m.__oS===true && _octFast){ x=m.__oX; y=m.__oY; z=m.__oZ; r=m.__oR; } else { const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld; x=c.x; y=c.y; z=c.z; r=b.radiusWorld; }
+  /* 24 dic: le ferme si scartano dalla lista piatta di _vis, senza toccare le mesh (sono i due terzi) */
+  const V=(_visOn && _octN>=0 && _vis.n && scene.selectionOctree)?scene.selectionOctree.dynamicContent:null, N0=V?_vis.n:0, fs=_vis.s, tx=T.x, ty=T.y+1, tz=T.z, tot=V?N0+V.length:S.length;
+  for(let i=0;i<tot;i++){ let m; if(i<N0){ const q=4*i, a=fs[q]-tx, b=fs[q+1]-ty, c=fs[q+2]-tz, d=R+fs[q+3]+0.01; if(a*a+b*b+c*c>d*d) continue; m=_vis.m[i]; if(m.__oS!==true) continue; } else { m=V?V[i-N0]:S[i]; if(V && (m.skeleton || m.__oS===true)) continue; }
+    let x,y,z,r; if(m.__oS===true && _octFast){ x=m.__oX; y=m.__oY; z=m.__oZ; r=m.__oR; } else { const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld; x=c.x; y=c.y; z=c.z; r=b.radiusWorld; }
     if(r<0.16 && !(ins && r>0)) continue; x-=T.x; y-=T.y+1; z-=T.z; if(m.__occluder!==true && (m.hasThinInstances || r>25)) continue; if(m.hasThinInstances) r+=60; const d=R+r; if(x*x+y*y+z*z>d*d) continue; if(r>260 || !_cgMesh(m)) continue; if(!m.isEnabled()) continue;
     let q=m.parent, me=false; while(q){ if(q===player || q===av){ me=true; break; } q=q.parent; } if(me) continue; if(r<0.16){ sm.push(m); continue; } if((r>1.8 && _cgScatter(m))) continue; out.push(m); }
   CAMG.px=T.x; CAMG.pz=T.z; CAMG.cx=C.x; CAMG.cz=C.z; }
@@ -79360,6 +79561,9 @@ ET.octree=function(on){
            candidate:(function(){ try{ return scene.getActiveMeshCandidates().length; }catch(e){ return -1; } })(),
            dinamiche:(scene.selectionOctree&&scene.selectionOctree.dynamicContent)?scene.selectionOctree.dynamicContent.length:0,
            attive:scene.getActiveMeshes().length, fps:+engine.getFps().toFixed(1) }; };
+ET.nascosti=function(on){ if(on!==undefined){ _visOn=!!on; _octN=0; } return { attivo:_visOn, palazzi:_vis.occ?_vis.occ.length:0, coprono:_vis.act.length, candidate:_vis.vis, nascoste:_vis.cop }; };
+ET.gruppi=function(on){ if(on!==undefined) BAT.on=!!on; return { attivi:BAT.on, blocchi:BAT.P.length, mesh:BAT.mesh, vertici:BAT.tot, disegnoMultiplo:!!BAT.ext }; };
+ET.palazziPieni=function(){ const R=[]; _visGruppi().forEach(g=>{ let b=null; for(const [M,y,t,h] of [[1.6,0],[1.6,3.2],[3.2,0],[3.2,3.4],[1.6,0,1],[1.6,0,2],[1.6,0,3],[1.6,0,4],[1.6,0,0,17.2],[1.6,0,0,21]]){ if(t && b) break; const q=_visScatola(g.ms,M,y,t,h); if(!q) continue; const v=q=>(q[1]-q[0]+q[5]-q[4])*(Math.min(17,q[3])-Math.max(0,q[2])*2); if(!b || v(q)>v(b)*1.05) b=q; } if(b){ const o=g.o; R.push([o[0],o[1],o[4],o[5],o[3]].map(v=>+v.toFixed(2)).concat(b)); } }); return JSON.stringify(R); };
 window.ET=ET;
 async function begin(){
   if(typeof BABYLON==="undefined"){ bootError("Le librerie 3D non si sono caricate. Ricarica la pagina (serve internet)."); return; }
