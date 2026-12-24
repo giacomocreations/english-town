@@ -89783,7 +89783,7 @@ function tlGramDone(){
    traffico lo avrebbe preso per un pedone in carreggiata (frenate,
    clacson, Ranger).
    ===================================================================== */
-const SKY={ on:false, ship:null, obs:null, flying:false, at:null, face:0, cam:null, fog:null, idle:0, t:0, thr:[] };
+const SKY={ on:false, ship:null, obs:null, flying:false, at:null, face:0, cam:null, fog:null, idle:0, t:0, wing:null, vy:0 };
 const SKY_CRUISE=34;                         // quota di crociera fra una fermata e l'altra
 const SKY_STOPS={
   transport:{ x:-84, y:21, z:-10, look:{ x:-100, z:0 } },
@@ -89798,68 +89798,165 @@ function tlSkyRoof(){
     if(h && h.hit && h.pickedPoint) y=h.pickedPoint.y; }catch(e){}
   return { x:-30, y:y+2.6, z:-47 };
 }
+/* =====================================================================
+   24 dic 2026 — LE ALI DI SKY-1 (Giacomo: «devi migliorare le ali, farle
+   grafica al top»). Prima: una tavoletta a otto vertici per lato.
+   Ora ogni ala e' un profilo alare vero (NACA, con la sua curvatura) steso
+   lungo un percorso che in punta si piega e diventa winglet; dentro l'ala
+   c'e' una ventola intubata che gira, dietro flap e alettoni che si
+   muovono coi comandi, sotto un reattore con la fiamma che si allunga
+   quando si accelera. l = metri lungo l'ala dalla radice, c = 0 bordo
+   d'attacco, 1 bordo d'uscita. I materiali si fanno una volta sola
+   (SKYW.k) e restano: tlSkyEnd butta la nave ma non i materiali.
+   ===================================================================== */
+const SKYW={ k:null, L:2.5, X0:0.86, Y0:0.50, HINGE:0.76, FAN:{ l:0.74, z:-0.36, r:0.30 } };
+function skywKit(paint){
+  if(SKYW.k) return SKYW.k;
+  const P=(n,hex,me,ro,cc)=>{ const m=new BABYLON.PBRMaterial("skw_"+n,scene); m.albedoColor=BABYLON.Color3.FromHexString(hex).toLinearSpace(); m.metallic=me; m.roughness=ro;
+    if(cc){ m.clearCoat.isEnabled=true; m.clearCoat.intensity=cc; m.clearCoat.roughness=0.06; } return m; };
+  const col=(paint&&paint.albedoColor)||new BABYLON.Color3(0.31,0.33,0.34);
+  const skin=[-1,1].map(sd=>{ const m=P("skin"+sd,"#ffffff",0.12,0.32,1); m.albedoColor=col.clone(); m.albedoTexture=skywSkin(sd); return m; });
+  const E=(n,r,g,b)=>{ const m=new BABYLON.StandardMaterial("skw_"+n,scene); m.emissiveColor=new BABYLON.Color3(r,g,b); m.diffuseColor=new BABYLON.Color3(0,0,0); m.specularColor=m.diffuseColor; m.disableLighting=true; return m; };
+  const flame=E("flame",0.35,0.78,1); flame.alpha=0.55; flame.alphaMode=BABYLON.Engine.ALPHA_ADD; flame.backFaceCulling=false;
+  /* la scia delle pale quando la ventola e' in moto */
+  const bt=new BABYLON.DynamicTexture("skw_blurT",{ width:256, height:256 },scene,true), c=bt.getContext(); c.clearRect(0,0,256,256);
+  for(let i=0;i<90;i++){ const a=i/90*Math.PI*2; c.strokeStyle="rgba("+(i%3?"190,205,214":"120,215,240")+","+(0.10+0.25*((i*37)%10)/10)+")"; c.lineWidth=5; c.beginPath(); c.arc(128,128,26+(i*53)%96,a,a+0.8); c.stroke(); }
+  bt.hasAlpha=true; bt.update();
+  const blur=E("blur",0.55,0.62,0.66); blur.opacityTexture=bt; blur.emissiveTexture=bt; blur.backFaceCulling=false;
+  return SKYW.k={ skin, belly:P("belly","#39434d",0.35,0.42,0.7), dark:P("dark","#14191e",0.4,0.45), metal:P("metal","#b9c2c9",0.95,0.24), blade:P("blade","#59646e",0.85,0.3),
+    led:E("led",0.42,0.86,1), red:E("red",1,0.13,0.10), green:E("green",0.12,1,0.36), white:E("white",1,1,1), flame, blur };
+}
+/* la forma: dove passa l'ala, bordo d'attacco e d'uscita */
+function skywPath(l){ let x=SKYW.X0,y=SKYW.Y0,a=0; const n=40; for(let i=0;i<=n;i++){ const q=l*(i-0.5)/n, k=Math.max(0,Math.min(1,(q-1.76)/0.40)); a=0.075+1.18*k*k*(3-2*k); if(i){ x+=Math.cos(a)*l/n; y+=Math.sin(a)*l/n; } }
+  const w=Math.max(0,l-1.8); return { x, y, a, le:0.55-0.62*l-0.75*w*w+0.20*Math.exp(-l*7), te:-1.00-0.16*l-0.22*w }; }
+/* punto della pelle: up=1 sopra, -1 sotto */
+function skywPt(p,c,up){ const ch=p.le-p.te, t=0.125-0.03*Math.min(1,Math.max(0,(p.a-0.1)));
+  const th=5*t*(0.2969*Math.sqrt(c)-0.1260*c-0.3516*c*c+0.2843*c*c*c-0.1036*c*c*c*c), cam=0.10*c*(1-c)*0.55;
+  const h=(cam+up*th)*ch; return [p.x-Math.sin(p.a)*h, p.y+Math.cos(p.a)*h, p.le-c*ch]; }
+function skywUV(sd,x,z){ const u=(x-0.8)/2.3; return [sd>0?u:1-u, (z+1.7)/2.5]; }
+/* la vernice: pannelli, rivetti, fascia, scritte (diversa per lato, se no le scritte vengono a specchio) */
+function skywSkin(sd){
+  const W=1024,H=1024, dt=new BABYLON.DynamicTexture("skw_skin"+sd,{ width:W, height:H },scene,true), c=dt.getContext();
+  const X=x=>{ const u=(x-0.8)/2.3; return (sd>0?u:1-u)*W; }, Z=z=>(1-(z+1.7)/2.5)*H, at=(l,k)=>{ const p=skywPath(l); return [X(p.x),Z(p.le-(p.le-p.te)*k)]; };
+  c.fillStyle="#ffffff"; c.fillRect(0,0,W,H);
+  const poly=(q,col)=>{ c.fillStyle=col; c.beginPath(); q.forEach((v,i)=>i?c.lineTo(v[0],v[1]):c.moveTo(v[0],v[1])); c.closePath(); c.fill(); };
+  const band=(l0,l1,k0,k1,col)=>{ const a=[],b=[]; for(let i=0;i<=16;i++){ const l=l0+(l1-l0)*i/16; a.push(at(l,k0)); b.unshift(at(l,k1)); } poly(a.concat(b),col); };
+  const line=(l0,k0,l1,k1,w,col)=>{ c.strokeStyle=col; c.lineWidth=w; c.beginPath(); for(let i=0;i<=16;i++){ const q=at(l0+(l1-l0)*i/16,k0+(k1-k0)*i/16); i?c.lineTo(q[0],q[1]):c.moveTo(q[0],q[1]); } c.stroke(); };
+  band(0,2.5,-0.02,0.075,"#5b6670");                                          // bordo d'attacco in metallo
+  band(1.30,1.40,0.075,1.02,"#1f9fc4"); band(1.43,1.46,0.075,1.02,"#1f9fc4");       // le due fasce
+  band(1.78,2.5,0,1.02,"#1b7f9f");                                            // winglet colorata
+  const G="rgba(28,36,43,.62)";
+  [0.14,0.36,1.16,1.74].forEach(l=>line(l,0.075,l,1,2.2,G)); [0.075,0.30,0.62].forEach(k=>{ line(0,k,0.36,k,2.2,G); line(1.16,k,1.74,k,2.2,G); });
+  c.fillStyle="rgba(28,36,43,.38)"; [0.16,0.34,1.18,1.72].forEach(l=>{ for(let k=0.10;k<0.98;k+=0.028){ const q=at(l,k); c.beginPath(); c.arc(q[0],q[1],1.7,0,7); c.fill(); } });
+  [0.095,0.60].forEach(k=>{ for(let l=1.18;l<1.74;l+=0.03){ const q=at(l,k); c.beginPath(); c.arc(q[0],q[1],1.7,0,7); c.fill(); } });
+  band(0.02,0.13,0.14,0.70,"#4b545c"); for(let i=0;i<260;i++){ const q=at(0.025+0.10*((i*61)%97)/97,0.15+0.54*((i*29)%89)/89); c.fillStyle=i%2?"#3b434a":"#5d6770"; c.fillRect(q[0],q[1],2,2); }   // striscia antiscivolo
+  { const f=SKYW.FAN,p=skywPath(f.l), fx=X(p.x), fz=Z(f.z); c.save(); c.translate(fx,fz); c.scale(W/2.3,H/2.5); c.strokeStyle="#e9b52c"; c.lineWidth=0.030; c.setLineDash([0.09,0.06]); c.beginPath(); c.arc(0,0,f.r+0.115,0,7); c.stroke(); c.restore(); }
+  const txt=(s,l,k,px,col,rot)=>{ const q=at(l,k); c.save(); c.translate(q[0],q[1]); c.rotate(rot||0); c.fillStyle=col; c.font="italic 900 "+px+"px sans-serif"; c.textAlign="center"; c.textBaseline="middle"; c.fillText(s,0,0); c.restore(); };
+  txt("SKY-1",1.60,0.38,46,"#20313c",sd*-0.0); txt("NO STEP",0.25,0.50,15,"#b3261e",-Math.PI/2);
+  const g=c.createLinearGradient(0,0,0,H); g.addColorStop(0,"rgba(0,0,0,0)"); g.addColorStop(1,"rgba(20,28,34,.13)"); c.fillStyle=g; c.fillRect(0,0,W,H);   // un filo di sporco verso la coda
+  dt.update(); dt.anisotropicFilteringLevel=8; return dt;
+}
+/* un tratto d'ala fra l0 e l1, fra le corde c0 e c1; hole = buco della ventola.
+   O = origine (la cerniera, per le parti mobili) */
+function skywLoft(sd,par,name,l0,l1,nl,c0,c1,nc,mats,o){ o=o||{}; const O=o.O||[0,0,0], pos=[],uv=[],top=[],bot=[], R=2*nc+1;
+  for(let i=0;i<=nl;i++){ const p=skywPath(l0+(l1-l0)*i/nl);
+    for(let j=0;j<R;j++){ const up=j<=nc?1:-1, f=Math.abs(j-nc)/nc, k=c0>0?f:f*f*(1.6-0.6*f), c=c0+(c1-c0)*k, q=skywPt(p,c,up); if(c0>0&&j===nc) q[1]=(q[1]+skywPt(p,c,-1)[1])/2;
+      pos.push(sd*q[0]-O[0],q[1]-O[1],q[2]-O[2]); const t=skywUV(sd,q[0],q[2]); uv.push(t[0],t[1]); } }
+  const hole=o.hole, out=v=>{ if(!hole) return true; const dx=pos[v*3]+O[0]-sd*hole.x, dz=pos[v*3+2]+O[2]-hole.z; return dx*dx+dz*dz>hole.r*hole.r; };
+  for(let i=0;i<nl;i++) for(let j=0;j<R-1;j++){ const a=i*R+j,b=a+1,d=a+R,e=d+1; [[a,b,e],[a,e,d]].forEach(t=>{ if(out(t[0])||out(t[1])||out(t[2])) (j<nc?top:bot).push(...(sd>0?t:[t[0],t[2],t[1]])); }); }
+  const nr=[]; BABYLON.VertexData.ComputeNormals(pos,top.concat(bot),nr);
+  let ny=0; for(let i=0;i<=nl;i++) for(let j=1;j<nc;j++) ny+=nr[(i*R+j)*3+1]; if(ny<0){ [top,bot].forEach(I=>{ for(let i=0;i<I.length;i+=3){ const t=I[i+1]; I[i+1]=I[i+2]; I[i+2]=t; } }); for(let i=0;i<nr.length;i++) nr[i]=-nr[i]; }
+  const mk=(n,p,I,N,U,mt)=>{ const m=new BABYLON.Mesh(n,scene), v=new BABYLON.VertexData(); v.positions=p; v.indices=I; v.normals=N; if(U) v.uvs=U; v.applyToMesh(m); m.material=mt; m.parent=par; m.isPickable=false; return m; };
+  mk(name+"T",pos,top,nr,uv,mats[0]); mk(name+"B",pos,bot,nr,uv,mats[1]);
+  /* tappi: le due teste e il taglio dietro, scuri (come il vano di un flap vero) */
+  const cp=[],ci=[]; const quad=(a,b,c,d)=>{ const s=cp.length/3; [a,b,c,d].forEach(v=>cp.push(pos[v*3],pos[v*3+1],pos[v*3+2])); ci.push(s,s+1,s+2,s,s+2,s+3,s,s+2,s+1,s,s+3,s+2); };
+  [0,nl].forEach(i=>{ for(let j=0;j<nc;j++) quad(i*R+j,i*R+j+1,i*R+R-2-j,i*R+R-1-j); });
+  for(let i=0;i<nl;i++) quad(i*R,(i+1)*R,(i+1)*R+R-1,i*R+R-1);
+  const cn=[]; BABYLON.VertexData.ComputeNormals(cp,ci,cn); for(let i=0;i<cn.length;i+=3) if(!(Math.hypot(cn[i],cn[i+1],cn[i+2])>0.5)){ cn[i]=0; cn[i+1]=0; cn[i+2]=-1; }
+  mk(name+"C",cp,ci,cn,null,o.cap||mats[1]);
+}
+/* flap o alettone: cerniera dritta fra l0 e l1, si gira con pivot.__set(angolo) (+ = giu') */
+function skywFlap(sd,ship,l0,l1,K){
+  const h=l=>{ const p=skywPath(l),a=skywPt(p,SKYW.HINGE+0.012,1),b=skywPt(p,SKYW.HINGE+0.012,-1); return new BABYLON.Vector3(sd*(a[0]+b[0])/2,(a[1]+b[1])/2,a[2]); };
+  const A=h(l0),B=h(l1), ax=B.subtract(A).normalize().scale(sd), pv=new BABYLON.TransformNode("sky1fl",scene); pv.parent=ship; pv.position.copyFrom(A); pv.rotationQuaternion=BABYLON.Quaternion.Identity(); pv.__a=0;
+  skywLoft(sd,pv,"sky1fl",l0,l1,8,SKYW.HINGE+0.012,1,5,[K.skin[sd<0?0:1],K.belly],{ O:[A.x,A.y,A.z], cap:K.dark });
+  const e=l=>{ const p=skywPath(l),q=skywPt(p,1,1); return new BABYLON.Vector3(sd*q[0]-A.x,q[1]-A.y,q[2]-A.z-0.004); };
+  const led=BABYLON.MeshBuilder.CreateTube("sky1led",{ path:[e(l0+0.02),e(l1-0.02)], radius:0.011, tessellation:6, cap:3 },scene); led.material=K.led; led.parent=pv; led.isPickable=false;
+  pv.__set=a=>{ if(Math.abs(a-pv.__a)<0.0005) return; pv.__a=a; BABYLON.Quaternion.RotationAxisToRef(ax,-a,pv.rotationQuaternion); };
+  return pv;
+}
+/* tutte e due le ali; torna le parti che si muovono */
+function skywBuild(ship,paint){
+  const K=skywKit(paint), M={ fan:[], flap:[], ail:[], flame:[], jet:[], strobe:[] }, V=(x,y,z)=>new BABYLON.Vector3(x,y,z);
+  const put=(m,mt,par,x,y,z)=>{ m.material=mt; m.parent=par; m.isPickable=false; m.position.set(x,y,z); return m; };
+  const lathe=(n,prof,seg)=>BABYLON.MeshBuilder.CreateLathe(n,{ shape:prof.map(q=>V(q[0],q[1],0)), tessellation:seg||32, sideOrientation:BABYLON.Mesh.DOUBLESIDE },scene);
+  const blades=(n,r0,r1,ch,tw)=>{ const p=[],I=[]; for(let b=0;b<n;b++){ const a=b/n*Math.PI*2; for(let s=0;s<=4;s++){ const k=s/4, r=r0+(r1-r0)*k, g=tw*(1-0.45*k), w=ch*(0.75+0.5*k-0.35*k*k); [-1,1].forEach(e=>{ const t=e*w/2*Math.cos(g), y=e*w/2*Math.sin(g), aa=a+0.22*k*k; p.push(Math.cos(aa)*r-Math.sin(aa)*t,y,Math.sin(aa)*r+Math.cos(aa)*t); }); }
+      for(let s=0;s<4;s++){ const q=(b*5+s)*2; I.push(q,q+1,q+3,q,q+3,q+2); } } const m=new BABYLON.Mesh("sky1bl",scene), v=new BABYLON.VertexData(), N=[]; v.positions=p.concat(p); const c=p.length/3; v.indices=I.concat(I.map((x,i)=>I[i-(i%3)+[0,2,1][i%3]]+c)); BABYLON.VertexData.ComputeNormals(v.positions,v.indices,N); v.normals=N; v.applyToMesh(m); return m; };
+  [-1,1].forEach(sd=>{
+    const sk=K.skin[sd<0?0:1], F=SKYW.FAN, fp=skywPath(F.l);
+    skywLoft(sd,ship,"sky1w",0,1.74,40,0,SKYW.HINGE,24,[sk,K.belly],{ hole:{ x:fp.x, z:F.z, r:F.r+0.035 }, cap:K.dark });
+    skywLoft(sd,ship,"sky1wl",1.74,SKYW.L,18,0,1,12,[sk,sk],{ cap:sk });
+    M.flap.push(skywFlap(sd,ship,0.06,0.99,K)); M.ail.push({ sd, n:skywFlap(sd,ship,1.03,1.725,K) });
+    /* la ventola nell'ala: labbro lucido, condotto scuro, anello di luce, raggi, ogiva, pale */
+    const c=(p=>{ const k=(p.le-F.z)/(p.le-p.te), a=skywPt(p,k,1),b=skywPt(p,k,-1); return [sd*p.x,(a[1]+b[1])/2,F.z,(a[1]-b[1])/2]; })(fp), h=c[3], r=F.r;
+    const duct=new BABYLON.TransformNode("sky1fan",scene); duct.parent=ship; duct.position.set(c[0],c[1],c[2]); duct.rotation.z=sd*fp.a;
+    put(lathe("sky1lip",[[r+0.085,h-0.022],[r+0.07,h+0.012],[r+0.035,h+0.026],[r+0.008,h+0.014],[r,h-0.02]],40),K.metal,duct,0,0,0);
+    put(lathe("sky1lip",[[r,-h+0.02],[r+0.008,-h-0.014],[r+0.035,-h-0.026],[r+0.07,-h-0.012],[r+0.085,-h+0.022]],40),K.metal,duct,0,0,0);
+    put(lathe("sky1duct",[[r,h],[r-0.012,0],[r,-h]],40),K.dark,duct,0,0,0);
+    const rg=put(BABYLON.MeshBuilder.CreateTorus("sky1ring",{ diameter:2*r-0.012, thickness:0.016, tessellation:40 },scene),K.led,duct,0,h-0.022,0);
+    for(let i=0;i<3;i++){ const b=put(BABYLON.MeshBuilder.CreateBox("sky1st",{ width:2*r, height:0.028, depth:0.014 },scene),K.metal,duct,0,-h*0.75,0); b.rotation.y=i*Math.PI/3; }
+    const rot=new BABYLON.TransformNode("sky1rot",scene); rot.parent=duct; put(blades(9,0.05,r-0.014,0.10,0.75),K.blade,rot,0,0,0);
+    put(lathe("sky1hub",[[0.0,0.075],[0.022,0.066],[0.046,0.038],[0.058,0],[0.058,-0.04],[0,-0.04]],20),K.metal,rot,0,0.012,0);
+    const bl=put(BABYLON.MeshBuilder.CreateDisc("sky1blur",{ radius:r-0.012, tessellation:32 },scene),K.blur,rot,0,0.030,0); bl.rotation.x=Math.PI/2;
+    M.fan.push({ n:rot, s:sd });
+    /* il reattore sotto l'ala: gondola tornita, bocca con la sua ventola, ugello, fiamma */
+    const np=skywPath(1.42), jz=-0.93, jy=np.y-0.215, J=new BABYLON.TransformNode("sky1jet",scene); J.parent=ship; J.position.set(sd*np.x,jy,jz); J.rotation.x=Math.PI/2;      // l'asse y del tornio diventa +z (avanti)
+    put(lathe("sky1nac",[[0.108,0.36],[0.118,0.405],[0.136,0.42],[0.152,0.39],[0.166,0.27],[0.170,0.10],[0.160,-0.12],[0.134,-0.34],[0.118,-0.42]],32),K.belly,J,0,0,0);
+    put(lathe("sky1lp",[[0.106,0.34],[0.118,0.408],[0.136,0.424],[0.153,0.392],[0.158,0.35]],32),K.metal,J,0,0,0);
+    put(lathe("sky1noz",[[0.122,-0.38],[0.106,-0.50],[0.094,-0.50],[0.100,-0.30]],28),K.metal,J,0,0,0);
+    put(lathe("sky1in",[[0.108,0.37],[0.106,0.18],[0,0.18]],24),K.dark,J,0,0,0);
+    const jr=new BABYLON.TransformNode("sky1jr",scene); jr.parent=J; jr.position.y=0.28; put(blades(11,0.03,0.104,0.045,0.8),K.metal,jr,0,0,0); put(lathe("sky1sp",[[0,0.07],[0.02,0.045],[0.034,0],[0,0]],16),K.metal,jr,0,0,0); M.jet.push(jr);
+    const gd=put(BABYLON.MeshBuilder.CreateDisc("sky1gl",{ radius:0.098, tessellation:24, sideOrientation:2 },scene),K.led,J,0,-0.44,0); gd.rotation.x=Math.PI/2;
+    const fl=new BABYLON.TransformNode("sky1ff",scene); fl.parent=J; fl.position.y=-0.47;
+    put(lathe("sky1f1",[[0.086,0],[0.078,-0.20],[0.045,-0.60],[0,-1]],18),K.flame,fl,0,0,0); put(lathe("sky1f2",[[0.05,0],[0.045,-0.14],[0.02,-0.42],[0,-0.6]],14),K.flame,fl,0,0,0); M.flame.push(fl);
+    { const py=skywPt(np,0.35,-1); const w=put(BABYLON.MeshBuilder.CreateCylinder("sky1py",{ diameter:0.46, height:0.13, tessellation:20 },scene),K.belly,ship,sd*np.x,(py[1]+jy)/2+0.075,jz+0.12); w.scaling.x=0.13; }
+    /* luci: filo di LED sul bordo d'attacco fino in punta, via rossa/verde, strobo bianco in cima alla winglet */
+    const le=[]; for(let i=0;i<=26;i++){ const q=skywPt(skywPath(1.20+(SKYW.L-1.20)*i/26),0,1); le.push(V(sd*q[0],q[1],q[2]+0.002)); }
+    put(BABYLON.MeshBuilder.CreateTube("sky1le",{ path:le, radius:0.010, tessellation:6, cap:3 },scene),K.led,ship,0,0,0);
+    const w0=skywPath(1.98), nv=put(BABYLON.MeshBuilder.CreateSphere("sky1nv",{ diameter:0.085, segments:10 },scene),sd<0?K.red:K.green,ship,sd*(w0.x+0.015),w0.y-0.005,w0.le-0.05); nv.scaling.z=1.7;
+    const w1=skywPath(SKYW.L), st=put(BABYLON.MeshBuilder.CreateSphere("sky1sb",{ diameter:0.055, segments:8 },scene),K.white,ship,sd*w1.x,w1.y+0.01,w1.te+0.04); M.strobe.push(st);
+    /* i due propulsori per sostenersi da fermi, sotto la scocca */
+    [1.35,-1.35].forEach(z=>{ const D=new BABYLON.TransformNode("sky1lf",scene); D.parent=ship; D.position.set(sd*0.62,0.10,z);
+      put(lathe("sky1lp",[[0.13,0.12],[0.17,0.06],[0.18,-0.03],[0.165,-0.06],[0.14,-0.04]],28),K.metal,D,0,0,0);
+      const g=put(BABYLON.MeshBuilder.CreateDisc("sky1gl",{ radius:0.142, tessellation:24, sideOrientation:2 },scene),K.led,D,0,-0.035,0); g.rotation.x=Math.PI/2; });
+  });
+  /* le parti ferme si fondono per materiale (da una sessantina di chiamate di disegno a una ventina).
+     La nave qui e' ancora nell'origine: le misure del mondo sono le sue */
+  try{ ship.computeWorldMatrix(true); const mv=new Set([...M.fan.map(f=>f.n),...M.jet,...M.flap,...M.ail.map(a=>a.n),...M.flame,...M.strobe]), G=new Map();
+    ship.getDescendants(false).forEach(m=>{ if(!/^sky1/.test(m.name||"") || !m.getTotalVertices || !m.getTotalVertices()) return; for(let p=m;p&&p!==ship;p=p.parent) if(mv.has(p)) return;
+      if(!/^skw_/.test(m.material&&m.material.name||"")) return; m.computeWorldMatrix(true); const k=m.material.uniqueId+(m.isVerticesDataPresent("uv")?"u":"")+(m.material===K.skin[0]||m.material===K.skin[1]?m.name:""); (G.get(k)||G.set(k,[]).get(k)).push(m); });
+    G.forEach(a=>{ if(a.length<2) return; const mt=a[0].material, r=BABYLON.Mesh.MergeMeshes(a,true,true); if(r){ r.name="sky1mg"; r.material=mt; r.parent=ship; r.isPickable=false; } }); }catch(e){ console.warn("[sky1 fusione]",e); }
+  return M;
+}
+/* ogni fotogramma: ventole, reattori, flap e alettoni seguono i comandi */
+function skywAnim(dt,turn,climb,acc){
+  const M=SKY.wing; if(!M) return; const gas=Math.max(0,Math.min(1,((SKY.v||6)-5)/(SKY_V_MAX-5))), t=SKY.t;
+  M.fan.forEach(f=>{ f.n.rotation.y+=f.s*dt*(17+9*Math.max(0,climb)); }); M.jet.forEach(j=>{ j.rotation.y+=dt*(14+16*gas); });
+  const L=(M.b=M.b||[0,0,0]), k=1-Math.exp(-dt*18); L[0]+=(turn-L[0])*k; L[1]+=(climb-L[1])*k; L[2]+=(acc-L[2])*k;
+  M.ail.forEach(a=>a.n.__set(-a.sd*L[0]*0.42)); M.flap.forEach(f=>f.__set(0.05+L[1]*0.34+Math.max(0,-L[2])*0.45));
+  const s=0.28+1.15*gas+0.45*Math.max(0,L[2]); M.flame.forEach((f,i)=>{ const q=s*(1+0.10*Math.sin(t*47+i*2)+0.06*Math.sin(t*83)); f.scaling.set(0.9+0.1*gas,q,0.9+0.1*gas); });
+  const on=(t%1.3)<0.07||((t%1.3)>0.16&&(t%1.3)<0.22); M.strobe.forEach(m=>{ m.visibility=on?1:0.12; });
+}
 function tlSkyBuild(){
   const ship=new BABYLON.TransformNode("sky1",scene); ship.parent=townRoot;
   const hold=new BABYLON.TransformNode("sky1h",scene); hold.parent=ship; hold.rotation.y=TRAFFIC_YAW;
   try{ const car=spawnProp("car_sport",0,0,4.4,{ byHeight:false, ry:0, yaw:PROP_YAW.car, occluder:false });
     if(car){ car.parent=hold; car.position.set(0,car.position.y,0); } }catch(e){ console.warn("[sky1]",e); }
-  /* il «2050»: quattro propulsori accesi sotto, due alette, un anello */
-  const em=new BABYLON.StandardMaterial("sky1m"+(_lpN++),scene);
-  em.diffuseColor=BABYLON.Color3.FromHexString("#6fd0e8"); em.emissiveColor=BABYLON.Color3.FromHexString("#6fd0e8");
-  SKY.thrMat=em; SKY.thr=[];
-  [[-0.85,1.35],[0.85,1.35],[-0.85,-1.35],[0.85,-1.35]].forEach(q=>{
-    const c=BABYLON.MeshBuilder.CreateCylinder("sky1t",{ diameter:0.46, height:0.10, tessellation:18 },scene);
-    c.material=em; c.parent=ship; c.position.set(q[0],0.02,q[1]); c.isPickable=false; SKY.thr.push(c); });
-  /* v502 (Giacomo: «migliora le ali, piu' carine e realistiche»). Prima
-     erano due tavolette piatte. Ora: ala a freccia vera (bordo d'attacco
-     inclinato all'indietro, corda che si stringe e spessore che cala verso
-     la punta, un filo di diedro), winglet in punta con la luce di
-     navigazione (rossa a sinistra, verde a destra, come gli aerei), una
-     turbina sotto ogni ala con l'anello che pulsa, LED sul bordo d'uscita. */
-  let wm=new BABYLON.StandardMaterial("sky1wm"+(_lpN++),scene);
-  wm.diffuseColor=BABYLON.Color3.FromHexString("#eef2f5"); wm.specularColor=new BABYLON.Color3(0.6,0.6,0.6); wm.specularPower=90; wm.backFaceCulling=false;
-  /* v502 (Giacomo: «il colore delle ali uguale a quello della carrozzeria»):
-     lo STESSO materiale della scocca (Sports_Car: PBR «White», senza texture,
-     quindi gli UV delle ali non contano). ⚠️ Condiviso con tutte le auto di
-     quel modello: qui non si cambia niente, e il volo finisce con
-     dispose(false,false) (vedi tlSkyEnd), che i materiali non li tocca. */
-  try{ const bm=hold.getChildMeshes(false).map(m=>m.material).find(m=>m && /^white$|body|paint/i.test(m.name||"") && !m.albedoTexture && !m.diffuseTexture);
-    if(bm) wm=bm; }catch(e){}
-  const dk=lpMat("#2a3038");
-  const navR=new BABYLON.StandardMaterial("sky1nr"+(_lpN++),scene); navR.emissiveColor=new BABYLON.Color3(1,0.15,0.12); navR.diffuseColor=navR.emissiveColor;
-  const navG=new BABYLON.StandardMaterial("sky1ng"+(_lpN++),scene); navG.emissiveColor=new BABYLON.Color3(0.15,1,0.4); navG.diffuseColor=navG.emissiveColor;
-  [-1,1].forEach(sd=>{
-    /* x fuori, z avanti, y su. Radice attaccata alla fiancata, punta piu' indietro e piu' su */
-    const rx=0.80, tx=2.25, y=0.50, dih=0.16;
-    const P=[[rx,y+0.045,0.20],[rx,y+0.015,-1.00],[tx,y+dih+0.012,-1.08],[tx,y+dih+0.025,-0.72],
-             [rx,y-0.035,0.20],[rx,y-0.03,-1.00],[tx,y+dih-0.004,-1.08],[tx,y+dih,-0.72]];
-    const pos=[]; P.forEach(q=>pos.push(sd*q[0],q[1],q[2]));
-    const idx=[0,1,2, 0,2,3, 4,6,5, 4,7,6, 0,4,5, 0,5,1, 3,2,6, 3,6,7, 0,3,7, 0,7,4, 1,5,6, 1,6,2];
-    if(sd<0) for(let k=0;k<idx.length;k+=3){ const t=idx[k+1]; idx[k+1]=idx[k+2]; idx[k+2]=t; }   // a specchio: si gira il verso dei triangoli (luce giusta)
-    const w=new BABYLON.Mesh("sky1w",scene), vd=new BABYLON.VertexData(); const nr=[];
-    BABYLON.VertexData.ComputeNormals(pos,idx,nr); vd.positions=pos; vd.indices=idx; vd.normals=nr; vd.applyToMesh(w);
-    w.convertToFlatShadedMesh(); w.material=wm; w.parent=ship; w.isPickable=false;
-    /* LED lungo il bordo d'uscita */
-    const te=[rx,y-0.01,-1.00], tt=[tx,y+dih+0.005,-1.08], L=Math.hypot(tt[0]-te[0],tt[1]-te[1],tt[2]-te[2]);
-    const e=BABYLON.MeshBuilder.CreateBox("sky1e",{ width:L, height:0.035, depth:0.035 },scene);
-    e.material=em; e.parent=ship; e.isPickable=false; e.position.set(sd*(te[0]+tt[0])/2,(te[1]+tt[1])/2,(te[2]+tt[2])/2-0.01);
-    e.rotation.y=-sd*Math.atan2(tt[2]-te[2],tt[0]-te[0]); e.rotation.z=sd*Math.atan2(tt[1]-te[1],tt[0]-te[0]);
-    /* winglet in punta, appena aperta, con la luce di navigazione */
-    const wl=BABYLON.MeshBuilder.CreateBox("sky1wl",{ width:0.04, height:0.42, depth:0.55 },scene);
-    wl.material=wm; wl.parent=ship; wl.isPickable=false; wl.position.set(sd*(tx+0.01),y+dih+0.18,-0.95); wl.rotation.z=-sd*0.22; wl.rotation.x=-0.35; wl.scaling.z=0.7;
-    const nv=BABYLON.MeshBuilder.CreateSphere("sky1nv",{ diameter:0.09, segments:8 },scene);
-    nv.material=sd<0?navR:navG; nv.parent=ship; nv.isPickable=false; nv.position.set(sd*(tx+0.03),y+dih+0.02,-0.74);
-    /* la turbina sotto l'ala: carenatura bianca, bocca scura, anello luminoso dietro */
-    const tz=-0.55, tX=sd*1.35, tY=y-0.21;
-    const pod=BABYLON.MeshBuilder.CreateCylinder("sky1pod",{ diameterTop:0.30, diameterBottom:0.36, height:0.80, tessellation:20 },scene);
-    pod.material=wm; pod.parent=ship; pod.isPickable=false; pod.rotation.x=Math.PI/2; pod.position.set(tX,tY,tz);
-    const mouth=BABYLON.MeshBuilder.CreateCylinder("sky1pm",{ diameter:0.27, height:0.02, tessellation:20 },scene);
-    mouth.material=dk; mouth.parent=ship; mouth.isPickable=false; mouth.rotation.x=Math.PI/2; mouth.position.set(tX,tY,tz+0.41);
-    const ring=BABYLON.MeshBuilder.CreateTorus("sky1pr",{ diameter:0.30, thickness:0.06, tessellation:24 },scene);
-    ring.material=em; ring.parent=ship; ring.isPickable=false; ring.rotation.x=Math.PI/2; ring.position.set(tX,tY,tz-0.41);
-    const pyl=BABYLON.MeshBuilder.CreateBox("sky1py",{ width:0.06, height:0.16, depth:0.45 },scene);
-    pyl.material=wm; pyl.parent=ship; pyl.isPickable=false; pyl.position.set(tX,tY+0.15,tz);
-  });
+  /* le ali prendono il colore della scocca (v502, Giacomo: «il colore delle ali
+     uguale a quello della carrozzeria»). ⚠️ Il materiale della scocca e' condiviso
+     con tutte le auto di quel modello: si legge e basta */
+  let paint=null; try{ paint=hold.getChildMeshes(false).map(m=>m.material).find(m=>m && /^white$|body|paint/i.test(m.name||"")); }catch(e){}
+  SKY.wing=null; try{ SKY.wing=skywBuild(ship,paint); }catch(e){ console.warn("[sky1 ali]",e); }
   try{ ship.getChildMeshes().forEach(m=>{ m.isPickable=false; }); }catch(e){}
   /* v508 — L'ABITACOLO DI SKY-1 (Giacomo, 21 nov: «rendi usabile la
      prospettiva occhio con O anche nella macchina volante, copia gli interni
@@ -90022,6 +90119,43 @@ function tlSkyGrid(){
 }
 function tlSkyTop(x,z){ const G=tlSkyGrid(), ix=Math.floor(x/SKY_CELL), iz=Math.floor(z/SKY_CELL); let t=0;
   for(let a=-1;a<=1;a++) for(let b=-1;b<=1;b++){ const v=G.get((ix+a)+","+(iz+b)); if(v>t) t=v; } return t; }
+/* =====================================================================
+   24 dic 2026 — NON SI ENTRA PIU' IN NIENTE (Giacomo: «non deve entrare nei
+   grattacieli perche' adesso entra in alcuni grattacieli»). La griglia qui
+   sopra conosce solo gli edifici con __occluder: i grattacieli di sfondo
+   (hzSky_*, dal 23 dic), le colline e i pini non ce l'hanno, e ci si volava
+   dentro. Questa mappa si fa dai TRIANGOLI veri di tutto cio' che supera i
+   18 m (celle da 2 m), a ogni partenza, durante la dissolvenza (~50 ms):
+   un edificio nuovo ci entra da solo. Fuori: nuvole, cielo, personaggi,
+   veicoli e SKY-1 stessa.
+   ===================================================================== */
+const SKY_HM={ x0:-360, z0:-380, n:370, c:2, h:null }, SKY_R=3.4, SKY_CLR=1.3, SKY_FAR=238;      // raggio della nave con le ali; aria sotto la pancia
+/* colline e pini si scaricano: se arrivano (o si accendono) a volo iniziato, la mappa si rifa' */
+function tlSkySig(){ let n=0; const M=scene.meshes; for(let i=0;i<M.length;i++){ const m=M[i], c=m.name; if(c && c.charCodeAt(0)===104 && c.charCodeAt(1)===122 && m.isEnabled()) n+=1+(m.thinInstanceCount||0)+(m.getTotalVertices?m.getTotalVertices():0); } return n; }
+function tlSkyScan(){
+  const G=SKY_HM, N=G.n, C=G.c, H=G.h=new Float32Array(N*N), skip=/^(skyDome|cb|csh|cl|sky1|skyG|skyRing|skyLab|skyShadow|glow|moon|sun|star|rain|bolt)/i;
+  scene.meshes.forEach(m=>{ try{
+    if(m.skeleton || !m.isEnabled() || !m.isVisible || !m.getTotalVertices || !m.getTotalVertices() || skip.test(m.name||"") || m.billboardMode) return;
+    m.computeWorldMatrix(true); const b=m.getBoundingInfo().boundingBox, a=b.minimumWorld, z=b.maximumWorld;
+    if(z.y<18 || z.y>400 || z.x<G.x0 || z.z<G.z0 || a.x>G.x0+N*C || a.z>G.z0+N*C) return;
+    for(let p=m.parent;p;p=p.parent) if(/^(sky1|tcar|auto1|bus_|trn_|cl$)|_holder$|_carrier$/.test(p.name||"")) return;
+    const P=m.getVerticesData("position"), I=m.getIndices(); if(!P || !I) return;
+    const W=m.getWorldMatrix(), Ms=m.thinInstanceCount?m.thinInstanceGetWorldMatrices().map(q=>q.multiply(W)):[W], Q=new Float32Array(P.length);
+    Ms.forEach(Mw=>{ const w=Mw.m; for(let i=0;i<P.length;i+=3){ const x=P[i],y=P[i+1],q=P[i+2]; Q[i]=(x*w[0]+y*w[4]+q*w[8]+w[12]-G.x0)/C; Q[i+1]=x*w[1]+y*w[5]+q*w[9]+w[13]; Q[i+2]=(x*w[2]+y*w[6]+q*w[10]+w[14]-G.z0)/C; }
+      for(let i=0;i<I.length;i+=3){ const A=I[i]*3,B=I[i+1]*3,D=I[i+2]*3, ya=Q[A+1],yb=Q[B+1],yd=Q[D+1]; if(ya<18&&yb<18&&yd<18) continue;
+        const L=Math.max(Math.hypot(Q[A]-Q[B],Q[A+2]-Q[B+2]),Math.hypot(Q[D]-Q[B],Q[D+2]-Q[B+2]),Math.hypot(Q[A]-Q[D],Q[A+2]-Q[D+2])), n=Math.min(400,Math.ceil(L*1.5)+1);
+        for(let s=0;s<=n;s++) for(let t=0;t<=n-s;t++){ const u=s/n,v=t/n,q=1-u-v, ix=Math.floor(Q[A]*q+Q[B]*u+Q[D]*v), iz=Math.floor(Q[A+2]*q+Q[B+2]*u+Q[D+2]*v); if(ix<0||iz<0||ix>=N||iz>=N) continue; const y=ya*q+yb*u+yd*v, k=ix+iz*N; if(y>H[k]) H[k]=y; } } });
+  }catch(e){} });
+  G.sig=tlSkySig(); G.t=0;
+}
+/* la cima piu' alta entro r metri dal punto */
+function tlSkyMax(x,z,r){ const G=SKY_HM, H=G.h; if(!H) return 0; const C=G.c, N=G.n, a=Math.max(0,Math.floor((x-r-G.x0)/C)), b=Math.min(N-1,Math.floor((x+r-G.x0)/C)), d=Math.max(0,Math.floor((z-r-G.z0)/C)), e=Math.min(N-1,Math.floor((z+r-G.z0)/C)); let t=0;
+  for(let iz=d;iz<=e;iz++) for(let ix=a;ix<=b;ix++){ const h=H[ix+iz*N]; if(h>t) t=h; } return t; }
+/* da che parte sta il muro: direzione che se ne allontana */
+function tlSkyAway(x,z,y,r){ const G=SKY_HM, H=G.h, C=G.c, N=G.n, o=[0,0]; if(!H) return o; const m=Math.ceil(r/C)+1, cx=Math.floor((x-G.x0)/C), cz=Math.floor((z-G.z0)/C);
+  for(let j=-m;j<=m;j++) for(let i=-m;i<=m;i++){ const ix=cx+i, iz=cz+j; if(ix<0||iz<0||ix>=N||iz>=N||!(H[ix+iz*N]>y-SKY_CLR)) continue; const dx=x-(G.x0+(ix+0.5)*C), dz=z-(G.z0+(iz+0.5)*C), q=1/(dx*dx+dz*dz+0.5); o[0]+=dx*q; o[1]+=dz*q; }
+  { const a=x-10, b=z+30, q=Math.hypot(a,b); if(q>SKY_FAR-1){ o[0]-=a/q*3; o[1]-=b/q*3; } }
+  const l=Math.hypot(o[0],o[1]); if(l>1e-4){ o[0]/=l; o[1]/=l; } return o; }
 /* l'ombra: una macchia scura sul tetto o sulla strada, piu' tenue piu' si sale */
 function tlSkyShadow(){
   if(SKY.shadow) return SKY.shadow;
@@ -90035,13 +90169,19 @@ function tlSkyShadow(){
 function tlSkySpawnSet(){
   const q=tlSkyQ(); if(!q) return;
   const ship=SKY.ship, h=SKY.face, fx=Math.sin(h), fz=Math.cos(h), rx=Math.cos(h), rz=-Math.sin(h);
-  const side=(Math.random()-0.5)*24;
-  let cx=ship.position.x+fx*72+rx*side, cz=ship.position.z+fz*72+rz*side;
-  /* dentro la citta': se il punto esce, lo si riporta verso il centro */
-  const ox=cx-10, oz=cz+30, far=Math.hypot(ox,oz); if(far>200){ cx=10+ox/far*200; cz=-30+oz/far*200; }
+  /* 24 dic: mai dentro un grattacielo ne' dietro: fra dodici punti si prende
+     quello con le cime piu' basse li' attorno e lungo la strada */
+  let cx=0, cz=0, bc=1e9;
+  for(let i=0;i<12;i++){ const side=(Math.random()-0.5)*(24+i*9), go=72-i*1.5; let x=ship.position.x+fx*go+rx*side, z=ship.position.z+fz*go+rz*side;
+    /* dentro la citta': se il punto esce, lo si riporta verso il centro */
+    const ox=x-10, oz=z+30, far=Math.hypot(ox,oz), lim=170; if(far>lim){ x=10+ox/far*lim; z=-30+oz/far*lim; }
+    let c=Math.max(0,tlSkyMax(x,z,18)-SKY.ay+8)*3+i*0.2; for(let q=1;q<6;q++) c+=Math.max(0,tlSkyMax(ship.position.x+(x-ship.position.x)*q/6,ship.position.z+(z-ship.position.z)*q/6,5)-SKY.ay+3)*0.5;
+    if(Math.hypot(x-ship.position.x,z-ship.position.z)<30) c+=60;
+    if(c<bc){ bc=c; cx=x; cz=z; } }
   let y=Math.max(SKY.ay, SKY_MIN_ALT+2);
   for(let k=-1;k<=1;k++){ const t=tlSkyTop(cx+rx*k*10, cz+rz*k*10); if(y<t+9) y=t+9; }
-  y=Math.min(y,80);
+  { const t=tlSkyMax(cx,cz,18); if(y<t+7) y=t+7; }
+  y=Math.min(y,SKY_MAX_ALT-5);
   const hh=Math.atan2(cx-ship.position.x, cz-ship.position.z), set={ gates:[], c:new BABYLON.Vector3(cx,y,cz) };
   const sx=Math.cos(hh), sz=-Math.sin(hh);
   shuffle(q.opts.slice()).forEach((w,i)=>{ const off=(i-1)*11, c=new BABYLON.Vector3(cx+sx*off, y, cz+sz*off);
@@ -90114,7 +90254,7 @@ function vehStarTxt(st){ return st?"  +"+st+" ⭐":"  ("+VEH_STARS_CAP+" ⭐ tod
 function tlSkyFree(){
   SKY.free=true; SKY.flying=false; SKY.qi=0; SKY.solved=false; SKY.qTries=0; SKY.sets=[]; SKY.v=SKY_V_CRUISE; SKY.turn=0;
   SKY.ay=Math.max(SKY.ship.position.y, SKY_MIN_ALT);          // v502: la quota in cui e' gia' (niente salto)
-  tlSkyGrid(); tlSkyShadow(); tlSkyUi(true); tlSkyUiDraw();
+  SKY.vy=0; tlSkyGrid(); tlSkyShadow(); tlSkyUi(true); tlSkyUiDraw();
   try{ document.getElementById("quest-nudge").classList.remove("show"); }catch(e){}
   questHudSet("grammatica", HOBJ("\u{1F6F8} Fly <b>SKY-1</b> and fly through the right word: <i>will · may · might · won't</i>",
     "\u{1F6F8} Pilota <b>SKY-1</b> e vola dentro la parola giusta"), Quest.i, Quest.total);
@@ -90143,58 +90283,62 @@ function tlSkyFree(){
    nebbia di una nuvola (visto in prova). I tetti del centro arrivano a 22. */
 const SKY_MIN_ALT=24, SKY_MAX_ALT=95;
 const SKY_V_CRUISE=15, SKY_V_MAX=32;                       // v646: piu' veloce in avanti (erano 9 e 18)
-function tlSkyWall(x,z,y){ return tlSkyTop(x,z)>y-2.5; }      // la torre arriva alla mia quota?
+function tlSkyWall(x,z,y){ return Math.hypot(x-10,z+30)>SKY_FAR || tlSkyMax(x,z,SKY_R)>y-SKY_CLR; }      // qualcosa arriva alla mia quota? (o il cielo della citta' finisce)
 function tlSkyFly(dt){
   const ship=SKY.ship, K=keys;
   /* l'input: tastiera + mouse/dito trascinato + levetta */
   let turn=(K["a"]||K["arrowleft"]?-1:0)+(K["d"]||K["arrowright"]?1:0);
   let climb=(K[" "]?1:0)-(K["shift"]||K["shiftleft"]||K["shiftright"]?1:0);
   let acc=(K["w"]||K["arrowup"]?1:0)-(K["s"]||K["arrowdown"]?1:0);
-  /* v502 (Giacomo: «col mouse non e' stabile»): era lineare dal primo pixel,
-     senza zona morta: ogni tremolio della mano girava e cambiava quota. Ora
-     come una levetta: 18 px fermi al centro, poi una curva morbida (piano
-     vicino al centro, pieno a ~200 px) */
-  if(SKY_PTR.on){ const ax=v=>{ const a=Math.abs(v); if(a<18) return 0; const k=Math.min(1,(a-18)/190); return Math.sign(v)*k*k*(1.6-0.6*k); };
+  /* 24 dic (Giacomo: «la risposta ai movimenti della tastiera o del mouse
+     devono essere piu' immediati»). Mouse/dito: 6 px fermi al centro (la mano
+     trema, v502) e pieno gia' a 120 px (erano 18 e 208); oltre i 120 il centro
+     segue la mano, cosi' appena si torna indietro l'auto gira subito
+     dall'altra parte. */
+  if(SKY_PTR.on){ const R=120, ax=v=>{ const a=Math.abs(v); return a<6?0:Math.sign(v)*Math.pow(Math.min(1,(a-6)/(R-6)),1.35); };
+    ["x","y"].forEach(c=>{ const d=SKY_PTR[c]-SKY_PTR[c+"0"]; if(Math.abs(d)>R) SKY_PTR[c+"0"]=SKY_PTR[c]-Math.sign(d)*R; });
     turn+=ax(SKY_PTR.x-SKY_PTR.x0); climb+=ax(SKY_PTR.y-SKY_PTR.y0); }
   try{ if(stickVec.x||stickVec.y){ turn+=stickVec.x; acc+=-stickVec.y; } }catch(e){}
-  turn=Math.max(-1,Math.min(1,turn)); climb=Math.max(-1,Math.min(1,climb));
+  turn=Math.max(-1,Math.min(1,turn)); climb=Math.max(-1,Math.min(1,climb)); acc=Math.max(-1,Math.min(1,acc));
+  const uTurn=turn;
   /* v646 (Giacomo, 28 nov: «la macchina volante deve poter andare piu'
      veloce in avanti, adesso e' un po' lenta»): crociera 9 -> 15, massimo
      18 -> 32, accelerazione 7 -> 12; da ferma (S) resta lenta, per mirare */
-  SKY.v=Math.max(5,Math.min(SKY_V_MAX,SKY.v+acc*12*dt+(acc===0?(SKY_V_CRUISE-SKY.v)*0.3*dt:0)));
+  SKY.v=Math.max(5,Math.min(SKY_V_MAX,SKY.v+acc*(acc<0?34:24)*dt+(acc===0?(SKY_V_CRUISE-SKY.v)*0.5*dt:0)));
   /* fuori dalla citta' si torna indietro da soli, piano */
   const cx=10, cz=-30, ox=ship.position.x-cx, oz=ship.position.z-cz, far=Math.hypot(ox,oz);
   if(far>230){ const back=Math.atan2(-ox,-oz); turn+=Math.max(-1,Math.min(1,(tlAngTo(SKY.face,back)-SKY.face)*1.5)); turn=Math.max(-1,Math.min(1,turn)); }
-  SKY.turn+=(turn-SKY.turn)*Math.min(1,dt*5);
-  SKY.face+=SKY.turn*1.35*dt;
+  /* muro davanti: si frena da soli e, se non si sta girando, il muso si volta piano verso il lato libero */
+  { const fx=Math.sin(SKY.face), fz=Math.cos(SKY.face), P=ship.position; let d=30; for(let q=2;q<30;q+=2) if(tlSkyWall(P.x+fx*q,P.z+fz*q,P.y)){ d=q; break; }
+    if(d<30 && climb<=0){ SKY.v=Math.min(SKY.v,Math.max(5,4+d*1.1)); if(!SKY.bump && d<=8 && Math.hypot(P.x-10,P.z+30)<SKY_FAR-14){ SKY.bump=1; try{ toast("\u{1F3E2} Too tall! Go up (Space / drag down) or turn."); }catch(e){} } }
+    if(d<=10 && Math.abs(turn)<0.05){ if(!SKY.side){ const n=tlSkyAway(P.x+fx*d,P.z+fz*d,P.y,SKY_R+2); SKY.side=(n[0]*fz-n[1]*fx)<0?-1:1; } turn=SKY.side*0.7; } else if(d>14) SKY.side=0;
+    if(d>=30) SKY.bump=0; }
+  SKY.turn+=(turn-SKY.turn)*(1-Math.exp(-dt*(turn===0?13:18)));
+  SKY.face+=SKY.turn*1.65*dt;
   const fx=Math.sin(SKY.face), fz=Math.cos(SKY.face);
   /* quota: comandata, ma vicino agli anelli si porta da sola alla loro altezza */
   let near=null, nd=1e9;
   (SKY.sets||[]).forEach(st=>{ const dx=st.c.x-ship.position.x, dz=st.c.z-ship.position.z, d=Math.hypot(dx,dz);
     if(dx*fx+dz*fz>-8 && d<nd){ nd=d; near=st; } });
-  if(climb!==0) SKY.ay+=climb*9*dt;
-  else if(near && nd<90) SKY.ay+=(near.c.y-SKY.ay)*Math.min(1,dt*1.6);
-  SKY.ay=Math.max(SKY_MIN_ALT,Math.min(SKY_MAX_ALT,SKY.ay));
-  /* avanti — ma dentro una torre no: si scivola lungo il muro (x o z), se no si resta li' */
-  const step=SKY.v*dt, y=ship.position.y, px=ship.position.x, pz=ship.position.z;
-  const nx=px+fx*step, nz=pz+fz*step;
-  if(!tlSkyWall(nx+fx*4,nz+fz*4,y)){ ship.position.x=nx; ship.position.z=nz; SKY.bump=0; }
-  else {
-    if(!tlSkyWall(nx+fx*4,pz,y)) ship.position.x=nx;
-    else if(!tlSkyWall(px,nz+fz*4,y)) ship.position.z=nz;
-    SKY.v=Math.max(4,SKY.v-12*dt);
-    if(!SKY.bump){ SKY.bump=1; try{ toast("\u{1F3E2} Too tall! Go up (Space / drag down) or turn."); }catch(e){} }
-  }
-  /* se si scende accanto a una torre, mai dentro: la quota si ferma sopra il suo tetto */
-  if(tlSkyWall(ship.position.x,ship.position.z,SKY.ay)) SKY.ay=Math.max(SKY.ay,tlSkyTop(ship.position.x,ship.position.z)+3);
-  const vy=(SKY.ay-ship.position.y)*Math.min(1,dt*2.2);
-  ship.position.y+=vy;
+  const y0=ship.position.y, wv=climb!==0?climb*14:(near&&nd<90)?Math.max(-9,Math.min(9,(near.c.y-y0)*1.8)):0;
+  SKY_HM.t=(SKY_HM.t||0)+dt; if(SKY_HM.t>1){ SKY_HM.t=0; try{ if(tlSkySig()!==SKY_HM.sig) tlSkyScan(); }catch(e){} }
+  SKY.vy+=(wv-SKY.vy)*(1-Math.exp(-dt*13));
+  /* avanti a passi di mezzo metro: contro un muro si scivola di lato, mai dentro */
+  { const P=ship.position, st=SKY.v*dt, n=Math.max(1,Math.ceil(st/0.5)), q=st/n;
+    for(let i=0;i<n;i++){ let dx=fx*q, dz=fz*q; const go=(a,b)=>{ if(tlSkyWall(P.x+a,P.z+b,P.y)) return false; P.x+=a; P.z+=b; return true; };
+      if(go(dx,dz)) continue;
+      const w=tlSkyAway(P.x+dx,P.z+dz,P.y,SKY_R+1), k=dx*w[0]+dz*w[1]; if(k<0){ dx-=w[0]*k; dz-=w[1]*k; }
+      if(!go(dx,dz) && !go(dx,0) && !go(0,dz)){ go(w[0]*q*0.5,w[1]*q*0.5); break; } } }
+  /* su e giu': sotto c'e' un tetto, ci si ferma sopra; una cima che spunta sotto la nave la solleva */
+  { const P=ship.position, fl=Math.max(SKY_MIN_ALT,tlSkyMax(P.x,P.z,SKY_R)+SKY_CLR+0.05); let y=y0+SKY.vy*dt; if(y>SKY_MAX_ALT){ y=SKY_MAX_ALT; SKY.vy=0; }
+    if(y<fl){ y=y0>=fl?fl:Math.min(fl,Math.max(y,y0)+22*dt); if(SKY.vy<0) SKY.vy=0; } P.y=y; SKY.ay=y; }
   ship.rotation.y=SKY.face;
-  ship.rotation.z+=((-SKY.turn*(SKY.pov?0.10:0.38))-ship.rotation.z)*Math.min(1,dt*4);   // v508: da dentro poco rollio (la camera non si inclina)
-  ship.rotation.x+=((-vy/Math.max(dt,0.001)*0.03)-ship.rotation.x)*Math.min(1,dt*4);
-  ship.rotation.x=Math.max(-0.3,Math.min(0.3,ship.rotation.x));
+  const kr=1-Math.exp(-dt*11);                                              // il corpo si inclina subito: e' il primo segno che il comando e' arrivato
+  ship.rotation.z+=((-SKY.turn*(SKY.pov?0.10:0.46))-ship.rotation.z)*kr;   // v508: da dentro poco rollio (la camera non si inclina)
+  ship.rotation.x+=(Math.max(-0.32,Math.min(0.32,-SKY.vy*0.022+acc*(SKY.pov?0:0.06)))-ship.rotation.x)*kr;
+  skywAnim(dt,uTurn||SKY.turn*0.5,climb,acc);
   /* l'ombra sotto */
-  const sh=SKY.shadow; if(sh){ const top=tlSkyTop(ship.position.x,ship.position.z), hgt=Math.max(0,ship.position.y-top);
+  const sh=SKY.shadow; if(sh){ const top=Math.min(ship.position.y-0.5,Math.max(tlSkyTop(ship.position.x,ship.position.z),tlSkyMax(ship.position.x,ship.position.z,1))), hgt=Math.max(0,ship.position.y-top);
     sh.position.set(ship.position.x,(top>0?top:0.09)+0.06,ship.position.z); sh.rotation.y=SKY.face;
     sh.material.alpha=Math.max(0.10,Math.min(0.42,0.46-hgt*0.006)); const k=1+hgt*0.01; sh.scaling.set(k,1.6*k,1); }
   /* il suono dell'aria, con la velocita' */
@@ -90228,6 +90372,7 @@ function tlSkyStart(){
     try{ camera.detachControl(); }catch(e){}
     camera.lowerRadiusLimit=2; camera.upperRadiusLimit=200; camera.lowerBetaLimit=0.05; camera.upperBetaLimit=3.0;
     SKY.fog={ s:scene.fogStart, e:scene.fogEnd }; scene.fogStart=170; scene.fogEnd=720;
+    try{ tlSkyScan(); }catch(e){ console.warn("[sky1 volumi]",e); }
     const ship=tlSkyBuild(), R=tlSkyRoof();
     /* v502 (Giacomo: «quando si vede per la prima volta e' in basso, poi
        quando la puoi usare all'improvviso sale: mettila subito alla quota
@@ -90255,7 +90400,7 @@ function tlSkyStart(){
    sarebbe un vicolo cieco. */
 function tlSkyTick(){
   if(!SKY.on || !SKY.ship) return;
-  const dt=Math.min(0.05,engine.getDeltaTime()/1000); SKY.t+=dt;
+  const dt=Math.min(0.12,engine.getDeltaTime()/1000); SKY.t+=dt;      // 24 dic: era 0,05: sotto i 20 fotogrammi il volo andava al rallentatore
   const ship=SKY.ship;
   if(!odAtt("sky") && !(Quest.unit===UNIT_TECH && Quest.step && Quest.step.id==="gram")){ tlSkyEnd(null,true); return; }   // v642: in Open Day si vola senza la quest (3 dic: solo nell'attivita' SKY-1)
   if(SKY.free) tlSkyFly(dt);                                   // v500: pilota lo studente
@@ -90265,8 +90410,7 @@ function tlSkyTick(){
     /* l'introduzione chiusa con Esc: si parte lo stesso */
     if(SKY.phase==="intro" && !_dlgOpen()){ SKY.idle+=dt; if(SKY.idle>1.2){ SKY.idle=0; SKY.phase="fly"; tlSkyFree(); } }
   }
-  const k=0.75+0.25*Math.sin(SKY.t*9);
-  if(SKY.thrMat) SKY.thrMat.emissiveColor.set(0.44*k,0.82*k,0.91*k);
+  if(!SKY.free) skywAnim(dt,0,0,0);
   /* v508: dal posto di guida (O) la camera sta negli occhi del pilota e segue
      il muso, anche quando la nave sale o scende */
   if(SKY.pov && SKY.car){ const C=SKY.car; ship.computeWorldMatrix(true); const wm=ship.getWorldMatrix();
@@ -90284,17 +90428,23 @@ function tlSkyTick(){
      in volo da dietro; a SPACE da sotto, verso il cielo */
   const wb=SKY.free?1.24:(!SKY.flying && st && st.up)?1.78:(SKY.flying?1.18:0.92);
   const wr=SKY.free?12:SKY.flying?11:13;
-  const f=1-Math.exp(-dt*(SKY.free?3.4:2.2));       // v502: in volo libero la camera sta dietro piu' stretta (l'auto non «scivola» via in curva)
+  const f=1-Math.exp(-dt*(SKY.free?7.5:2.2));       // v502, 24 dic (3,4 -> 7,5): in volo libero la camera sta dietro stretta, cosi' la virata si vede subito
   const wa2=tlAngTo(camera.alpha,wa); camera.alpha+=(wa2-camera.alpha)*f;
   camera.beta+=(wb-camera.beta)*f; camera.radius+=(wr-camera.radius)*f;
-  camera.setTarget(BABYLON.Vector3.Lerp(camera.target,ship.position,Math.min(1,f*2.5)),false,false,true);
+  const tg=BABYLON.Vector3.Lerp(camera.target,ship.position,SKY.free?1-Math.exp(-dt*15):Math.min(1,f*2.5));
+  /* 24 dic: nemmeno la camera entra nei palazzi: se dietro c'e' un muro si avvicina */
+  if(SKY.free && SKY_HM.h){ const r=camera.radius, sb=Math.sin(camera.beta), ux=Math.cos(camera.alpha)*sb, uy=Math.cos(camera.beta), uz=Math.sin(camera.alpha)*sb;
+    for(let q=3.5;q<=r+1;q+=1) if(tlSkyMax(tg.x+ux*q,tg.z+uz*q,0.8)>tg.y+uy*q-0.5){ camera.radius=Math.max(3.5,Math.min(r,q-1)); break; } }
+  camera.setTarget(tg,false,false,true);
 }
 /* un tratto di volo: Bezier A -> su -> su -> B, quota di crociera in mezzo */
 function tlSkyLeg(B,faceTo,cb){
   const ship=SKY.ship; if(!ship){ if(cb) cb(); return; }
   SKY.flying=true; SKY.base=null;
   const A=ship.position.clone(), Bv=new BABYLON.Vector3(B.x,B.y,B.z);
-  const C=Math.max(A.y,B.y,SKY_CRUISE);
+  /* 24 dic: anche il volo guidato (l'atterraggio) passa sopra le torri, non attraverso */
+  let C=Math.max(A.y,B.y,SKY_CRUISE);
+  for(;C<170;C+=6){ let ok=true; for(let i=2;i<=37&&ok;i++){ const u=i/40, v=1-u, a=v*v*v+3*v*v*u, y=A.y*v*v*v+C*3*v*u+B.y*u*u*u; ok=tlSkyMax(A.x*a+B.x*(1-a),A.z*a+B.z*(1-a),SKY_R)<y-SKY_CLR; } if(ok) break; }
   const P1=new BABYLON.Vector3(A.x,C,A.z), P2=new BABYLON.Vector3(B.x,C,B.z);
   const L=Math.hypot(B.x-A.x,B.z-A.z)+Math.abs(C-A.y)+Math.abs(C-B.y);
   const T=Math.max(3200,L/15*1000), t0=performance.now();
