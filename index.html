@@ -8536,8 +8536,8 @@ function _visUnita(m,c,r){ m.__vu=null; if(m.skeleton || m.hasThinInstances || m
 /* una nuvola = una sfera sola: i suoi batuffoli (cartelli che girano verso la camera, cari da ricalcolare) si valutano solo se e' inquadrata;
    le sagome dell'ombra solo se le ombre sono accese */
 let _visNf=0;
-function _visNuvola(m,p){ if(m.name==="csh" && !sun.shadowEnabled) return false; const c=m.__nu; if(c.__nf===_visNf) return c.__nv; c.__nf=_visNf;
-  if(!c.__nr){ let r=0; c.getChildMeshes().forEach(x=>{ r=Math.max(r,x.position.length()+x.getBoundingInfo().boundingSphere.radius*Math.max(x.scaling.x,x.scaling.y,x.scaling.z)); }); c.__nr=r+1; }
+function _visNuvola(m,p){ if(m.name==="csh" && !sun.shadowEnabled) return false; const c=m.__nu; if(FRE.lv && m.__nk>=(FRE.lv<2?6:4)) return false;      /* in affanno: solo i batuffoli piu' grandi */ if(c.__nf===_visNf) return c.__nv; c.__nf=_visNf;
+  if(!c.__nr){ let r=0; const V=c.getChildMeshes().filter(x=>x.name==="cb").sort((a,b)=>b.getBoundingInfo().boundingSphere.radius*b.scaling.x-a.getBoundingInfo().boundingSphere.radius*a.scaling.x); V.forEach((x,i)=>{ x.__nk=i; }); c.getChildMeshes().forEach(x=>{ r=Math.max(r,x.position.length()+x.getBoundingInfo().boundingSphere.radius*Math.max(x.scaling.x,x.scaling.y,x.scaling.z)); }); c.__nr=r+1; }
   const q=c.getAbsolutePosition(), r=c.__nr*Math.max(1,c.scaling.x); for(let i=0;i<24;i+=4) if(p[i]*q.x+p[i+1]*q.y+p[i+2]*q.z+p[i+3]<-r) return (c.__nv=false); return (c.__nv=true); }
 function _visScegli(oct){ _visNf++;
   const cam=scene.activeCamera, F=scene.frustumPlanes; if(!_visOn || !cam || !F || F.length<6 || !_vis.n) return null;
@@ -8560,7 +8560,7 @@ scene.onBeforeRenderObservable.add(()=>{ try{ _visPrepara(); }catch(e){ _vis.occ
 scene.onBeforeRenderObservable.add(()=>{
   if(_octN<0) return;
   if(scene.meshes.length!==_octN){ if(!_octSoft()) rebuildOctree(); return; }
-  try{ _octGuardia(); }catch(e){} });
+  if(FRE.lv && FRE.salta) return; try{ _octGuardia(); }catch(e){} });
 
 /* =====================================================================
    PERSONAGGI FUORI QUADRO: NIENTE OSSA, NIENTE DISEGNO (5 ott: «sul vecchio
@@ -8594,7 +8594,7 @@ function taglioPersonaggi(){
   let L; try{ L=NPCS; }catch(e){ return; }
   if(scene.meshes.length!==_pgN){ _pgN=scene.meshes.length; _pgMesh.clear(); }
   const cam=scene.activeCamera, pl=scene.frustumPlanes; if(!cam||!pl) return;
-  const cp=cam.globalPosition, dMax=_pgOn?(PG_DIST[qLevel]||1e9):1e9, r=(sun.shadowEnabled?5:2.5);
+  const cp=cam.globalPosition, dMax=_pgOn?Math.min(PG_DIST[qLevel]||1e9,FRE.gente[FRE.lv]):1e9, r=(sun.shadowEnabled?5:2.5);
   const cop=_visOn && cam===camera && cam.mode===0 && area==="town" && _visCoperture(cp,pl).length>0;
   for(let i=0;i<L.length;i++){ const n=L[i]; if(!n||!n.carrier||!n.holder) continue;
     let ms=_pgMesh.get(n); if(!ms){ ms=n.holder.getChildMeshes(false); _pgMesh.set(n,ms); }
@@ -8608,6 +8608,39 @@ function taglioPersonaggi(){
         const h=(TOCCO||qLevel==="basso")&&cam===camera?(d<12?1:d<30?2:d<55?4:8):1; if(n.__npF!==h || n.__npFm!==ms){ n.__npF=h; n.__npFm=ms; for(let i=0;i<ms.length;i++){ const k=ms[i].skeleton; if(k){ k.__ogniF=h; if(k.__fattoF===undefined) k.__fattoF=OMB_T.n-(k.uniqueId%h); } } } } }
     _pgMostra(ms,vis); } }
 scene.onBeforeActiveMeshesEvaluationObservable.add(()=>{ try{ taglioPersonaggi(); }catch(e){} });
+/* =====================================================================
+   PROCESSORE IN AFFANNO (24 dic sera, modulo FRE). La prova di velocita' sul Samsung S22 di Giacomo: 175 ms di calcoli per fotogramma, uguali
+   anche senza disegnare niente. Il freno e' il processore, non la scheda grafica. Su telefoni, tablet e Low si misura quanto durano i calcoli
+   di un fotogramma e, se sono troppi, si sale di livello (0..3); quando torna respiro si scende. A ogni livello:
+   - la scelta di cosa disegnare si rifa' ogni 2, 3 o 4 fotogrammi invece che sempre (subito, se la camera gira o si sposta);
+   - persone e oggetti piccoli lontani si fermano prima (gente, cose);
+   - i controlli della camera, che erano a tempo e a 5 fps cadevano in ogni fotogramma, si diradano.
+   Console: ET.affanno() dice il livello, ET.affanno(2) lo fissa, ET.affanno(null) torna automatico. */
+const FRE={ lv:0, fisso:null, ms:0, su:0, giu:0, t:0, nf:0, forza:true, salta:false, area:null, cam:null, v:new Float64Array(6), gente:[1e9,48,36,26], cose:[1,1.8,3,4.5], ogni:[1,2,3,4], q:new Map(),
+  attivo(){ return _visOn && (TOCCO || qLevel==="basso"); } };
+function _freMisura(ms){ const l=FRE.lv; _freLivello(ms); if(FRE.lv!==l) FRE.forza=true; }
+function _freLivello(ms){ const now=performance.now(); if(!started || !FRE.attivo()){ FRE.lv=0; FRE.ms=0; return; } if(FRE.fisso!=null){ FRE.lv=FRE.fisso; return; }
+  if(document.hidden || ms>1500) return; FRE.ms=FRE.ms?FRE.ms*0.93+ms*0.07:ms; if(now-FRE.t<1500) return;
+  if(FRE.ms>24 && FRE.lv<3){ FRE.lv++; FRE.t=now; FRE.giu=0; } else if(FRE.ms<11 && FRE.lv>0){ if(!FRE.giu) FRE.giu=now; else if(now-FRE.giu>8000){ FRE.lv--; FRE.t=now; FRE.giu=0; } } else FRE.giu=0; }
+/* si puo' tenere la scelta del fotogramma prima? */
+function _freTieni(){ if(!FRE.lv || !FRE.attivo()) return false; const c=scene.activeCamera; if(c!==camera || FRE.cam!==c || FRE.area!==area || FRE.forza || !scene._activeMeshes.length) return false;
+  if(++FRE.nf>=FRE.ogni[FRE.lv]) return false; const p=c.globalPosition, w=c.getViewMatrix().m, v=FRE.v; if(Math.abs(p.x-v[0])+Math.abs(p.y-v[1])+Math.abs(p.z-v[2])>1.2) return false;
+  if(Math.abs(w[2]-v[3])+Math.abs(w[6]-v[4])+Math.abs(w[10]-v[5])>=0.07) return false;
+  /* una geometria cambiata nel frattempo (vestiti, modelli alleggeriti) ha pezzi nuovi: quelli in lista non valgono piu' */
+  const G=scene._renderingManager._renderingGroups; for(let g=0;g<G.length;g++){ const r=G[g]; if(!r) continue; const Q=FRE.q.get(r); if(!Q || !_freVivi(Q[0],Q[0].length) || !_freVivi(Q[1],Q[1].length) || !_freVivi(r._transparentSubMeshes.data,r._transparentSubMeshes.length) || !_freVivi(r._depthOnlySubMeshes.data,r._depthOnlySubMeshes.length)) return false; }
+  return true; }
+/* nei fotogrammi in cui la scelta si tiene, i materiali non si ricontrollano e non si riscrivono: valgono i valori di un attimo prima */
+const _freM=[]; function _freMat(on){ if(!on){ for(let i=0;i<_freM.length;i++) _freM[i].checkReadyOnlyOnce=false; _freM.length=0; return; } if(_freM.length) return;
+  const G=scene._renderingManager._renderingGroups; for(let g=0;g<G.length;g++){ const r=G[g], Q=r&&FRE.q.get(r); if(!Q) continue; for(let k=0;k<2;k++) for(let i=0;i<Q[k].length;i++){ const x=Q[k][i], mt=x.getMaterial(); if(!mt || mt.checkReadyOnlyOnce) continue; if(mt.__freOk===undefined) mt.__freOk=/^(Standard|PBR)Material$/.test(mt.getClassName()); if(mt.__freOk){ mt.checkReadyOnlyOnce=true; _freM.push(mt); } } } }
+function _freVivi(L,n){ for(let i=0;i<n;i++){ const x=L[i], m=x._mesh, S=m&&m.subMeshes; if(!S || (S[0]!==x && S.indexOf(x)<0)) return false; } return true; }
+try{ const f=scene._evaluateActiveMeshes; if(typeof f==="function") scene._evaluateActiveMeshes=function(){
+    if(_freTieni()){ FRE.salta=true; _freMat(true); const A=this._activeMeshes, d=A.data; for(let i=0,n=A.length;i<n;i++){ const m=d[i]; if(m.__oS!==true) m.computeWorldMatrix(); } const S=this._activeSkeletons; for(let i=0;i<S.length;i++) S.data[i].prepare();
+      const P=this._activeParticleSystems; for(let i=0;i<P.length;i++) P.data[i].animate(); this._renderingManager.resetSprites(); try{ skhTick(); }catch(e){} return; }
+    FRE.salta=false; FRE.nf=0; FRE.forza=false; _freMat(false); f.call(this); const c=this.activeCamera; FRE.cam=c; FRE.area=area; if(c){ const p=c.globalPosition, w=c.getViewMatrix().m, v=FRE.v; v[0]=p.x; v[1]=p.y; v[2]=p.z; v[3]=w[2]; v[4]=w[6]; v[5]=w[10]; } };
+  scene.onMeshRemovedObservable.add(()=>{ FRE.forza=true; });
+  let t0=0; scene.onBeforeAnimationsObservable.add(()=>{ t0=performance.now(); }); scene.onAfterRenderObservable.add(()=>{ if(t0) _freMisura(performance.now()-t0); t0=0; }); }catch(e){}
+/* i gruppi (BAT) accorciano la lista mentre disegnano: se la scelta si tiene, si riparte dalla lista intera */
+function _freLista(g,L,k){ let Q=FRE.q.get(g); if(!Q) FRE.q.set(g,Q={}); let c=Q[k]; if(!c) c=Q[k]=[]; const d=L.data; if(FRE.salta){ for(let i=0;i<c.length;i++) d[i]=c[i]; L.length=c.length; } else { c.length=L.length; for(let i=0;i<c.length;i++) c[i]=d[i]; } }
 /* 24 dic: lo scheletro di chi e' lontano si ricalcola al massimo 25 volte al secondo oltre 55 m e 13 oltre 95 (il corpo si sposta
    comunque a ogni fotogramma: si dirada solo il movimento di braccia e gambe). ET.nascosti(false) lo spegne.
    Su telefoni e su Low si conta in FOTOGRAMMI (__ogniF): ogni posa e' una texture ricaricata nella scheda grafica, e nel parco erano 60 a
@@ -8639,7 +8672,7 @@ let _cullK=0.006, _cullOn=true;
 scene.customLODSelector=function(m,cam){
   const k=_cullOn?_cullK:0;
   if(k>0 && m.__oS===true && _vis.n && _visOn && cam===camera && m.__noCull!==true && m.__horizon!==true){      // ferma: basta la sfera ricordata
-    const p=cam.globalPosition, dx=m.__oX-p.x, dy=m.__oY-p.y, dz=m.__oZ-p.z, lim=m.__oR/k; return dx*dx+dy*dy+dz*dz>lim*lim?null:m.getLOD(cam); }
+    const p=cam.globalPosition, dx=m.__oX-p.x, dy=m.__oY-p.y, dz=m.__oZ-p.z, l0=m.__oR/k, lim=FRE.lv>0 && l0>30 && m.__oR<1.3 && m.__oY<6?Math.max(30,l0/FRE.cose[FRE.lv]):l0; return dx*dx+dy*dy+dz*dz>lim*lim?null:m.getLOD(cam); }
   if(k>0 && cam===camera && !m.alwaysSelectAsActiveMesh && m.__noCull!==true && !m.infiniteDistance && m.__horizon!==true){
     const bi=m.getBoundingInfo(), bs=bi&&bi.boundingSphere;
     if(bs){ const c=bs.centerWorld, p=cam.globalPosition, lim=bs.radiusWorld/k;
@@ -8712,9 +8745,7 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
    ⚠️ Fuori: trasparenti, scheletri, istanze, vertici modificabili e materiali con un plugin che legge la posizione LOCALE (BAT_OK = ammessi).
    Via d'uscita: ET.gruppi(false). */
 const BAT_OK=/^(DetailMap|WetFX|FacadeFX|WindowFX|PBR.*|Sheen)$/, BAT_V=2500;
-/* su telefoni e tablet i gruppi si preparano ma non si usano (usa:false): sul Galaxy S22 di Giacomo, dopo le novita' del 24 dic, il gioco e' sceso
-   a 3 fps e nelle prove qui il motivo non si vede. La «Speed test» del pannello ⚙︎ li accende per tre secondi e dice se la' aiutano. */
-const BAT={ usa:!TOCCO, on:true, P:[], q:null, tot:0, t0:0, area:"", giri:0, mesh:0, ext:null };
+const BAT={ usa:true, on:true, P:[], q:null, tot:0, t0:0, area:"", giri:0, mesh:0, ext:null };
 function _batMat(mt){ if(mt.__batOk===undefined){ let ok=/^(StandardMaterial|PBRMaterial)$/.test(mt.getClassName()) && !mt.subMaterials && !mt.wireframe && !mt.pointsCloud; const pm=mt.pluginManager; if(ok && pm) ok=pm._plugins.every(p=>BAT_OK.test(p.name)); mt.__batOk=ok; } return mt.__batOk; }
 /* chi e' escluso dal bagliore (_noGlow) sta in blocchi suoi; chi lo diventa dopo lascia il posto e rientra al giro seguente */
 const _batFuori=new Set(((glowL._thinEffectLayer||glowL)._excludedMeshes)||[]);
@@ -8764,7 +8795,8 @@ function _batAccorcia(L,ombra,nero){ const d=L.data, n=L.length; if(n<8) return;
   let j=0; for(let i=0;i<T.length;i++){ const D=T[i], uno=D.k<2; if(uno) D.k=0; if(D.i<0) d[j++]=uno?D.first:D.sub; else if(uno) R[D.i]=D.first; D.first=null; }
   for(let i=0;i<R.length;i++) d[j++]=R[i]; L.length=j; }
 try{ BAT.ext=TOCCO?null:engine._gl.getExtension("WEBGL_multi_draw");   /* telefoni e tablet: tratti uno per uno, coi driver mobili e' la strada piu' sicura */  const RP=BABYLON.RenderingGroup.prototype, f=RP.render;
-  if(typeof f==="function") RP.render=function(){ if(BAT.on && BAT.usa && _visOn && BAT.P.length && this._scene===scene){ const rt=engine._currentRenderTarget, sm=shadowGen.getShadowMap(), gm=glowL._mainTexture; const om=!!(rt && sm && sm.renderTarget===rt), ne=!!(rt && gm && gm.renderTarget===rt);
+  if(typeof f==="function") RP.render=function(){ if(FRE.lv && this._scene===scene && scene.activeCamera===camera && scene._renderingManager._renderingGroups.indexOf(this)>=0){ _freLista(this,this._opaqueSubMeshes,0); _freLista(this,this._alphaTestSubMeshes,1); }
+    if(BAT.on && BAT.usa && _visOn && BAT.P.length && this._scene===scene){ const rt=engine._currentRenderTarget, sm=shadowGen.getShadowMap(), gm=glowL._mainTexture; const om=!!(rt && sm && sm.renderTarget===rt), ne=!!(rt && gm && gm.renderTarget===rt);
       try{ _batAccorcia(this._opaqueSubMeshes,om,ne); _batAccorcia(this._alphaTestSubMeshes,false,false); }catch(e){ BAT.on=false; console.warn("gruppi: spenti",e); } } return f.apply(this,arguments); };
   else BAT.on=false; }catch(e){ BAT.on=false; }
 scene.onBeforeRenderObservable.add(()=>{ if(BAT.on) try{ _batTick(); }catch(e){ BAT.q=null; BAT.t0=0; console.warn("gruppi:",e); } });
@@ -8821,7 +8853,7 @@ scene.onBeforeRenderObservable.add(()=>{ try{ _lgtTick(); }catch(e){ LGT.no=true
 const _pvListe=new Map(); let _pvN=-1, _pvT=0;
 const _pvInv=new BABYLON.Matrix(), _pvRay=new BABYLON.Ray(BABYLON.Vector3.Zero(),BABYLON.Vector3.Up(),1);
 function _pvLista(flag){ const now=performance.now();
-  if(scene.meshes.length!==_pvN || now-_pvT>2000){ _pvN=scene.meshes.length; _pvT=now; _pvListe.clear(); }
+  if(scene.meshes.length!==_pvN || now-_pvT>(FRE.lv?8000:2000)){ _pvN=scene.meshes.length; _pvT=now; _pvListe.clear(); }
   let l=_pvListe.get(flag); if(!l){ l=scene.meshes.filter(m=>m[flag]===true); _pvListe.set(flag,l); } return l; }
 function _pvCerca(ray,L,ok,multi){
   const o=ray.origin, d=ray.direction;
@@ -8855,7 +8887,11 @@ function _pvCerca(ray,L,ok,multi){
 function pickRaggio(ray,flag,multi){ return _pvCerca(ray,_pvLista(flag),m=>m[flag]===true,multi); }
 /* stessa cosa con un filtro qualsiasi (stesso contratto di scene.(multi)PickWithRay):
    niente lista in cache, ma il prefiltro sulla sfera resta, ed e' quello che conta */
-function pickVeloce(ray,pred,multi){ return _pvCerca(ray,scene.meshes,pred,multi); }
+/* 24 dic: le ferme si scartano dalla lista piatta di _vis (quattro numeri a testa), senza toccare le 9.000 mesh una per una */
+const _pvL=[]; function pickVeloce(ray,pred,multi){ const oc=scene.selectionOctree; if(!_visOn || !_octFast || _octN!==scene.meshes.length || !_vis.n || !oc) return _pvCerca(ray,scene.meshes,pred,multi);
+  const s=_vis.s, L=_vis.m, n=_vis.n, o=ray.origin, d=ray.direction, dl=d.length()||1, len=ray.length*dl, dx=d.x/dl, dy=d.y/dl, dz=d.z/dl, D=oc.dynamicContent, C=_pvL; let j=0;
+  for(let i=0,q=0;i<n;i++,q+=4){ const cx=s[q]-o.x, cy=s[q+1]-o.y, cz=s[q+2]-o.z; let t=cx*dx+cy*dy+cz*dz; t=t<0?0:(t>len?len:t); const ex=cx-dx*t, ey=cy-dy*t, ez=cz-dz*t, r=s[q+3]*1.01+0.06; if(ex*ex+ey*ey+ez*ez<=r*r && L[i].__oS===true) C[j++]=L[i]; }
+  for(let i=0;i<D.length;i++) C[j++]=D[i]; C.length=j; const v=_pvCerca(ray,C,pred,multi); C.length=0; return v; }
 
 // selettore qualità (Basso/Medio/Alto/Max) + auto-rilevamento via FPS
 const QLEVELS=["basso","medio","alto","max"]; let qLevel="medio";
@@ -9030,9 +9066,9 @@ function provaVelocita(){ if(_provaOn) return; _provaOn=true; const box=document
   const scrivi=x=>{ box.textContent="SPEED TEST - "+(x||"")+"\n"+R.join("\n"); }; const cand=(fil)=>{ const f=scene.getActiveMeshCandidates, O={ data:[], length:0 }; scene.getActiveMeshCandidates=function(){ const L=f.call(scene); let j=0; for(let i=0;i<L.length;i++) if(fil(L.data[i])) O.data[j++]=L.data[i]; O.length=j; return O; }; return ()=>{ scene.getActiveMeshCandidates=f; }; };
   const muti=(o,n,f)=>{ const p=n.map(k=>[k,Object.prototype.hasOwnProperty.call(o,k),o[k]]); n.forEach(k=>{ if(o[k]) o[k]=f; }); return ()=>p.forEach(([k,h,v])=>{ if(h) o[k]=v; else delete o[k]; }); };
   const P=[["1 normal",()=>()=>{}],
-    ["2 no names",()=>{ if(!adt) return ()=>{}; const v=adt.rootContainer.isVisible, l=adt.layer&&adt.layer.isEnabled; adt.rootContainer.isVisible=false; if(adt.layer) adt.layer.isEnabled=false; return ()=>{ adt.rootContainer.isVisible=v; if(adt.layer) adt.layer.isEnabled=l; }; }],
+    ["2 light 0",()=>{ const f=FRE.fisso; FRE.fisso=0; return ()=>{ FRE.fisso=f; }; }],
     ["3 groups "+(BAT.usa?"off":"on"),()=>{ const u=BAT.usa; BAT.usa=!u; return ()=>{ BAT.usa=u; }; }],
-    ["4 people frozen",()=>muti(BABYLON.Skeleton.prototype,["prepare"],function(){})],
+    ["4 light 3",()=>{ const f=FRE.fisso; FRE.fisso=3; return ()=>{ FRE.fisso=f; }; }],
     ["5 no people",()=>cand(m=>!m.skeleton)],
     ["6 no buttons",()=>{ const L=[...document.body.children].filter(e=>e!==box && !e.contains(canvas) && e.tagName!=="SCRIPT" && e.style.display!=="none"), v=L.map(e=>e.style.display); L.forEach(e=>{ e.style.display="none"; }); return ()=>L.forEach((e,i)=>{ e.style.display=v[i]; }); }],
     ["7 no drawing",()=>muti(gl,["drawElements","drawArrays","drawElementsInstanced","drawArraysInstanced"],function(){})],
@@ -9041,7 +9077,9 @@ function provaVelocita(){ if(_provaOn) return; _provaOn=true; const box=document
     ["10 nothing",()=>muti(scene,["render"],function(){})]];
   let js=0, t1=0; const a=engine.onBeginFrameObservable.add(()=>{ t1=performance.now(); }), b=engine.onEndFrameObservable.add(()=>{ js+=performance.now()-t1; });
   const fine=()=>{ engine.onBeginFrameObservable.remove(a); engine.onEndFrameObservable.remove(b); let h=""; try{ h=performance.memory?" mem "+Math.round(performance.memory.usedJSHeapSize/1e6)+"/"+Math.round(performance.memory.jsHeapSizeLimit/1e6):""; }catch(e){}
-    R.push("",qLabelEn(qLevel)+" "+engine.getRenderWidth()+"x"+engine.getRenderHeight()+" dpr "+(window.devicePixelRatio||1).toFixed(1)+" cpu "+(navigator.hardwareConcurrency||"?")+h,String(gi.renderer||"?").slice(0,90),(navigator.userAgent.match(/(SamsungBrowser|Chrome|Firefox|Version)\/[\d.]+/g)||[]).join(" "),"tri "+Math.round((scene.getActiveIndices()||0)/3000)+"k obj "+scene.getActiveMeshes().length+" mesh "+scene.meshes.length,"","Take a screenshot, then tap here to close"); scrivi("finished"); box.onclick=()=>{ box.remove(); _provaOn=false; }; };
+    /* solo conti, senza gioco: dice se il telefono sta tenendo il processore al minimo (risparmio energia, calore) */
+    let z=0; const c0=performance.now(); for(let i=0;i<3e7;i++) z=(z*31+i)|0; const cpu=Math.round(performance.now()-c0)+(z===7?1:0);
+    R.push("","pure cpu "+cpu+" ms  light "+FRE.lv+"  groups "+BAT.P.length,qLabelEn(qLevel)+" "+engine.getRenderWidth()+"x"+engine.getRenderHeight()+" dpr "+(window.devicePixelRatio||1).toFixed(1)+" cpu "+(navigator.hardwareConcurrency||"?")+h,String(gi.renderer||"?").slice(0,90),(navigator.userAgent.match(/(SamsungBrowser|Chrome|Firefox|Version)\/[\d.]+/g)||[]).join(" "),"tri "+Math.round((scene.getActiveIndices()||0)/3000)+"k obj "+scene.getActiveMeshes().length+" mesh "+scene.meshes.length,"","Take a screenshot, then tap here to close"); scrivi("finished"); box.onclick=()=>{ box.remove(); _provaOn=false; }; };
   const passo=i=>{ if(i>=P.length){ fine(); return; } scrivi("step "+(i+1)+" of "+P.length+", please wait"); let via=null; try{ via=P[i][1](); }catch(e){ R.push(P[i][0]+": error"); passo(i+1); return; }
     setTimeout(()=>{ let n=0, on=true; js=0; const t0=performance.now(), f=()=>{ if(!on) return; n++; requestAnimationFrame(f); }; requestAnimationFrame(f);
       setTimeout(()=>{ on=false; const T=performance.now()-t0; try{ via(); }catch(e){} R.push((P[i][0]+"                  ").slice(0,18)+(n/T*1000).toFixed(1)+" fps  js "+(n?js/n:0).toFixed(0)+" ms"); passo(i+1); },2300); },700); };
@@ -14664,7 +14702,7 @@ function _pedPath(pts){
 const _pedGroundOk=m=>m.__ground===true || m.name.indexOf("nbApron")===0;
 let _pedGN=-1, _pedGT=0, _pedGL=null;
 function _pedGroundList(){ const now=performance.now();
-  if(!_pedGL || scene.meshes.length!==_pedGN || now-_pedGT>500){ _pedGN=scene.meshes.length; _pedGT=now; _pedGL=scene.meshes.filter(_pedGroundOk); }
+  if(!_pedGL || scene.meshes.length!==_pedGN || now-_pedGT>(FRE.lv?4000:500)){ _pedGN=scene.meshes.length; _pedGT=now; _pedGL=scene.meshes.filter(_pedGroundOk); }
   return _pedGL; }
 function _pedGroundY(x,z){
   _gTmp.set(x,8,z);
@@ -73772,8 +73810,10 @@ function _cgNear(m,o,e){ const s=m.getBoundingInfo().boundingSphere; if(m.hasThi
 /* ---- 1) muri: distanza massima nella direzione della camera ---- */
 const _cgO=new BABYLON.Vector3(), _cgE=new BABYLON.Vector3();
 function cgWall(tg,al,be,wish){ const sb=Math.sin(be), dx=Math.cos(al)*sb, dy=Math.cos(be), dz=Math.sin(al)*sb, rx=-Math.sin(al), rz=Math.cos(al), L=_pvLista("__camBlock"); let cap=wish; const len=wish+0.8; _cgO.copyFrom(tg);
-  for(let k=0;k<5;k++){ const s=k===1?0.42:k===2?-0.42:0, u=k===3?0.30:k===4?-0.25:0; _cgE.set(tg.x+dx*len+rx*s,tg.y+dy*len+u,tg.z+dz*len+rz*s);
-    for(let i=0;i<L.length;i++){ const m=L[i]; if(m.__camBlock!==true || m.isDisposed() || !m.isEnabled() || !_cgNear(m,_cgO,_cgE)) continue; const t=_cgSegAny(m,_cgO,_cgE); if(t<=1){ const c=t*len-(k?0.45:0.6); if(c<cap) cap=c; } } }
+  /* in affanno: il raggio centrale sempre, gli altri quattro uno per fotogramma (gli ultimi risultati restano validi se la camera non si e' spostata) */
+  const M=FRE.lv?CAMG.cap||(CAMG.cap=[1e9,1e9,1e9,1e9,1e9,0]):null, f0=M&&Math.abs(al-(M[6]||0))+Math.abs(be-(M[7]||0))+Math.abs(tg.x-(M[8]||0))+Math.abs(tg.z-(M[9]||0))<0.25 && wish===M[10]; if(M){ M[5]=M[5]%4+1; if(!f0){ M[6]=al; M[7]=be; M[8]=tg.x; M[9]=tg.z; M[10]=wish; } }
+  for(let k=0;k<5;k++){ if(f0 && k && k!==M[5]){ if(M[k]<cap) cap=M[k]; continue; } let c0=1e9; const s=k===1?0.42:k===2?-0.42:0, u=k===3?0.30:k===4?-0.25:0; _cgE.set(tg.x+dx*len+rx*s,tg.y+dy*len+u,tg.z+dz*len+rz*s);
+    for(let i=0;i<L.length;i++){ const m=L[i]; if(m.__camBlock!==true || m.isDisposed() || !m.isEnabled() || !_cgNear(m,_cgO,_cgE)) continue; const t=_cgSegAny(m,_cgO,_cgE); if(t<=1){ const c=t*len-(k?0.45:0.6); if(c<c0) c0=c; } } if(M) M[k]=c0; if(c0<cap) cap=c0; }
   return Math.max(Math.min(CAMG.rMin,wish),cap); }
 function _cgSegAny(m,o,e){ const t=_cgSeg(m,o,e), u=m.material&&m.material.backFaceCulling?_cgSeg(m,o,e,true):2; return t<u?t:u; }
 /* ---- 2) tetti: quota del telo sopra l'alunno e lungo la strada ---- */
@@ -73800,7 +73840,7 @@ function _cgPut(a,v){ const m=a.m; if(m.isDisposed()){ if(a.g){ a.g.dispose(fals
   if(v>=a.v0){ m.isVisible=true; m.__cgH=false; if(a.g){ a.g.dispose(false,false); a.g=null; } return; }
   if(!a.g){ const g=a.g=new BABYLON.Mesh("cgGhost",scene); m.sourceMesh.geometry.applyToMesh(g); g.material=m.material; g.parent=m.parent; g.position.copyFrom(m.position); g.scaling.copyFrom(m.scaling); if(m.rotationQuaternion) g.rotationQuaternion=m.rotationQuaternion.clone(); else g.rotation.copyFrom(m.rotation); g.layerMask=m.layerMask; g.isPickable=false; g.__camSkip=true; g.__npcCast=false; m.isVisible=false; m.__cgH=true; }
   a.g.visibility=v; }
-function cgFade(P,cam,dt,su){ CAMG.tF=performance.now(); const n=Math.max(1,Math.min(7,Math.round(dt*90))); for(let i=0;i<n;i++){ CAMG.k=(CAMG.k+1)%7; CAMG.P[CAMG.k]=_cgPoint(CAMG.k,P,cam); }
+function cgFade(P,cam,dt,su){ CAMG.tF=performance.now(); const n=Math.max(1,Math.min(FRE.lv?3:7,Math.round(dt*90))); for(let i=0;i<n;i++){ CAMG.k=(CAMG.k+1)%7; CAMG.P[CAMG.k]=_cgPoint(CAMG.k,P,cam); }
   const w=_cgWants(CAMG.P,su); if(w){ CAMG.on=true; CAMG.tOff=0; } else if((CAMG.tOff+=dt)>0.30) CAMG.on=false; const now=performance.now();
   if(CAMG.on) for(let k=0;k<7;k++){ const h=CAMG.P[k]; if(h) for(const m of h){ const U=_cgUnit(m); for(const o of U){ let a=CAMG.act.get(o); if(!a) CAMG.act.set(o,a={ m:o, v0:o.visibility, v:o.visibility, g:null, t:0, dv:U.__dv }); a.t=now; } } }
   CAMG.act.forEach((a,m)=>{ const hold=CAMG.on && now-a.t<350, goal=hold?Math.min(a.v0,a.dv):a.v0, s=dt/0.18; if(a.v===goal){ if(!hold){ _cgPut(a,a.v0); CAMG.act.delete(m); } else if(!m.isAnInstance && m.visibility!==goal) m.visibility=goal; return; } a.v=a.v<goal?Math.min(goal,a.v+s):Math.max(goal,a.v-s); _cgPut(a,a.v); }); }
@@ -73808,8 +73848,8 @@ function cgFade(P,cam,dt,su){ CAMG.tF=performance.now(); const n=Math.max(1,Math
 scene.onBeforeRenderObservable.add(()=>{ if(CAMG.act.size && performance.now()-CAMG.tF>600){ CAMG.clear(); CAMG.snap(); } });
 /* prima di puntare la camera: aggiorna le mesh vicine e il tetto; torna l'altezza a cui mirare */
 function cgBegin(){ const now=performance.now(), T=player.position; if(CAMG.area!==area){ CAMG.area=area; CAMG.clear(); CAMG.snap(); }
-  if(now-CAMG.tL>250 || Math.abs(T.x-CAMG.px)+Math.abs(T.z-CAMG.pz)>1.5){ CAMG.tL=now; _cgScan(Math.max(camWish,camera.radius)); }
-  if(now-CAMG.tR>110){ CAMG.tR=now; CAMG.roof=_cgRoofs(T,camera.alpha,Math.min(camWish,CAMG.roofR)); }
+  if(now-CAMG.tL>(FRE.lv?700:250) || Math.abs(T.x-CAMG.px)+Math.abs(T.z-CAMG.pz)>1.5){ CAMG.tL=now; _cgScan(Math.max(camWish,camera.radius)); }
+  if(now-CAMG.tR>(FRE.lv?400:110)){ CAMG.tR=now; CAMG.roof=_cgRoofs(T,camera.alpha,Math.min(camWish,CAMG.roofR)); }
   /* inclinazione voluta: quello che l'alunno (o il gioco) ha mosso dall'ultimo fotogramma */
   const b=camera.beta; if(CAMG.bW==null || CAMG.bA==null) CAMG.bW=b; else { const d=b-CAMG.bA; if(Math.abs(d)>0.25) CAMG.bW=b; else if(Math.abs(d)>0.0004) CAMG.bW=Math.max(camera.lowerBetaLimit,Math.min(camera.upperBetaLimit,CAMG.bW+d)); }
   CAMG.rs=cgRoof(CAMG.roof,CAMG.bW,camWish); CAMG.lw=mvLow(); return Math.min(CAMG.rs?CAMG.rs.ty:2,2-CAMG.lw); }   // abbassati o seduti per terra si mira piu' in basso (modulo MV)
@@ -80325,6 +80365,7 @@ ET.octree=function(on){
            attive:scene.getActiveMeshes().length, fps:+engine.getFps().toFixed(1) }; };
 ET.nascosti=function(on){ if(on!==undefined){ _visOn=!!on; _octN=0; } return { attivo:_visOn, palazzi:_vis.occ?_vis.occ.length:0, coprono:_vis.act.length, candidate:_vis.vis, nascoste:_vis.cop }; };
 ET.leggeri=function(){ return { livello:LGT.lv, geometrie:LGT.fatti, triangoliPrima:LGT.prima|0, triangoliDopo:LGT.dopo|0, inCoda:LGT.q.length, spento:LGT.no }; };
+ET.affanno=function(l){ if(l!==undefined){ FRE.fisso=l; if(l!=null) FRE.lv=l; FRE.forza=true; } return { livello:FRE.lv, fisso:FRE.fisso, msPerFotogramma:Math.round(FRE.ms) }; };
 ET.gruppi=function(on){ if(on!==undefined) BAT.on=!!on; return { attivi:BAT.on, blocchi:BAT.P.length, mesh:BAT.mesh, vertici:BAT.tot, disegnoMultiplo:!!BAT.ext }; };
 ET.palazziPieni=function(){ const R=[]; _visGruppi().forEach(g=>{ let b=null; for(const [M,y,t,h] of [[1.6,0],[1.6,3.2],[3.2,0],[3.2,3.4],[1.6,0,1],[1.6,0,2],[1.6,0,3],[1.6,0,4],[1.6,0,0,17.2],[1.6,0,0,21]]){ if(t && b) break; const q=_visScatola(g.ms,M,y,t,h); if(!q) continue; const v=q=>(q[1]-q[0]+q[5]-q[4])*(Math.min(17,q[3])-Math.max(0,q[2])*2); if(!b || v(q)>v(b)*1.05) b=q; } if(b){ const o=g.o; R.push([o[0],o[1],o[4],o[5],o[3]].map(v=>+v.toFixed(2)).concat(b)); } }); return JSON.stringify(R); };
 window.ET=ET;
@@ -93205,7 +93246,7 @@ function fltDash(C){
 /* a ogni fotogramma: volante e ruote davanti seguono la strada; ogni mezzo secondo: cosa si vede da quanto lontano */
 let _fltN=0;
 function fltFrame(){
-  if(!FLT.cars.length) return; const dt=Math.min(0.05,Math.max(0.001,engine.getDeltaTime()/1000)), now=performance.now(), chk=now-_fltN>400, cp=camera.globalPosition||camera.position;
+  if(!FLT.cars.length) return; const dt=Math.min(0.05,Math.max(0.001,engine.getDeltaTime()/1000)), now=performance.now(), chk=now-_fltN>(FRE.lv?1500:400), cp=camera.globalPosition||camera.position;
   if(chk) _fltN=now;
   for(const C of FLT.cars){ if(!C.root.isEnabled()) continue;
     const p=C.root.position, d=Math.hypot(p.x-cp.x,p.z-cp.z);
