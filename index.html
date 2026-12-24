@@ -14294,7 +14294,7 @@ function rangerTrafficIntervene(){
     if(sp){ RANGER.carrier.position.copyFrom(sp); RANGER_A.post=null; } }
   RANGER.holder.setEnabled(true); RANGER_A.vis=true;
   if(typeof toast==="function") toast("\u{1F9E5} Hai bloccato il traffico: il Ranger arriva di corsa!");
-  npcWalkSeq(RANGER,[()=>player.position],2.3,rangerTrafficDone,"town",rangerRelease,
+  rangerWalk([()=>player.position],2.3,rangerTrafficDone,"town",rangerRelease,
     {speed:3.1,anim:"Run"});
 }
 /* quota del suolo REALE, con esito: _pedGroundY ripiega su 0 quando non trova
@@ -14352,7 +14352,7 @@ function startRangerAssist(){
   /* fuori citta' accorre DI CORSA: a passo di passeggio, a 22 m, sarebbero
      16 s di attesa in mezzo al nulla. Di corsa sono ~7 s. */
   const oob=(RANGER_A.mode==="oob");
-  npcWalkSeq(RANGER,[()=>player.position],2.3,openRangerDialog,"town",rangerRelease,
+  rangerWalk([()=>player.position],2.3,openRangerDialog,"town",rangerRelease,
     oob?{speed:3.1,anim:"Run"}:null);
 }
 /* =====================================================================
@@ -25893,7 +25893,7 @@ function parkRangerCome(b,night){
   const S=BSIT.S, t=(S.x-L.cx)*L.ax+(S.z-L.cz)*L.az, sd=t>0?1:-1;
   const spot=()=>{ const P=BSIT.S||player.position; return new BABYLON.Vector3(P.x+L.ax*sd*1.25+L.fx*0.35*(L.stand||1),0,P.z+L.az*sd*1.25+L.fz*0.35*(L.stand||1)); };
   toast("\u{1F9E5} Mr. Poole, the Town Ranger, is coming\u2026");
-  npcWalkSeq(RANGER,[spot],0.45,()=>{
+  rangerWalk([spot],0.45,()=>{
     if(BSIT.b!==b){ rangerRelease(); return; }
     PARKFUN.ranger={ at:performance.now(), idle:performance.now() };
     RANGER.__noPin=false; RANGER.play("Idle"); RANGER.watch=true;
@@ -40992,6 +40992,22 @@ function npcAskWay(npc,now){
       qSpeak(npc,"Sorry, could you move, please?");
       qToast("\u{1F64B} "+(npc.name||"Qualcuno")+": \u00ABCould you move, please?\u00BB \u00b7 Spostati, per favore: stai bloccando il passaggio.",5000); }
   }catch(e){} }
+/* 24 dic: la strada del Ranger: [punti] fino alla meta, o null se non c'e' (allora va dritto e, se non avanza, si ferma).
+   ppl: si scansano anche le persone ferme (solo dopo non essere riusciti ad avanzare) */
+function rangerPlan(p,t,ppl){
+  const D=Math.hypot(t.x-p.x,t.z-p.z), free=!blocked(t.x,t.z,0,true);
+  if(!ppl && free){ const n=Math.ceil(D/0.2); let ok=true;            // via libera: dritto, senza calcoli
+    for(let k=1;k<=n && ok;k++) ok=!blocked(p.x+(t.x-p.x)*k/n,p.z+(t.z-p.z)*k/n,0,true);
+    if(ok) return [{ x:t.x, z:t.z }]; }
+  let av=null; if(ppl) av=NPCS.filter(n=>n!==RANGER && n.area===area && n.carrier && Math.hypot(n.carrier.position.x-p.x,n.carrier.position.z-p.z)<8
+    && Math.hypot(n.carrier.position.x-t.x,n.carrier.position.z-t.z)>0.8).map(n=>{ const q=n.carrier.position; return { x0:q.x, x1:q.x, z0:q.z, z1:q.z }; });
+  let L=null; try{ L=npcPathFind(p.x,p.z,t.x,t.z,{ cell:D<40?0.25:0.5, pad:12, avoid:av }) || npcPathFind(p.x,p.z,t.x,t.z,{ cell:0.5, pad:40, avoid:av }); }catch(e){ L=null; }
+  if(!L) return null;
+  if(free){ if(L.length) L[L.length-1]={ x:t.x, z:t.z }; else L.push({ x:t.x, z:t.z }); }
+  return L.length?L:null; }
+/* TUTTE le camminate del Ranger passano di qui: gira attorno ad alberi, siepi, panchine ed edifici */
+function rangerWalk(targets,arrive,onDone,areaName,onAbort,opts){
+  npcWalkSeq(RANGER,targets,arrive,onDone,areaName,onAbort,Object.assign({ smart:true },opts||{})); }
 function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
   opts=opts||{};
   /* opts.anim permette di CORRERE invece di camminare (Hoodie_Character ha
@@ -41001,7 +41017,7 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
           :(npc.anims["Walk"]?"Walk":(npc.anims["Walking"]?"Walking":null));
   npc.watch=false; npc.__pwIdle=false; npc.__pwT=0;
   if(wn){ npc.__noPin=true; npc.play(wn); }
-  let i=0, stuckFrames=0, bestD=Infinity, gf=0, gy=npc.carrier.position.y, plan=null, planT=0, planGoal=null, planK=-1;
+  let i=0, stuckFrames=0, bestD=Infinity, gf=0, gy=npc.carrier.position.y, plan=null, planT=0, planGoal=null, planK=-1, still=0, re=0, idle=false;
   const outdoor=((areaName||"shop")==="town");
   const speed=(typeof NPC_WALK_SPEED!=="undefined"&&NPC_WALK_SPEED)||opts.speed||1.35;  // override nei test headless (1 fps)
   const obs=scene.onBeforeRenderObservable.add(()=>{
@@ -41013,6 +41029,20 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
       if(i>=targets.length){ scene.onBeforeRenderObservable.remove(obs);
         npc.__noPin=false; npc.play("Idle"); onDone(); }
       return; }
+    /* 24 dic (Giacomo: «il Town Ranger si incastra negli alberi, cammina a
+       vuoto»). opts.smart (rangerWalk): la strada attorno agli ostacoli si
+       calcola subito e fino in fondo, a maglia fine; si rifa' solo se la meta
+       si sposta o se non si avanza. Se la meta e' dentro un arredo (la
+       panchina) si arriva al punto libero piu' vicino. */
+    if(opts.smart){
+      const nowS=performance.now(), mv=planGoal?Math.hypot(planGoal.x-t.x,planGoal.z-t.z):1e9;
+      if(mv>1.5 || (mv>0.3 && nowS-planT>700) || still>0.6){
+        if(still>0.6) re++;
+        planT=nowS; planGoal={ x:t.x, z:t.z }; bestD=Infinity; still=0; plan=rangerPlan(p,t,re>0); }
+      if(plan){ while(plan.length>1 && Math.hypot(plan[0].x-p.x,plan[0].z-p.z)<0.06) plan.shift();
+        dx=plan[0].x-p.x; dz=plan[0].z-p.z; d=Math.max(0.001,Math.hypot(dx,dz)); }
+      if(re>3 || (plan && plan.length===1 && d<0.1)){ i=targets.length-1; scene.onBeforeRenderObservable.remove(obs);
+        npc.__noPin=false; npc.play("Idle"); if(re>3 && opts.onStuck) opts.onStuck(); else onDone(); return; } }
     /* v638 (opts.path): verso l'ULTIMA meta (tu, che ti muovi) si segue il
        percorso A*, rifatto ogni 1,5 s o quando ti sei spostato di 1,5 m */
     if(opts.path && i===(opts.pathAt!=null?opts.pathAt:targets.length-1) && d>1.2){   // 1 dic: pathAt = la tappa da raggiungere col percorso (di solito l'ultima)
@@ -41103,7 +41133,10 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
     const nx=p.x+ddx/d*st, nz=p.z+ddz/d*st, ox=p.x, oz=p.z;
     /* 7 dic: opts.unstick — chi parte DENTRO il margine di un arredo (il
        cliente al bancone) esce libero, invece di camminare sul posto */
-    if(opts.unstick && blocked(p.x,p.z,0,true)){
+    if(opts.smart){                                                 // la strada e' gia' libera: si tollera di sfiorare uno spigolo (16 cm del margine), mai di entrarci
+      const m=Math.max(0.16,solidPen(p.x,p.z,0,true)+1e-4), ok=(x,z)=>solidPen(x,z,0,true)<=m;
+      if(ok(nx,nz)){ p.x=nx; p.z=nz; } else if(ok(nx,p.z)) p.x=nx; else if(ok(p.x,nz)) p.z=nz; }
+    else if(opts.unstick && blocked(p.x,p.z,0,true)){
       /* 24 dic: esce libero, ma non PASSANDO dentro il bancone: se il passo lo porta piu' a fondo scivola lungo il bordo */
       const m=Math.max(0.24,solidPen(p.x,p.z,0,true)+1e-4), sX=solidPen(nx,nz,0,true)>m;
       if(sX && solidPen(p.x,nz,0,true)<=m && Math.abs(nz-p.z)>0.002) p.z=nz;
@@ -41181,6 +41214,11 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
     // fila di banchi, senza varco diretto). Se la distanza non migliora
     // per un tempo ragionevole, si rinuncia e si conclude comunque la
     // sequenza invece di restare incastrati per sempre.
+    /* 24 dic (opts.smart): chi non avanza non marcia sul posto; il tempo e' in secondi, non in fotogrammi */
+    if(opts.smart){
+      if(d<bestD-0.02){ bestD=d; still=0; } else still+=dt;
+      const id=still>0.2; if(id!==idle){ idle=id; npc.__noPin=!id; npc.play(id?"Idle":(wn||"Idle")); }
+      return; }
     if(d<bestD-0.03){ bestD=d; stuckFrames=0; }
     else if(++stuckFrames>(opts.stuckFrames||150)){
       scene.onBeforeRenderObservable.remove(obs);
@@ -69292,7 +69330,7 @@ function rangerScooterIntervene(wh){
   try{ toast("\u{1F9E5} Sei ancora sulla tavola dentro il ristorante: arriva il Ranger!",3600); }catch(e){}
   let done=false; const once=()=>{ if(done) return; done=true;
     if(rideIndoorWhere()!==wh || !RIDE.on) park(); else talk(); };   // uscito nel frattempo: park() annulla
-  npcWalkSeq(RANGER,[()=>player.position],2.0,once,inGT?GT_DEF.area:"town",once,{ speed:3.1, anim:"Run", path:true });
+  rangerWalk([()=>player.position],2.0,once,inGT?GT_DEF.area:"town",once,{ speed:3.1, anim:"Run" });
   setTimeout(once,20000);                            // rete di sicurezza: se la corsa si incastra fra i tavoli
 }
 /* R / bottone: a piedi -> skate -> monopattino -> a piedi (solo gli sbloccati) */
@@ -71294,7 +71332,7 @@ function fkRangerCome(){
     FK.rg={ idle:performance.now() };
     _fkRangerAsk();
   };
-  npcWalkSeq(RANGER,[spot],0.5,arrive,"town",()=>{
+  rangerWalk([spot],0.5,arrive,"town",()=>{
     /* il giro non riesce: compare li' accanto e chiede lo stesso */
     try{ const p=spot(); RANGER.carrier.position.x=p.x; RANGER.carrier.position.z=p.z; }catch(e){}
     arrive();
