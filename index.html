@@ -6876,8 +6876,8 @@ player.position.set(0,0,3);
 const VIEW={ beta:1.45, radius:7.0 };
 try{ const _v=JSON.parse(localStorage.getItem("et_view")||"null");
   if(_v && isFinite(_v.beta) && isFinite(_v.radius)){ VIEW.beta=_v.beta; VIEW.radius=_v.radius; } }catch(e){}
-function applyView(){ camera.beta=VIEW.beta; camera.radius=VIEW.radius; camWish=VIEW.radius; }
-function saveView(){ VIEW.beta=camera.beta; VIEW.radius=camera.radius;
+function applyView(){ camera.beta=VIEW.beta; camera.radius=VIEW.radius; camWish=VIEW.radius; try{ CAMG.snap(); }catch(e){} }
+function saveView(){ VIEW.beta=(CAMG.bW!=null?CAMG.bW:camera.beta); VIEW.radius=camWish;
   try{ localStorage.setItem("et_view", JSON.stringify(VIEW)); }catch(e){}
   toast("🎥 Default view saved ("+VIEW.radius.toFixed(1)+" m)"); }
 /* alpha iniziale = -PI/2, cioe' DIETRO il giocatore (che allo spawn guarda
@@ -6939,7 +6939,7 @@ let baseRadius=18;
    camera.radius puo' scendere sotto camWish solo TEMPORANEAMENTE, finche' un
    muro blocca davvero la visuale. */
 let camWish=VIEW.radius, _camApplied=-1;
-const _tmp=new BABYLON.Vector3(); const faded=[];
+const _tmp=new BABYLON.Vector3();
 const DOWN=new BABYLON.Vector3(0,-1,0); const _gTmp=new BABYLON.Vector3();
 
 const tapMark=BABYLON.MeshBuilder.CreateCylinder("tm",{diameter:1.4,height:.06,tessellation:22},scene);
@@ -63937,6 +63937,7 @@ function enterArea(target){
     POV.save.radius=baseRadius; POV.save.beta=camera.beta;
     camera.beta=Math.PI/2-0.10; camera.radius=POV.r; }
   else { camera.radius=baseRadius; camWish=baseRadius; }
+  CAMG.clear(); CAMG.snap();   // 24 dic: area nuova, visuale nuova
   setLabelsVisible(target);
   updateProximity();
 }
@@ -67265,7 +67266,7 @@ function povSet(on,silent){
     if((typeof SHOW!=="undefined" && SHOW.seated) || metroCinematic || (typeof FIN!=="undefined" && FIN.on)
        || (typeof SKY!=="undefined" && SKY.on) || (typeof AUTO!=="undefined" && (AUTO.on||(typeof BUS!=="undefined"&&(BUS.ride||TRN.ride||RVA.ride))))) return false;
     POV.save={ lr:camera.lowerRadiusLimit, ur:camera.upperRadiusLimit, lb:camera.lowerBetaLimit, ub:camera.upperBetaLimit,
-               radius:camWish, beta:camera.beta, fov:camera.fov, minZ:camera.minZ };
+               radius:camWish, beta:(CAMG.bW!=null?CAMG.bW:camera.beta), fov:camera.fov, minZ:camera.minZ };
     POV.on=true;
     camera.lowerRadiusLimit=POV.r; camera.upperRadiusLimit=POV.r; camera.radius=POV.r;
     POV.lean=0; POV.leanWish=0;
@@ -67278,7 +67279,7 @@ function povSet(on,silent){
     _povPlace();
     camera.layerMask=POV_CAM_MASK; _povHead(true);
     if(pipe && pipe.depthOfFieldEnabled) pipe.depthOfFieldEnabled=false;
-    faded.forEach(m=>{ m.visibility=1; }); faded.length=0;
+    CAMG.clear();
     moveTarget=null; pendingInteract=null; if(tapMark) tapMark.setEnabled(false);
   } else {
     POV.on=false;
@@ -67286,7 +67287,7 @@ function povSet(on,silent){
     camera.lowerRadiusLimit=S.lr; camera.upperRadiusLimit=S.ur;
     camera.lowerBetaLimit=S.lb; camera.upperBetaLimit=S.ub;
     camera.fov=S.fov; camera.minZ=S.minZ;
-    camera.beta=Math.max(S.lb,Math.min(S.ub,S.beta));
+    camera.beta=Math.max(S.lb,Math.min(S.ub,S.beta)); CAMG.snap();
     camera.radius=S.radius; camWish=S.radius; _camApplied=-1;
     camera.inertialAlphaOffset=0; camera.inertialBetaOffset=0; camera.inertialRadiusOffset=0;
     camera.layerMask=0x0FFFFFFF; _povHead(false);
@@ -72139,6 +72140,114 @@ function cloudsTick(cdt){
   for(const c of cloudList){ const q=c.position; q.x+=c.__drift*cdt;
     if(q.x-pp.x>200) q.x-=400*Math.ceil((q.x-pp.x-200)/400); else if(q.x-pp.x<-200) q.x+=400*Math.ceil((pp.x-q.x-200)/400);
     if(q.z-pp.z>200) q.z-=400*Math.ceil((q.z-pp.z-200)/400); else if(q.z-pp.z<-200) q.z+=400*Math.ceil((pp.z-q.z-200)/400); } }
+/* =====================================================================
+   24 dic 2026 — LA TELECAMERA NON SI FA PIU' COPRIRE (Giacomo: «ci sono
+   muri dietro, molte volte il muro copre l'alunno, ma anche il soffitto,
+   ad esempio dei soffitti bassi come nel café»). Modulo CAMG, tre passi:
+   1) MURI: cinque raggi (centro, lati, sopra, sotto) verso le mesh
+      __camBlock; il piu' corto decide quanto si avvicina la camera, anche
+      sotto il limite della rotella (CAMG.rMin). Lo zoom voluto (camWish)
+      torna da solo appena c'e' spazio.
+   2) SOFFITTI BASSI (tende, tettoie, pensiline): si guarda che cosa c'e'
+      sopra l'alunno e lungo la strada fino alla camera; se la camera
+      finirebbe dentro o sopra il telo, si abbassa e si avvicina. Betawish =
+      inclinazione voluta, torna da sola. Se l'alunno guarda apposta
+      dall'alto (correzione oltre CAMG.dBeta) non si forza: il tetto sfuma.
+      I soffitti dei locali che si spengono da soli (inxShell, travi del
+      Green Table, cinema) non contano: li' si guarda da sopra come prima.
+   3) SFUMATURA: raggi dal corpo (testa, spalle, busto, gambe) alla camera
+      contro QUALSIASI mesh ferma vicina, senza bisogno di segnarla. Se
+      coprono davvero, il pezzo intero (con la merce che ha sopra) sfuma.
+   COSTO: le mesh vicine si cercano ogni 0,25 s; un raggio o due per
+   fotogramma, a turno; ogni geometria e' divisa in blocchi da 64 triangoli
+   con la loro scatola (_cgGeo), cosi' un raggio ne prova poche decine.
+   m.__camSkip=true esclude una mesh da tutto.
+   ===================================================================== */
+const CAMG={ rMin:1.9, dBeta:0.45, roofR:5.2, bW:null, bA:null, low:null, up:null, rs:null, lw:0, L:[], S:[], tL:-1e9, px:1e9, pz:0, cx:0, cz:0, roof:null, tR:-1e9, P:[], k:0, act:new Map(), units:new Map(), on:false, tOff:0, tF:0, area:null,
+  snap(){ this.bW=null; this.bA=null; this.low=null; this.up=null; this.rs=null; this.roof=null; this.tL=this.tR=-1e9; this.P.length=0; this.on=false; },
+  clear(){ this.act.forEach(a=>_cgPut(a,a.v0)); this.act.clear(); this.units.clear(); this.P.length=0; this.on=false; } };
+const CG_BODY=[[0,1.55],[-0.20,1.18],[0.20,1.18],[0,1.30],[0,0.85],[-0.13,0.45],[0.13,0.45]];   // [di lato, altezza]: le prime quattro sono testa e spalle
+/* la camera puo' scendere sotto lowerRadiusLimit solo quando lo chiede il muro: il limite vero non si tocca (lo salvano e lo rimettono in tanti) */
+{ const f=camera._checkLimits; camera._checkLimits=function(){ const l=this.lowerRadiusLimit, u=this.upperBetaLimit; if(CAMG.low!=null && l!=null && CAMG.low<l) this.lowerRadiusLimit=CAMG.low; if(CAMG.up!=null && u!=null && CAMG.up>u && u>1.4 && u<1.5) this.upperBetaLimit=CAMG.up; f.call(this); this.lowerRadiusLimit=l; this.upperBetaLimit=u; }; }
+function _cgGeo(m){ const s=m.sourceMesh||m, g=s.geometry; if(!g) return null; const nv=g.getTotalVertices(); if(g.__cg && g.__cg.nv===nv) return g.__cg;
+  const P=s.getVerticesData("position"), I=s.getIndices(); if(!P || !I || !I.length) return (g.__cg={ nv, n:0 });
+  const T=(I.length/3)|0, n=Math.ceil(T/64), B=new Float32Array(n*6); for(let c=0;c<n;c++){ let a=1e9,b=1e9,d=1e9,e=-1e9,f=-1e9,h=-1e9; const z=Math.min(I.length,(c+1)*192); for(let i=c*192;i<z;i++){ const q=I[i]*3,x=P[q],y=P[q+1],w=P[q+2]; if(x<a)a=x; if(x>e)e=x; if(y<b)b=y; if(y>f)f=y; if(w<d)d=w; if(w>h)h=w; } B.set([a,b,d,e,f,h],c*6); }
+  return (g.__cg={ nv, n, P, I, B }); }
+function _cgBox(B,o,ox,oy,oz,ix,iy,iz){ let a=(B[o]-ox)*ix, c=(B[o+3]-ox)*ix, t0=a<c?a:c, t1=a<c?c:a; a=(B[o+1]-oy)*iy; c=(B[o+4]-oy)*iy; if(a>c){ const q=a; a=c; c=q; } if(a>t0) t0=a; if(c<t1) t1=c; a=(B[o+2]-oz)*iz; c=(B[o+5]-oz)*iz; if(a>c){ const q=a; a=c; c=q; } if(a>t0) t0=a; if(c<t1) t1=c; return t0<=t1 && t1>=0 && t0<=1; }
+const _cgI=new BABYLON.Matrix(), _cgA=new BABYLON.Vector3(), _cgB=new BABYLON.Vector3(), _cgT=new BABYLON.Matrix(), _cgW=new BABYLON.Matrix();
+/* segmento o->e contro una mesh: frazione 0..1 del primo urto (2 = niente). Conta solo le facce che si vedono dalla fine `e` (dalla camera), o dall'inizio con fromO */
+function _cgSeg(m,o,e,fromO){ const G=_cgGeo(m); if(!G || !G.n) return 2; const w=m.computeWorldMatrix();
+  if(m.hasThinInstances && !m.isAnInstance){ let b=2; const L=m.thinInstanceGetWorldMatrices(); for(let i=0;i<L.length;i++){ L[i].multiplyToRef(w,_cgT); const t=_cgLoc(m,G,_cgT,o,e,fromO); if(t<b) b=t; } return b; }
+  return _cgLoc(m,G,w,o,e,fromO); }
+function _cgLoc(m,G,w,o,e,fromO){ w.invertToRef(_cgI); BABYLON.Vector3.TransformCoordinatesToRef(o,_cgI,_cgA); BABYLON.Vector3.TransformCoordinatesToRef(e,_cgI,_cgB);
+  const ox=_cgA.x,oy=_cgA.y,oz=_cgA.z,dx=_cgB.x-ox,dy=_cgB.y-oy,dz=_cgB.z-oz,ix=1/(dx||1e-9),iy=1/(dy||1e-9),iz=1/(dz||1e-9),P=G.P,I=G.I,B=G.B; let best=2;
+  const mt=m.material; let cull=0; if(mt && mt.backFaceCulling){ cull=(mt.sideOrientation!=null?mt.sideOrientation:m.sideOrientation)===0?-1:1; if(fromO) cull=-cull; }
+  for(let c=0;c<G.n;c++){ if(!_cgBox(B,c*6,ox,oy,oz,ix,iy,iz)) continue; const z=Math.min(I.length,(c+1)*192);
+    for(let i=c*192;i<z;i+=3){ const a=I[i]*3,b=I[i+1]*3,d=I[i+2]*3,ax=P[a],ay=P[a+1],az=P[a+2],ux=P[b]-ax,uy=P[b+1]-ay,uz=P[b+2]-az,vx=P[d]-ax,vy=P[d+1]-ay,vz=P[d+2]-az;
+      const px=dy*vz-dz*vy,py=dz*vx-dx*vz,pz=dx*vy-dy*vx,q=ux*px+uy*py+uz*pz; if(q<1e-12 && q>-1e-12) continue; if(q*cull<0) continue;
+      const f=1/q,tx=ox-ax,ty=oy-ay,tz=oz-az,u=(tx*px+ty*py+tz*pz)*f; if(u<0||u>1) continue; const qx=ty*uz-tz*uy,qy=tz*ux-tx*uz,qz=tx*uy-ty*ux,v=(dx*qx+dy*qy+dz*qz)*f; if(v<0||u+v>1) continue;
+      const t=(vx*qx+vy*qy+vz*qz)*f; if(t>0 && t<best && t<=1) best=t; } }
+  return best; }
+const CG_NO=/^(sky|cloud|rain|h7sh|csh|tm$|anc$|gif_)|halo|glow|_AO|shadow/i;
+/* cambia di rado: si guarda una volta per mesh. false = mai (persone, vetri, insegne sottili, cose invisibili) */
+function _cgMesh(m){ if(m.__ground===true || m.__cinFloor===true || m.__camSkip===true || m.skeleton || !m.isVisible&&!m.__cgH || m.isDisposed() || CG_NO.test(m.name||"")) return false; if(!(m.getTotalVertices && m.getTotalVertices()>0)) return false;
+  const t=m.material; if(!t || t.alpha<0.6 || t.disableColorWrite || (m.visibility<0.6 && !m.__cgF)) return false; return true; }
+function _cgScan(wish){ const T=player.position, C=camera.position, R=Math.max(wish,3)+2.5, out=CAMG.L, sm=CAMG.S, ins=area!=="town"; out.length=0; sm.length=0; const av=avatarRoot, S=scene.meshes;
+  for(let i=0;i<S.length;i++){ const m=S[i]; let x,y,z,r; if(m.__oS===true && _octFast){ x=m.__oX; y=m.__oY; z=m.__oZ; r=m.__oR; } else { const b=m.getBoundingInfo().boundingSphere, c=b.centerWorld; x=c.x; y=c.y; z=c.z; r=b.radiusWorld; }
+    if(r<0.16 && !(ins && r>0)) continue; x-=T.x; y-=T.y+1; z-=T.z; if(m.__occluder!==true && (m.hasThinInstances || r>25)) continue; if(m.hasThinInstances) r+=60; const d=R+r; if(x*x+y*y+z*z>d*d) continue; if(r>260 || !_cgMesh(m)) continue; if(!m.isEnabled()) continue;
+    let q=m.parent, me=false; while(q){ if(q===player || q===av){ me=true; break; } q=q.parent; } if(me) continue; if(r<0.16){ sm.push(m); continue; } if((r>1.8 && _cgScatter(m))) continue; out.push(m); }
+  CAMG.px=T.x; CAMG.pz=T.z; CAMG.cx=C.x; CAMG.cz=C.z; }
+/* pezzi piccoli sparsi per tutto un locale e fusi in una mesh sola per materiale (tazze, vasi, bottiglie del café): sfumando
+   sparirebbe mezza macchina del caffe' dall'altra parte. Se non sono segnati (__occluder o __dress) si lasciano stare. */
+function _cgTop(m){ const top=n=>!n || n===townRoot || n===homeRoot || n===cinemaRoot || n===subwayRoot || n.__inxR===true || !n.parent; let q=m; while(q.parent && !top(q.parent)) q=q.parent; return q; }
+function _cgWide(q){ const b=q.getHierarchyBoundingVectors(true); return Math.max(b.max.x-b.min.x,b.max.z-b.min.z)>=9; }
+function _cgScatter(m){ if(m.__cgSc===undefined){ if(m.__occluder===true || m.__dress) m.__cgSc=false; else { const q=_cgTop(m); m.__cgSc=q!==m && _cgWide(q); } } return m.__cgSc; }
+function _cgNear(m,o,e){ const s=m.getBoundingInfo().boundingSphere; if(m.hasThinInstances) return true; const c=s.centerWorld, dx=e.x-o.x,dy=e.y-o.y,dz=e.z-o.z,l=dx*dx+dy*dy+dz*dz||1; let t=((c.x-o.x)*dx+(c.y-o.y)*dy+(c.z-o.z)*dz)/l; t=t<0?0:t>1?1:t; const x=o.x+dx*t-c.x,y=o.y+dy*t-c.y,z=o.z+dz*t-c.z,r=s.radiusWorld*1.01+0.02; return x*x+y*y+z*z<=r*r; }
+/* ---- 1) muri: distanza massima nella direzione della camera ---- */
+const _cgO=new BABYLON.Vector3(), _cgE=new BABYLON.Vector3();
+function cgWall(tg,al,be,wish){ const sb=Math.sin(be), dx=Math.cos(al)*sb, dy=Math.cos(be), dz=Math.sin(al)*sb, rx=-Math.sin(al), rz=Math.cos(al), L=_pvLista("__camBlock"); let cap=wish; const len=wish+0.8; _cgO.copyFrom(tg);
+  for(let k=0;k<5;k++){ const s=k===1?0.42:k===2?-0.42:0, u=k===3?0.30:k===4?-0.25:0; _cgE.set(tg.x+dx*len+rx*s,tg.y+dy*len+u,tg.z+dz*len+rz*s);
+    for(let i=0;i<L.length;i++){ const m=L[i]; if(m.__camBlock!==true || m.isDisposed() || !m.isEnabled() || !_cgNear(m,_cgO,_cgE)) continue; const t=_cgSegAny(m,_cgO,_cgE); if(t<=1){ const c=t*len-(k?0.45:0.6); if(c<cap) cap=c; } } }
+  return Math.max(Math.min(CAMG.rMin,wish),cap); }
+function _cgSegAny(m,o,e){ const t=_cgSeg(m,o,e), u=m.material&&m.material.backFaceCulling?_cgSeg(m,o,e,true):2; return t<u?t:u; }
+/* ---- 2) tetti: quota del telo sopra l'alunno e lungo la strada ---- */
+const CG_NOROOF=/tree|leaf|^str_|^xm|cable|cavo/i;   // una chioma non e' un soffitto: sfuma e basta
+function _cgRoofs(P,al,R){ const o=[]; const dx=Math.cos(al), dz=Math.sin(al); let any=false; for(let k=0;k<=5;k++){ const d=k*R/5; _cgO.set(P.x+dx*d,P.y+1.75,P.z+dz*d); _cgE.set(_cgO.x,P.y+4.6,_cgO.z); let y=1e9; for(let i=0;i<CAMG.L.length;i++){ const m=CAMG.L[i]; if(_cgAuto(m) || CG_NOROOF.test(m.name) || !m.isEnabled() || !_cgNear(m,_cgO,_cgE)) continue; if(m.getBoundingInfo().boundingSphere.radiusWorld<0.9) continue; const t=_cgSegAny(m,_cgO,_cgE); if(t<=1){ const h=1.75+t*2.85; if(h<y) y=h; } } if(k<2 && y<9) any=true; o.push([d,y]); if(k===1 && !any) return null; } return o; }
+function _cgAuto(m){ if(m.__cgAu===undefined){ let q=m, a=false; while(q){ if(/^(giwp|gtC)/.test(q.name||"")){ a=true; break; } q=q.parent; } m.__cgAu=a; } return m.__cgAu; }
+/* dato il telo, inclinazione e distanza che tengono la camera sotto */
+function cgRoof(rf,be,r){ if(!rf) return null; let y0=Math.min(rf[0][1],rf[1][1]), ty=2, b=be; const rr=Math.min(r,CAMG.roofR); if(y0<2.45) ty=Math.max(1.5,y0-0.45);
+  for(const q of rf){ if(q[1]>9 || q[0]>rr+0.4) continue; const h=q[1]-0.32-ty, c=Math.atan2(Math.max(0.6,q[0]),Math.max(0.02,h)); if(b<c) b=c; }
+  if(b-be>CAMG.dBeta) return null; if(b===be && r<=CAMG.roofR) return null; return { b:Math.min(b,1.55), r:(b>be+0.01)?rr:r, ty }; }
+/* ---- 3) chi copre: elenco delle mesh fra il punto k del corpo e la camera ---- */
+function _cgPoint(k,P,cam){ const q=CG_BODY[k], l=Math.hypot(cam.x-P.x,cam.z-P.z)||1, rx=(cam.z-P.z)/l, rz=-(cam.x-P.x)/l; _cgO.set(P.x+rx*q[0],P.y+q[1]*(1-CAMG.lw/1.7),P.z+rz*q[0]); _cgE.copyFrom(cam); const D=BABYLON.Vector3.Distance(_cgO,_cgE); if(D<0.8) return null; const s=0.28/D; _cgO.x+=(_cgE.x-_cgO.x)*s; _cgO.y+=(_cgE.y-_cgO.y)*s; _cgO.z+=(_cgE.z-_cgO.z)*s;
+  { const n=Math.min(0.6,camera.minZ*0.95/D); _cgE.x+=(_cgO.x-_cgE.x)*n; _cgE.y+=(_cgO.y-_cgE.y)*n; _cgE.z+=(_cgO.z-_cgE.z)*n; }   // piu' vicino di minZ non si disegna: non copre
+  let h=null; for(let i=0;i<CAMG.L.length;i++){ const m=CAMG.L[i]; if(!_cgNear(m,_cgO,_cgE) || m.isDisposed() || !m.isEnabled() || !(m.isVisible||m.__cgH)) continue; if(_cgSeg(m,_cgO,_cgE)<=1) (h||(h=[])).push(m); } return h; }
+function _cgWants(P,su){ let up=0, n=0; for(let k=0;k<7;k++) if(P[k]){ n++; if(k<4) up++; } return up>=2 || (!su && up>=1 && n>=3); /* solo le gambe dietro un bancone: normale, non si sfuma */ }
+/* il pezzo intero a cui appartiene la mesh, con la merce che ha sopra (solo nei locali) */
+function _cgUnit(m){ const now=performance.now(); let U=CAMG.units.get(m); if(U && now-U.t<4000) return U.l; let l, dv=0.22; const D=m.__dress;
+  if(D && !D.isDisposed()){ l=D.getChildMeshes(); if(l.indexOf(m)<0) l.push(m); dv=D.__dv||dv; }
+  else { const q=_cgTop(m); l=[m]; if(q!==m && !(q.parent==null)){ const c=q.getChildMeshes(); if(c.length<=90){ const b=q.getHierarchyBoundingVectors(true); if(Math.max(b.max.x-b.min.x,b.max.z-b.min.z)<9){ l=c;
+        if(area!=="town"){ dv=0.16; const e=0.12; const own=new Set(c); for(const o of CAMG.L.concat(CAMG.S)){ if(own.has(o)) continue; const s=o.getBoundingInfo().boundingBox, a=s.minimumWorld, z=s.maximumWorld; if(a.x>b.min.x-e && z.x<b.max.x+e && a.z>b.min.z-e && z.z<b.max.z+e && a.y>b.min.y-0.05 && z.y<b.max.y+0.6) l.push(o); } } } } } }
+  l=l.filter(o=>o.getTotalVertices && o.getTotalVertices()>0 && o.__ground!==true && !o.skeleton); CAMG.units.set(m,{ t:now, l, dv }); l.__dv=dv; return l; }
+/* un'istanza non ha una trasparenza sua: al suo posto sfuma una copia che usa la stessa geometria */
+function _cgPut(a,v){ const m=a.m; if(m.isDisposed()){ if(a.g){ a.g.dispose(false,false); a.g=null; } return; } if(!m.isAnInstance){ m.visibility=v; m.__cgF=v<a.v0; return; }
+  if(v>=a.v0){ m.isVisible=true; m.__cgH=false; if(a.g){ a.g.dispose(false,false); a.g=null; } return; }
+  if(!a.g){ const g=a.g=new BABYLON.Mesh("cgGhost",scene); m.sourceMesh.geometry.applyToMesh(g); g.material=m.material; g.parent=m.parent; g.position.copyFrom(m.position); g.scaling.copyFrom(m.scaling); if(m.rotationQuaternion) g.rotationQuaternion=m.rotationQuaternion.clone(); else g.rotation.copyFrom(m.rotation); g.layerMask=m.layerMask; g.isPickable=false; g.__camSkip=true; g.__npcCast=false; m.isVisible=false; m.__cgH=true; }
+  a.g.visibility=v; }
+function cgFade(P,cam,dt,su){ CAMG.tF=performance.now(); const n=Math.max(1,Math.min(7,Math.round(dt*90))); for(let i=0;i<n;i++){ CAMG.k=(CAMG.k+1)%7; CAMG.P[CAMG.k]=_cgPoint(CAMG.k,P,cam); }
+  const w=_cgWants(CAMG.P,su); if(w){ CAMG.on=true; CAMG.tOff=0; } else if((CAMG.tOff+=dt)>0.30) CAMG.on=false; const now=performance.now();
+  if(CAMG.on) for(let k=0;k<7;k++){ const h=CAMG.P[k]; if(h) for(const m of h){ const U=_cgUnit(m); for(const o of U){ let a=CAMG.act.get(o); if(!a) CAMG.act.set(o,a={ m:o, v0:o.visibility, v:o.visibility, g:null, t:0, dv:U.__dv }); a.t=now; } } }
+  CAMG.act.forEach((a,m)=>{ const hold=CAMG.on && now-a.t<350, goal=hold?Math.min(a.v0,a.dv):a.v0, s=dt/0.18; if(a.v===goal){ if(!hold){ _cgPut(a,a.v0); CAMG.act.delete(m); } else if(!m.isAnInstance && m.visibility!==goal) m.visibility=goal; return; } a.v=a.v<goal?Math.min(goal,a.v+s):Math.max(goal,a.v-s); _cgPut(a,a.v); }); }
+/* se il gioco passa ad altro (auto, scena finale, mappa) niente deve restare trasparente */
+scene.onBeforeRenderObservable.add(()=>{ if(CAMG.act.size && performance.now()-CAMG.tF>600){ CAMG.clear(); CAMG.snap(); } });
+/* prima di puntare la camera: aggiorna le mesh vicine e il tetto; torna l'altezza a cui mirare */
+function cgBegin(){ const now=performance.now(), T=player.position; if(CAMG.area!==area){ CAMG.area=area; CAMG.clear(); CAMG.snap(); }
+  if(now-CAMG.tL>250 || Math.abs(T.x-CAMG.px)+Math.abs(T.z-CAMG.pz)>1.5){ CAMG.tL=now; _cgScan(Math.max(camWish,camera.radius)); }
+  if(now-CAMG.tR>110){ CAMG.tR=now; CAMG.roof=_cgRoofs(T,camera.alpha,Math.min(camWish,CAMG.roofR)); }
+  /* inclinazione voluta: quello che l'alunno (o il gioco) ha mosso dall'ultimo fotogramma */
+  const b=camera.beta; if(CAMG.bW==null || CAMG.bA==null) CAMG.bW=b; else { const d=b-CAMG.bA; if(Math.abs(d)>0.25) CAMG.bW=b; else if(Math.abs(d)>0.0004) CAMG.bW=Math.max(camera.lowerBetaLimit,Math.min(camera.upperBetaLimit,CAMG.bW+d)); }
+  CAMG.rs=cgRoof(CAMG.roof,CAMG.bW,camWish); CAMG.lw=mvLow(); return Math.min(CAMG.rs?CAMG.rs.ty:2,2-CAMG.lw); }   // abbassati o seduti per terra si mira piu' in basso (modulo MV)
+function cgBeta(dt){ const g=CAMG.rs?CAMG.rs.b:CAMG.bW, b=camera.beta, d=g-b; CAMG.up=(CAMG.rs||b>camera.upperBetaLimit)?Math.max(g,b):null; if(Math.abs(d)>0.0006){ camera.beta=Math.abs(d)<0.004?g:b+d*Math.min(1,dt*(CAMG.rs?6:3)); } CAMG.bA=camera.beta; }
 scene.registerBeforeRender(()=>{
   if(!started) return;
   if(typeof loginPending!=="undefined" && loginPending){ updateDayNight(engine.getDeltaTime()/1000); return; }
@@ -72342,63 +72451,31 @@ scene.registerBeforeRender(()=>{
     let d=((ta-camera.alpha+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI; camera.alpha+=d*0.09; }
   // mira un po' sopra il giocatore → l'avatar sta più in basso e centrato
   if(POV.on) povTick();                // prima persona: la camera sta sugli occhi, senza ritardo
-  else { _tmp.copyFrom(player.position); if(cjCamOn()){ _tmp.y+=CJ_CAM.ty; _tmp.x+=CJ_CAM.tx; } else _tmp.y+=2.0-mvLow();
+  else { const _cy=cgBegin(); _tmp.copyFrom(player.position); if(cjCamOn()){ _tmp.y+=CJ_CAM.ty; _tmp.x+=CJ_CAM.tx; } else _tmp.y+=_cy;
     BABYLON.Vector3.LerpToRef(camera.target,_tmp,0.15,camera.target); }
   // tilt-shift: messa a fuoco sull'avatar (effetto "modellino")
   if(pipe && pipe.depthOfFieldEnabled){ pipe.depthOfField.focusDistance=BABYLON.Vector3.Distance(camera.position,camera.target)*1000; }
-  // COLLISIONE TELECAMERA: impedisce di attraversare muri/edifici dietro di essa.
-  // Raggio dal giocatore verso la posizione attuale della telecamera: se un
-  // occluder e' piu' vicino del raggio desiderato, accorcio camera.radius
-  // (si applica al frame successivo, impercettibile). Margine 0.6 per non
-  // "toccare" la superficie.
-  if(!POV.on){ /* 1) rotella/pinch (o cambio area) hanno mosso il raggio? quella e' la
-          nuova volonta' del giocatore: aggiorno camWish. */
-    if(_camApplied>=0 && Math.abs(camera.radius-_camApplied)>0.02) camWish=camera.radius;
+  // COLLISIONE TELECAMERA (24 dic 2026: vedi il modulo CAMG): muri, soffitti bassi, e chi resta davanti sfuma.
+  if(!POV.on){ const _cj=cjCamOn(), _dt=Math.min(0.1,engine.getDeltaTime()/1000);
+    /* 1) rotella/pinch (o cambio area) hanno mosso il raggio? quella e' la
+          nuova volonta' del giocatore: aggiorno camWish. Se in quel momento un
+          muro teneva la camera vicina, la rotella vale in proporzione. */
+    if(_camApplied>=0 && Math.abs(camera.radius-_camApplied)>0.02){ if(camWish!==camera.radius) camWish=(_camApplied<camWish-0.2)?camWish*camera.radius/_camApplied:camera.radius; }
     camWish=Math.min(camera.upperRadiusLimit,Math.max(camera.lowerRadiusLimit,camWish));
-    /* 2) il muro impone solo un TETTO temporaneo. Il raggio di prova viene
-          lanciato lungo camWish (non lungo la distanza corrente): appena il
-          muro non c'e' piu' il tetto risale, e non si innesca l'oscillazione
-          "accorcio -> non vedo piu' il muro -> allungo -> lo rivedo". */
-    let cap=camWish;
-    const camDir=camera.position.subtract(camera.target); const camDist=camDir.length();
-    if(camDist>0.5){ camDir.scaleInPlace(1/camDist);
-      const camRay=new BABYLON.Ray(camera.target,camDir,camWish+1.0);
-      const camHit=pickRaggio(camRay,"__camBlock",false);
-      if(camHit && camHit.hit) cap=Math.min(cap,camHit.distance-0.6); }
-    cap=Math.max(camera.lowerRadiusLimit,cap);
-    /* 3) interpolazione ASIMMETRICA con isteresi di 0.15: rientro rapido (non
-          si attraversa il muro), ritorno morbido. Prima il raggio veniva
-          assegnato di colpo e non tornava MAI indietro: erano gli "scatti
-          improvvisi" di prospettiva ravvicinata, che rimanevano anche dopo
-          essersi allontanati dall'edificio. Nota storica: qui c'era anche un
-          sollevamento automatico di camera.beta nei vicoli stretti, rimosso
-          perche' cambiava l'inclinazione scelta dal giocatore. */
+    /* 2) muro e tetto impongono solo un TETTO temporaneo, calcolato lungo
+          camWish (non lungo la distanza corrente): appena il muro non c'e'
+          piu' il raggio risale, senza oscillare. */
+    let cap=(!_cj && CAMG.rs)?CAMG.rs.r:camWish;
+    if(!_cj) cgBeta(_dt); else { CAMG.bW=CAMG.bA=null; CAMG.up=null; }
+    cap=Math.min(cap,cgWall(camera.target,camera.alpha,camera.beta,cap));
+    /* 3) rientro rapido (non si attraversa il muro), ritorno morbido, con
+          isteresi di 0.15. */
     const _cur=camera.radius;
-    if(cap<_cur-0.15)      camera.radius=_cur+(cap-_cur)*0.35;
-    else if(cap>_cur+0.15) camera.radius=_cur+(cap-_cur)*0.07;
-    _camApplied=camera.radius; }
-  // (RIMOSSO il "controllo di prossimità" extra: accorciava il raggio della
-  //  camera anche solo perche' un edificio era vicino alla posizione XZ della
-  //  camera, pure SENZA che nulla bloccasse davvero la visuale (nessun
-  //  occlusore sul raggio target->camera sopra). Risultato: zoom-in
-  //  indesiderati anche in spazi aperti vicino a un angolo di edificio.
-  //  Ora l'unico accorciamento automatico e' quello via raycast sopra, che
-  //  scatta SOLO se c'e' davvero un muro a bloccare la visuale tra il
-  //  giocatore e la camera: cosi' lo zoom scelto dal giocatore resta stabile.
-  // dissolvi gli ostacoli tra camera e avatar: l'avatar resta visibile E sempre della stessa dimensione
-  faded.forEach(m=>{ m.visibility=1; }); faded.length=0;
-  const dir=camera.target.subtract(camera.position); const dist=dir.length();
-  if(dist>1.2 && !POV.on){ dir.scaleInPlace(1/dist);
-    const ray=new BABYLON.Ray(camera.position,dir,dist-1.0);
-    const hits=pickRaggio(ray,"__occluder",true);
-    if(hits) for(const h of hits){ const m=h.pickedMesh; if(m){ const fv=(m.__dress&&m.__dress.__dv)||0.22; m.visibility=fv; faded.push(m);   // 24 dic: __dv = quanto sfuma il gruppo (tettoia del diner: tanti strati sovrapposti)
-      /* v559 (Giacomo, 15 nov: «tendine sospese in aria su alcuni palazzi»):
-         il palazzo si dissolveva, ma la frangia della tenda e i vetri accesi
-         di notte — che non sono «occlusori», il raggio non li cerca —
-         restavano pieni, appesi nel vuoto. Ora il vestito del palazzo segue
-         il palazzo. */
-      const D=m.__dress; if(D && !D.isDisposed()){ const ds=D.__dm||(D.__dm=D.getChildMeshes());
-        for(let k=0;k<ds.length;k++){ const d=ds[k]; if(d.visibility!==fv){ d.visibility=fv; faded.push(d); } } } } } }
+    if(cap<_cur-0.15)      camera.radius=_cur+(cap-_cur)*(1-Math.exp(-_dt*26));
+    else if(cap>_cur+0.15) camera.radius=_cur+(cap-_cur)*(1-Math.exp(-_dt*4.4));
+    _camApplied=camera.radius; CAMG.low=camera.radius<camera.lowerRadiusLimit?camera.radius:null;
+    /* 4) chi copre ancora l'alunno sfuma (e torna pieno in 0,2 s) */
+    cgFade(player.position,camera.position,_dt,_cj); }   // barista: dietro il banco le gambe sono sempre coperte, contano testa e spalle
   updateProximity(); updateLabelProximity();
   if(typeof updateNPCs==="function") updateNPCs();
   updatePlayerFacing(!(kbMove||tgtMove));
