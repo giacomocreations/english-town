@@ -8449,8 +8449,8 @@ function blocked(x,z,ramps,npc){ const PR=AREA_PLAYER_R[area]||PLAYER_R, R2=PR*P
    metri il cerchio dell'avatar affonda nel solido piu' vicino (0 = libero).
    Serve a move(): chi e' GIA' dentro un solido non deve restare murato, puo'
    fare i passi che lo portano fuori (vedi move). */
-function solidPen(x,z,ramps){ const PR=AREA_PLAYER_R[area]||PLAYER_R; let pen=0;
-  for(let i=0;i<solids.length;i++){ const s=solids[i]; if(s.area!==area) continue;
+function solidPen(x,z,ramps,npc){ const PR=AREA_PLAYER_R[area]||PLAYER_R; let pen=0;
+  for(let i=0;i<solids.length;i++){ const s=solids[i]; if(s.area!==area || (npc && s.playerOnly)) continue;
     if(ramps && s.skRamp && (ramps===2 || !s.skRail)) continue;
     if(!(x>s.x0-PR && x<s.x1+PR && z>s.z0-PR && z<s.z1+PR)) continue;
     const dx=(x<s.x0)?(s.x0-x):((x>s.x1)?(x-s.x1):0);
@@ -40546,7 +40546,12 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
     const nx=p.x+ddx/d*st, nz=p.z+ddz/d*st, ox=p.x, oz=p.z;
     /* 7 dic: opts.unstick — chi parte DENTRO il margine di un arredo (il
        cliente al bancone) esce libero, invece di camminare sul posto */
-    if(opts.unstick && blocked(p.x,p.z,0,true)){ p.x=nx; p.z=nz; }
+    if(opts.unstick && blocked(p.x,p.z,0,true)){
+      /* 24 dic: esce libero, ma non PASSANDO dentro il bancone: se il passo lo porta piu' a fondo scivola lungo il bordo */
+      const m=Math.max(0.24,solidPen(p.x,p.z,0,true)+1e-4), sX=solidPen(nx,nz,0,true)>m;
+      if(sX && solidPen(p.x,nz,0,true)<=m && Math.abs(nz-p.z)>0.002) p.z=nz;
+      else if(sX && solidPen(nx,p.z,0,true)<=m && Math.abs(nx-p.x)>0.002) p.x=nx;
+      else { p.x=nx; p.z=nz; } }
     else
     // COLLISIONE: l'NPC non deve attraversare l'arredo (stessi solids[] del
     // giocatore, via blocked()). Se il passo diretto e' bloccato, prova a
@@ -83623,7 +83628,9 @@ function jobCustDone(){
    cliente si avvicina al bancone dove c'e' il POS e mette la mano sopra»
    · la panca: «procedi con tutto, anche borse e panca»).
    ===================================================================== */
-const JOB_POS_SPOT={ x:3.85, z:1.70 }, JOB_POS_UP={ x:4.18, z:1.70 }, JOB_POS_READER={ x:4.39, z:1.44 }, JOB_BENCH_SEAT={ x:-3.30, z:-1.70, y:0.51 };
+/* 24 dic (Giacomo: «un npc pagando e' entrato dentro il counter»): posUp era x 4,18, a 13 cm dal piano, con la pancia dentro il
+   bancone. Ora e' il punto della fila normale (qNpcPay): di fronte al lettore, 45 cm prima */
+const JOB_POS_SPOT={ x:3.85, z:1.70 }, JOB_POS_UP={ x:3.94, z:1.44 }, JOB_POS_READER={ x:4.39, z:1.44 }, JOB_BENCH_SEAT={ x:-3.30, z:-1.70, y:0.51 };
 /* l'uscita: col percorso fin davanti alla porta, poi gli ultimi passi
    CAMMINANDO dritto fino alla porta (li' il percorso non arriva: e' muro),
    e solo li' sparisce */
@@ -117738,6 +117745,11 @@ var AVD={ on:true, L:[], me:{ x:0,z:0,vx:0,vz:0,bx:null,bz:0,ox:0,oz:0,put:false
 function _avX(n){ const a=n.__av; return a&&!a.put?a.ox:0; }
 function _avZ(n){ const a=n.__av; return a&&!a.put?a.oz:0; }
 function crowdUndo(){ AVD.L.forEach(q=>{ const a=q.a; if(!a.put) return; a.put=false; const p=q.p; if(Math.abs(p.x-a.px)<1e-4 && Math.abs(p.z-a.pz)<1e-4){ p.x-=a.ox; p.z-=a.oz; } }); }
+/* 24 dic 2026 (Giacomo: «un npc pagando e' entrato dentro il counter»): chi e' gia' accosto a un arredo (alla cassa, a 40 cm dal
+   bancone) veniva scansato senza guardare se di la' c'era il bancone. Lo scarto si accorcia fin dove il corpo resta ad almeno
+   30 cm dall'arredo, o non piu' vicino di dove lo porta il suo percorso. */
+function avdFit(q,a){ const m=Math.max(0.24,solidPen(q.x,q.z,0,true)+0.01), ok=f=>solidPen(q.x+a.ox*f,q.z+a.oz*f,0,true)<=m;
+  if(ok(1)) return; let lo=0, hi=1; for(let i=0;i<5;i++){ const f=(lo+hi)/2; if(ok(f)) lo=f; else hi=f; } a.ox*=lo; a.oz*=lo; }
 function crowdTick(){
   if(!AVD.on || typeof started==="undefined" || !started) return; crowdUndo();
   const dt=Math.min(0.1,Math.max(0.004,engine.getDeltaTime()/1000)), P=player.position, L=AVD.L=[], ride=typeof BUS!=="undefined" && (BUS.ride||TRN.ride); if(ride) return;
@@ -117758,6 +117770,7 @@ function crowdTick(){
     if(a.g){ if(seat || (performance.now()-a.gt>300 && Math.hypot(q.x-P.x,q.z-P.z)>0.85 && !(a.gb && (a.gb.g || Math.hypot(a.gb.ox,a.gb.oz)>0.25)))) a.g=a.gb=null; else { tx=a.g.x; tz=a.g.z; } }      // si e' fatto da parte per te (crowdPush): torna al suo posto quando sei passato
     a.tx=tx; a.tz=tz; }
   for(let i=0;i<L.length;i++){ const q=L[i], a=q.a; if(q===mine && !auto) continue; const ex=a.tx-a.ox, ez=a.tz-a.oz, e=Math.hypot(ex,ez), st=(a.g?2.2:a.tx||a.tz?1.5:0.7)*dt; if(q.n && (a.g||a.gw)) crowdStepAnim(q.n,a,e>0.03); if(e>st){ a.ox+=ex/e*st; a.oz+=ez/e*st; } else { a.ox=a.tx; a.oz=a.tz; }
+    if((a.ox||a.oz) && q.n) avdFit(q,a);
     if(a.ox||a.oz){ q.p.x+=a.ox; q.p.z+=a.oz; a.px=q.p.x; a.pz=q.p.z; a.put=true; } } }
 /* 23 dic 2026 (Giacomo: «nelle file ai locali se puoi andare via ma hai gente dietro, come li "tocchi" si spostano leggermente
    per farti passare»). move() dice qui verso dove spingi: chi e' in una fila (café, negozi, Market, cinema, ingresso del diner
