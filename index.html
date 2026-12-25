@@ -8586,13 +8586,13 @@ scene.onBeforeRenderObservable.add(()=>{
 const PG_DIST={ basso:70, medio:110, alto:170, max:170 };
 /* da quanti metri un pezzo del personaggio e' piu' piccolo di un paio di pixel */
 function _npLim(m){ const n=m.name; return /^(coatBtn|coatFlap|coatZip|eyelid)/.test(n)?(qLevel==="basso"?14:32):/^acc/.test(n)?(qLevel==="basso"?45:85):1e9; }
-let _pgOn=true, _pgN=-1; const _pgMesh=new Map(), _pgC=new BABYLON.Vector3();
+let _pgOn=true, _pgN=-1, _pgT=0; const _pgMesh=new Map(), _pgC=new BABYLON.Vector3();
 function _pgMostra(ms,vis){ for(let i=0;i<ms.length;i++){ const m=ms[i];
   if(vis){ if(m.__pgMask!==undefined){ m.layerMask=m.__pgMask; m.__pgMask=undefined; } }
   else if(m.__pgMask===undefined){ m.__pgMask=m.layerMask; m.layerMask=0; } } }
 function taglioPersonaggi(){
   let L; try{ L=NPCS; }catch(e){ return; }
-  if(scene.meshes.length!==_pgN){ _pgN=scene.meshes.length; _pgMesh.clear(); }
+  if(scene.meshes.length!==_pgN && (!FRE.lv || performance.now()-_pgT>900)){ _pgT=performance.now(); _pgN=scene.meshes.length; _pgMesh.clear(); }
   const cam=scene.activeCamera, pl=scene.frustumPlanes; if(!cam||!pl) return;
   const cp=cam.globalPosition, dMax=_pgOn?Math.min(PG_DIST[qLevel]||1e9,FRE.gente[FRE.lv]):1e9, r=(sun.shadowEnabled?5:2.5);
   const cop=_visOn && cam===camera && cam.mode===0 && area==="town" && _visCoperture(cp,pl).length>0;
@@ -8853,7 +8853,7 @@ scene.onBeforeRenderObservable.add(()=>{ try{ _lgtTick(); }catch(e){ LGT.no=true
 const _pvListe=new Map(); let _pvN=-1, _pvT=0;
 const _pvInv=new BABYLON.Matrix(), _pvRay=new BABYLON.Ray(BABYLON.Vector3.Zero(),BABYLON.Vector3.Up(),1);
 function _pvLista(flag){ const now=performance.now();
-  if(scene.meshes.length!==_pvN || now-_pvT>(FRE.lv?8000:2000)){ _pvN=scene.meshes.length; _pvT=now; _pvListe.clear(); }
+  if((scene.meshes.length!==_pvN && now-_pvT>(FRE.lv?1200:0)) || now-_pvT>(FRE.lv?8000:2000)){ _pvN=scene.meshes.length; _pvT=now; _pvListe.clear(); }
   let l=_pvListe.get(flag); if(!l){ l=scene.meshes.filter(m=>m[flag]===true); _pvListe.set(flag,l); } return l; }
 function _pvCerca(ray,L,ok,multi){
   const o=ray.origin, d=ray.direction;
@@ -14706,7 +14706,7 @@ function _pedPath(pts){
 const _pedGroundOk=m=>m.__ground===true || m.name.indexOf("nbApron")===0;
 let _pedGN=-1, _pedGT=0, _pedGL=null;
 function _pedGroundList(){ const now=performance.now();
-  if(!_pedGL || scene.meshes.length!==_pedGN || now-_pedGT>(FRE.lv?4000:500)){ _pedGN=scene.meshes.length; _pedGT=now; _pedGL=scene.meshes.filter(_pedGroundOk); }
+  if(!_pedGL || (scene.meshes.length!==_pedGN && now-_pedGT>(FRE.lv?1500:0)) || now-_pedGT>(FRE.lv?6000:500)){ _pedGN=scene.meshes.length; _pedGT=now; _pedGL=scene.meshes.filter(_pedGroundOk); }
   return _pedGL; }
 function _pedGroundY(x,z){
   _gTmp.set(x,8,z);
@@ -117144,11 +117144,19 @@ function _npcDressDone(npc){
   try{ addShadowCastersFast(added); }catch(e){}      // incrementale: refreshShadowCasters scorre tutta la scena (scatto, 16 dic)
   try{ _octDirty(); }catch(e){}
 }
+/* 25 dic (S22 di Giacomo: nei primi minuti il lavoro dietro le quinte pesava piu' del disegno, e meta' era il sarto). Col processore in affanno si
+   veste solo chi e' abbastanza vicino da essere disegnato (oltre FRE.gente non si vede comunque), un passo ogni tre fotogrammi. Gli altri restano
+   in coda e si vestono quando ci si avvicina. */
+let _sartoT=0, _sartoN=0; const SARTO_D=42;
+function _sartoVicino(){ if(++_sartoN%3) return false; const j0=_npcDressQ[0]; if(j0.step>0) return true; const now=performance.now(); if(now-_sartoT<300) return false; const p=player.position; let b=SARTO_D*SARTO_D, k=-1;
+  for(let i=0;i<_npcDressQ.length;i++){ const c=_npcDressQ[i].npc.carrier; if(!c || c.isDisposed()){ k=i; break; } if(!c.isEnabled()) continue; const q=c.getAbsolutePosition(), dx=q.x-p.x, dz=q.z-p.z, d=dx*dx+dz*dz; if(d<b){ b=d; k=i; } }
+  if(k<0){ _sartoT=now; return false; } if(k>0) _npcDressQ.unshift(_npcDressQ.splice(k,1)[0]); return true; }
 scene.onBeforeRenderObservable.add(()=>{
   if(!_npcDressQ.length) return;
-  if(started && _npcFaceQ.length && (scene.getFrameId()&1)) return;      // 23 dic: sarto e viso a fotogrammi alterni, mai tutti e due nello stesso
+  if(started && FRE.lv && !_sartoVicino()) return;
+  if(started && !FRE.lv && _npcFaceQ.length && (scene.getFrameId()&1)) return;      // 23 dic: sarto e viso a fotogrammi alterni, mai tutti e due nello stesso
   const t0=performance.now();
-  while(_npcDressQ.length && performance.now()-t0<8){
+  while(_npcDressQ.length && performance.now()-t0<(started && FRE.lv?0.5:8)){
     const j=_npcDressQ[0], n=j.npc;
     if(!n.carrier || n.carrier.isDisposed() || NPCS.indexOf(n)<0){ _npcDressQ.shift(); continue; }
     const ST=j.steps||_NPC_DRESS_STEPS;
