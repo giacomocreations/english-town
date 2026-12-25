@@ -4782,6 +4782,29 @@ try{ const _gd=BABYLON.AbstractMesh.prototype._getData;
 const canvas=document.getElementById("game");
 const TOCCO=(()=>{ try{ return matchMedia("(pointer:coarse)").matches; }catch(e){ return false; } })();      // telefono o tablet
 const engine=new BABYLON.Engine(canvas,true,{preserveDrawingBuffer:true,stencil:true,powerPreference:"high-performance"});
+/* 25 dic (S22 al fiume: 200 ms a fotogramma quando il conto puro ne spiega un terzo, e canvas nero): MEMORIA SUI TELEFONI (modulo MEMO). Al fiume le
+   immagini del gioco occupavano ~1,1 GB. Su telefoni e tablet, con Low e Medium, un'immagine da 1024 px in su arriva alla scheda grafica a meta' misura
+   (un quarto della memoria): lo schermo di gioco li' e' largo 360-600 px. Si rimpicciolisce sulla scheda grafica stessa (blitFramebuffer), quindi niente
+   aloni sui ritagli trasparenti; per Babylon la texture ha sempre la misura di prima. Chi si aggiorna di continuo (video) resta fuori. */
+const MEMO={ n:0, mb:0, min:1024, no:false };
+if(TOCCO) try{ const gl=engine._gl, f=gl.texImage2D.bind(gl);
+  gl.texImage2D=function(t,l,fi,fo,ty,src){
+    if(arguments.length!==6 || l!==0 || t!==gl.TEXTURE_2D || !src || MEMO.no || (typeof HTMLVideoElement!=="undefined" && src instanceof HTMLVideoElement)) return f.apply(gl,arguments);
+    const w=src.naturalWidth||src.width||0, h=src.naturalHeight||src.height||0; if(Math.max(w,h)<MEMO.min || Math.min(w,h)<64 || (fi!==gl.RGBA && fi!==gl.RGB && fi!==gl.RGBA8 && fi!==gl.RGB8) || ty!==gl.UNSIGNED_BYTE) return f(t,l,fi,fo,ty,src);
+    try{ const q=localStorage.getItem("et_quality"); if(q==="alto"||q==="max") return f(t,l,fi,fo,ty,src); }catch(e){}
+    const dst=gl.getParameter(gl.TEXTURE_BINDING_2D), k=2, W=Math.max(1,Math.round(w/k)), H=Math.max(1,Math.round(h/k)); let tmp=null, a=null, b=null, ok=false; const fb=gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING), fr=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), sc=gl.isEnabled(gl.SCISSOR_TEST);
+    try{ tmp=gl.createTexture(); gl.bindTexture(t,tmp); gl.texParameteri(t,gl.TEXTURE_MIN_FILTER,gl.LINEAR); f(t,0,fi,fo,ty,src); a=gl.createFramebuffer(); b=gl.createFramebuffer(); if(sc) gl.disable(gl.SCISSOR_TEST);
+      gl.bindTexture(t,dst); f(t,0,fi,W,H,0,fo,ty,null);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER,a); gl.framebufferTexture2D(gl.READ_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,t,tmp,0); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,b); gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,t,dst,0);
+      if(gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE && gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE){ gl.blitFramebuffer(0,0,w,h,0,0,W,H,gl.COLOR_BUFFER_BIT,gl.LINEAR); ok=true; } }catch(e){ MEMO.no=true; }
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,fb); gl.bindFramebuffer(gl.READ_FRAMEBUFFER,fr); if(sc) gl.enable(gl.SCISSOR_TEST); if(a) gl.deleteFramebuffer(a); if(b) gl.deleteFramebuffer(b); if(tmp) gl.deleteTexture(tmp); gl.bindTexture(t,dst);
+    if(!ok){ MEMO.no=true; return f(t,l,fi,fo,ty,src); } MEMO.n++; MEMO.mb+=(w*h-W*H)*4*1.33/1e6; }; }catch(e){ MEMO.no=true; }
+/* e in memoria: le coordinate dei modelli costruiti dal codice erano liste di numeri doppi (190 MB): dopo l'avvio, poche per volta, diventano Float32Array
+   (la precisione con cui la scheda grafica le ha gia'). I grandi pavimenti disegnati una volta sola tengono una copia del disegno a meta' misura. */
+if(TOCCO) setInterval(()=>{ if(typeof started==="undefined" || !started || document.hidden) return; const G=scene.geometries, t0=performance.now(); let i=MEMO.g|0; if(i>=G.length) i=0;
+  for(let k=0;k<400 && i<G.length && performance.now()-t0<3;k++,i++){ const V=G[i]._vertexBuffers; for(const n in V){ const v=V[n], b=v&&v._buffer; if(b && Array.isArray(b._data) && !v.isUpdatable()) b._data=new Float32Array(b._data); } } MEMO.g=i;
+  const T=scene.textures; let j=MEMO.t|0; if(j>=T.length) j=0; for(let k=0;k<60 && j<T.length;k++,j++){ const x=T[j], c=x._canvas; if(!c || !c.width || x.__piccola || c.width*c.height<700000 || !/^(lakeBankTx|skFloorT|skArtT|dnFloorTx|rvFarT|bmp_floorT|tcA?_floorT|skMurN|swBaseTx|asphTx)$/.test(x.name)) continue;
+    if(!x.__vista){ x.__vista=t0; continue; } if(t0-x.__vista<15000) continue; x.__piccola=true; const d=document.createElement("canvas"); d.width=c.width>>1; d.height=c.height>>1; const g=d.getContext("2d"); g.drawImage(c,0,0,d.width,d.height); x._canvas=d; x._context=g; const it=x.getInternalTexture&&x.getInternalTexture(); if(it) it._dynamicTextureSource=d; c.width=c.height=1; break; } MEMO.t=j; },400);
 /* v540 — SCENA CON LE MAPPE (opzioni di Babylon per le scene con tante mesh):
    ogni materiale tiene l'elenco delle mesh che lo usano (meshMap), le
    geometrie si cercano per id invece di scorrerle tutte (3700), i cloni si
@@ -6678,7 +6701,17 @@ function _sitWorldRot(tn,pivot,from,to){
    ricalcola comunque. Le mesh CON figli restano: sotto possono esserci
    nodi che servono subito. La profondita' si conta una volta per nodo
    (prima: a ogni confronto dell'ordinamento). */
-function _sitRefresh(root){ root.computeWorldMatrix(true);
+/* 25 dic (Giacomo, S22: «al fiume arrivati giostre lentissimo»): preparare UNA posa della palestra o dell'avatar chiama _sitRefresh ~25 volte, ogni volta
+   su tutte le ossa: ~70 ms a fotogramma su un telefono, per minuti. Dentro _srCon(corpo, f) l'elenco delle ossa si fa una volta e si ricalcola solo
+   chi e' cambiato e cio' che gli sta sotto. Stesso risultato. ⚠️ Dentro f non si attaccano o staccano pezzi al corpo. */
+let _srB=null;
+function _srCon(root,f){ const p=_srB; _srB={ root, L:null }; try{ return f(); } finally{ _srB=p; } }
+function _srCambia(t,s,k){ const p=t.position, q=t.rotationQuaternion||t.rotation, c=t.scaling, w=t.rotationQuaternion?q.w:9; if(s[k]===p.x&&s[k+1]===p.y&&s[k+2]===p.z&&s[k+3]===q.x&&s[k+4]===q.y&&s[k+5]===q.z&&s[k+6]===w&&s[k+7]===c.x&&s[k+8]===c.y&&s[k+9]===c.z) return false;
+  s[k]=p.x; s[k+1]=p.y; s[k+2]=p.z; s[k+3]=q.x; s[k+4]=q.y; s[k+5]=q.z; s[k+6]=w; s[k+7]=c.x; s[k+8]=c.y; s[k+9]=c.z; return true; }
+function _srVeloce(B){ const primo=!B.L; if(primo){ const root=B.root, L=[root], I=new Map([[root,0]]), P=[-1]; const giu=(n,i)=>{ const C=n.getChildren(); for(let k=0;k<C.length;k++){ const d=C[k]; if(!d.computeWorldMatrix) { giu(d,i); continue; } if(d instanceof BABYLON.AbstractMesh && !d.getChildren().length) continue; I.set(d,L.length); P.push(i); L.push(d); giu(d,L.length-1); } }; giu(root,0);
+    B.L=L; B.P=P; B.s=new Float64Array(L.length*10).fill(NaN); B.d=new Uint8Array(L.length); }
+  const L=B.L, P=B.P, s=B.s, d=B.d; for(let i=0;i<L.length;i++){ const c=_srCambia(L[i],s,i*10) || primo || (P[i]>=0 && d[P[i]]===1); d[i]=c?1:0; if(c) L[i].computeWorldMatrix(true); } }
+function _sitRefresh(root){ if(_srB && _srB.root===root){ _srVeloce(_srB); return; } root.computeWorldMatrix(true);
   const all=root.getDescendants(false).filter(d=>d.computeWorldMatrix &&
     !(d instanceof BABYLON.AbstractMesh && !(d.getChildren && d.getChildren().length)));
   const dp=new Map(); all.forEach(t=>{ let d=0; for(let q=t.parent;q;q=q.parent) d++; dp.set(t,d); });
@@ -9105,7 +9138,7 @@ function provaVelocita(){ if(_provaOn) return; _provaOn=true; const box=document
        col compilatore acceso e circa 39 spento (misurato), qualunque sia la velocita' del telefono. Chrome per Android ha un'impostazione che lo spegne:
        Privacy e sicurezza > ottimizzazione e sicurezza di JavaScript (spenta anche da Protezione avanzata). */
     let z=0, A=1e9, B=1e9; for(let g=0;g<3;g++){ let c0=performance.now(); for(let i=0;i<3e7;i++) z=(z*31+i)|0; A=Math.min(A,performance.now()-c0+(z===7?1:0)); const a=new Int32Array(600000); let u=1; for(let i=0;i<a.length;i++){ u=(u*1103515245+12345)&0x7fffffff; a[i]=u; } c0=performance.now(); a.sort(); B=Math.min(B,performance.now()-c0); }
-    const q=A/Math.max(1,B); R.push("","cpu "+Math.round(A)+" / "+Math.round(B)+" = "+q.toFixed(0),"JavaScript optimizer: "+(q>26?"OFF !!!":q>20?"unsure":"on"),"light "+FRE.lv+"  groups "+BAT.P.length,qLabelEn(qLevel)+" "+engine.getRenderWidth()+"x"+engine.getRenderHeight()+" dpr "+(window.devicePixelRatio||1).toFixed(1)+" cpu "+(navigator.hardwareConcurrency||"?")+h,String(gi.renderer||"?").slice(0,90),(navigator.userAgent.match(/(SamsungBrowser|Chrome|Firefox|Version)\/[\d.]+/g)||[]).join(" "),"tri "+Math.round((scene.getActiveIndices()||0)/3000)+"k obj "+scene.getActiveMeshes().length+" mesh "+scene.meshes.length,"","Take a screenshot, then tap here to close"); scrivi("finished"); try{ localStorage.setItem("et_speedtest",R.join("\n")); }catch(e){}
+    const q=A/Math.max(1,B); R.push("","cpu "+Math.round(A)+" / "+Math.round(B)+" = "+q.toFixed(0),"JavaScript optimizer: "+(q>26?"OFF !!!":q>20?"unsure":"on"),"light "+FRE.lv+"  groups "+BAT.P.length+"  gpu lost "+DIA.E.filter(x=>/STACCATA/.test(x)).length+"  saved "+Math.round(MEMO.mb),qLabelEn(qLevel)+" "+engine.getRenderWidth()+"x"+engine.getRenderHeight()+" dpr "+(window.devicePixelRatio||1).toFixed(1)+" cpu "+(navigator.hardwareConcurrency||"?")+h,String(gi.renderer||"?").slice(0,90),(navigator.userAgent.match(/(SamsungBrowser|Chrome|Firefox|Version)\/[\d.]+/g)||[]).join(" "),"tri "+Math.round((scene.getActiveIndices()||0)/3000)+"k obj "+scene.getActiveMeshes().length+" mesh "+scene.meshes.length,"","Take a screenshot, then tap here to close"); scrivi("finished"); try{ localStorage.setItem("et_speedtest",R.join("\n")); }catch(e){}
     /* finche' il riquadro e' aperto il gioco sta fermo: su un telefono lento non si riusciva a fare lo screenshot. Il risultato resta anche in prova.html */
     const viaR=muti(scene,["render"],function(){}); box.onclick=()=>{ viaR(); box.remove(); _provaOn=false; }; };
   const passo=i=>{ if(i>=P.length){ fine(); return; } scrivi("step "+(i+1)+" of "+P.length+", please wait"); let via=null; try{ via=P[i][1](); }catch(e){ R.push(P[i][0]+": error"); passo(i+1); return; }
@@ -95156,7 +95189,7 @@ function _rvK(s){ const P=_rvPath(); const i=Math.max(0,Math.min(P.n-1,Math.roun
 /* ---- registrazione nell'octree (vedi sopra) ---- */
 /* 23 dic: chi costruisce qualcosa al fiume (giostre, orto, palestra, visitatori) chiede il turno: un pezzo solo ogni `gap` ms in
    tutto, e niente finche' si sta parcheggiando o scendendo dall'auto. Prima partivano tutti insieme, appena fermi nello stallo. */
-function _rvSlot(gap){ const n=performance.now(); if(!RIVER.on && AUTO.on) return false; if(n-(RIVER.slotT||-1e9)<gap) return false; RIVER.slotT=n; return true; }
+function _rvSlot(gap){ if(FRE.lv) gap=Math.max(gap,Math.min(1500,FRE.ms*4)); /* 25 dic: a 5 fps «ogni 250 ms» voleva dire a ogni fotogramma */ const n=performance.now(); if(!RIVER.on && AUTO.on) return false; if(n-(RIVER.slotT||-1e9)<gap) return false; RIVER.slotT=n; return true; }
 function _rvReg(list){
   try{ const oct=scene.selectionOctree; if(!oct || !oct.dynamicContent) return;
     list.forEach(m=>{ if(m && !m.__dyn){ m.__dyn=true; oct.dynamicContent.push(m); } });
@@ -97194,7 +97227,7 @@ function _fitHands(w,runner,f){
     const A=(ctx.l1*ctx.l1-ctx.l2*ctx.l2+L*L)/(2*L), h=Math.sqrt(Math.max(0,ctx.l1*ctx.l1-A*A));
     let pole=o.scale(0.6).add(new V(0,-1,0)).subtract(f.scale(0.2)); pole=pole.subtract(dir.scale(V.Dot(pole,dir))); if(pole.length()<1e-4) pole=o.clone(); pole.normalize();
     ctx.E=ctx.pU.add(dir.scale(A)).add(pole.scale(h)); ctx.W=ctx.pU.add(dir.scale(L)); return ctx.E.subtract(ctx.pU); };
-  try{ _armPose(root,tns,f,(o,sd,ctx)=>ik(o,sd,ctx),(o,sd,ctx)=>ctx.W.subtract(ctx.E),null); }catch(e){} }
+  try{ _srCon(root,()=>_armPose(root,tns,f,(o,sd,ctx)=>ik(o,sd,ctx),(o,sd,ctx)=>ctx.W.subtract(ctx.E),null)); }catch(e){} }
 /* 25 dic: in affanno, mani e piedi di chi corre si agganciano all'attrezzo solo se si vede da vicino (erano 3 ms a fotogramma anche da 100 m) */
 function _fitLontano(w){ const p=w.g.getAbsolutePosition(), c=camera.globalPosition, d=camera.getForwardRay(1).direction, x=p.x-c.x, y=p.y-c.y, z=p.z-c.z; return x*x+z*z>625 || x*d.x+y*d.y+z*d.z<-2; }
 function rvFitTick(){
@@ -97395,7 +97428,8 @@ function _gymClip(root,st){
   const S=st.S||{}, key=st.ex+"|"+(S.key||"")+"|"+R.all.length+"|"+R.G.pel.toFixed(2)+"|"+R.G.arm.toFixed(2)+"|"+R.G.leg.toFixed(2);
   let c=GYM.clips[key]; if(!c){ c=GYM.clips[key]={ key, ex:st.ex, n:GYM_EX[st.ex].n, fr:[], S:Object.assign({},S) }; }
   return c; }
-function _gymBake(root,ry,st,ms){
+function _gymBake(root,ry,st,ms){ return _srCon(root,()=>_gymBake0(root,ry,st,ms)); }
+function _gymBake0(root,ry,st,ms){
   const c=_gymClip(root,st); if(!c) return null; if(c.fr.length>=c.n) return c;
   const R=root.__gym, E=GYM_EX[c.ex], t0=performance.now(), save=_gymSnap(R.all);
   try{ do{ { const ps=E.pose(c.fr.length/c.n,R.G,c.S); ps.dy=c.S.dy||0; _gymSolve(R,ps,ry); }
@@ -97624,7 +97658,7 @@ function _gymNpc(g,dt,d2){
         g.W={ x:c.position.x, y:GYM.FLOOR, z:c.position.z, ry:c.rotation.y, k:0, sp:1.25, pts:_gymPath(g,s) }; g.k=k; g.st=s; g.off=0; g.sets=0; g.ph="walk"; n.__paxLook=true; _vbPlay(n,"Walk"); return; }
       g.sets=0; }
     { const o=gymWho(g.st); if(GYM.run && GYM.run.st===g.st || (o && o.k==="peer")){ g.t=3; g.sets=2; return; } }
-    if(performance.now()<(GYM.bkT||0)) return; GYM.bkT=performance.now()+70;       // 23 dic: una posa ogni 70 ms (costa ~15 ms: prima una a ogni fotogramma, per secondi)
+    if(performance.now()<(GYM.bkT||0)) return; GYM.bkT=performance.now()+(FRE.lv?Math.max(70,FRE.ms*3):70);       // 23 dic: una posa ogni 70 ms (costa ~15 ms: prima una a ogni fotogramma, per secondi)
     const cl=_gymBake(n.holder,c.rotation.y,g.st,5); if(!cl||cl.bad){ g.t=30; return; } if(cl.fr.length<cl.n) return;
     g.clip=cl; g.from=_gymSnap(n.holder.__gym.all); g.t=0; g.ph="in"; g.x0=c.position.x; g.z0=c.position.z; g.r0=c.rotation.y; g.stop=false;
     for(const k in n.anims) n.anims[k].stop(); n.cur=null; n.__noPin=true; n.__paxLook=false; return; }
@@ -97641,7 +97675,7 @@ function _gymNpc(g,dt,d2){
   if(g.ph==="in"){ const w=_gS(g.t/0.8); c.position.x=g.x0+(s.p.x-g.x0)*w; c.position.z=g.z0+(s.p.z-g.z0)*w; c.rotation.y=g.r0+_gymDa(g.r0,s.ry)*w; _gymApply(n.holder,g.clip,0,w,g.from);
     if(g.t>1.1){ g.ph=g.stop?"out":"go"; g.t=0; g.u=0; g.off=0; } return; }
   if(g.ph==="go"){ g.u=Math.min(g.t,T)/E.per; g.off=E.move?g.u*E.move:0; c.position.x=s.p.x+f[0]*g.off; c.position.z=s.p.z+f[1]*g.off; c.rotation.y=s.ry;
-    if(d2<65*65) _gymApply(n.holder,g.clip,g.u,1); if(g.t>=T+0.2 || g.stop){ g.ph="out"; g.t=0; g.sets++; } return; }
+    if(d2<65*65 && !(FRE.lv && n.__hid)) _gymApply(n.holder,g.clip,g.u,1); if(g.t>=T+0.2 || g.stop){ g.ph="out"; g.t=0; g.sets++; } return; }
   if(g.ph==="out"){ /* scende: dalla posa a quella in piedi, un passo di lato */
     const w=_gS(g.t/0.75), qx=s.q.x+f[0]*g.off, qz=s.q.z+f[1]*g.off, px=s.p.x+f[0]*g.off, pz=s.p.z+f[1]*g.off; c.position.x=px+(qx-px)*w; c.position.z=pz+(qz-pz)*w;
     _gymApply(n.holder,g.clip,g.u||0,1-w,g.from);
@@ -97736,8 +97770,8 @@ const _mvClipOf=m=>({ c:"cd", t:"tt", g:"gd", p:"cl" })[m] || (_mvDef(m)&&_mvDef
 function _mvClip(R,id){ const key=id+"|"+R.all.length+"|"+R.G.pel.toFixed(2)+"|"+R.G.arm.toFixed(2)+"|"+R.G.leg.toFixed(2);
   let c=MV.clips[key]; if(!c){ const D=MV_CLIP[id], E=D||GYM_EX[id]; c=MV.clips[key]={ id, n:E.n, loop:!D||!!D.loop, per:E.per||1, pose:E.pose, S:{}, fr:[], eye:[] }; } return c; }
 /* calcola le pose che mancano, per al massimo ms millisecondi; true = pronta */
-function _mvBake(A,c,ms){
-  if(c.fr.length>=c.n) return true; if(c.bad) return false;
+function _mvBake(A,c,ms){ if(c.fr.length>=c.n) return true; if(c.bad) return false; return _srCon(A.root,()=>_mvBake0(A,c,ms)); }
+function _mvBake0(A,c,ms){
   const root=A.root, R=root.__gym, V=BABYLON.Vector3, ry=root.parent.rotation.y, t0=performance.now(), save=_gymSnap(R.all), gl=root.getChildren()[0], gy=gl.position.y;
   if(A.off) gl.position.y-=A.off/root.scaling.y;
   try{
@@ -97851,7 +97885,7 @@ function mvTick(){
   _mvStep(A,dt,9); MV.still=/^[guxsqp]$/.test(A.mode);
   MV.eye=_mvEyeOf(A); }
 /* le pose piu' usate si preparano prima, una ogni tanto, da fermi: il primo salto e il primo «giu'» partono subito */
-function mvWarm(now){ if(MV.warm || now<(MV.wT||(MV.wT=now+6000))) return; MV.wT=now+140; const R=_gymRig(avatarRoot); if(!R){ MV.warm=true; return; }
+function mvWarm(now){ if(MV.warm || now<(MV.wT||(MV.wT=now+6000))) return; MV.wT=now+(FRE.lv?Math.max(140,FRE.ms*4):140); const R=_gymRig(avatarRoot); if(!R){ MV.warm=true; return; }
   MV.wA=MV.wA||_mvActor(); MV.wA.root=avatarRoot; const c=["cd","jp","cw","tt"].map(id=>_mvClip(R,id)).find(c=>!c.bad&&c.fr.length<c.n); if(!c){ MV.warm=true; return; } _mvBake(MV.wA,c,0); }
 function mvApply(){ const A=MV.me; if(!A.L || !A.root || A.root!==avatarRoot) return; if(mvBusy()){ mvReset(); return; } _mvPose(A,_mvHands()); }
 /* ---- i compagni ---- */
