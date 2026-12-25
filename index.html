@@ -7698,8 +7698,7 @@ function eatRun(steps,fwd,onDone){
   }); }
 function playAvatarAnim(name){
   const g=avatarAnims[name]; if(!g || _avAnimCur===g) return;
-  for(const k in avatarAnims) avatarAnims[k].stop();
-  g.start(true); _avAnimCur=g;
+  gtGo(g,player,_avAnimCur,()=>{ for(const k in avatarAnims) avatarAnims[k].stop(); },true); _avAnimCur=g;
   _pinLegs=!(name==="Walk"||name==="Run");   // tutto ciò che non è camminata/corsa = gambe alla bind
 }
 function buildAvatar(){
@@ -7768,6 +7767,7 @@ function buildAvatar(){
   for(const k in _ALIAS){ if(avatarAnims[k]) continue;
     for(const a of _ALIAS[k]){ if(avatarAnims[a]){ avatarAnims[k]=avatarAnims[a]; break; } } }
   IDLE_ANIM = avatarAnims["Idle"] ? "Idle" : Object.keys(avatarAnims)[0];
+  gtFit(c===containers.avatarW?"avatarW":"avatar",holder,avatarAnims,{ Walk:"brisk", Run:"run" });   // 25 dic: passo e corsa nuovi
   snapshotLegBind();          // cattura la bind-pose delle gambe MENTRE i bone sono ancora fermi
   playAvatarAnim(IDLE_ANIM);
   // pin DOPO la valutazione degli AnimationGroup (onBeforeRender gira dopo): nelle pose "in piedi"
@@ -33461,6 +33461,7 @@ function spawnNPC(cfg){
   // animazioni (clonate per istanza)
   const anims={};
   (inst.animationGroups||[]).forEach(g=>{ const nm=g.name.indexOf("|")>=0?g.name.split("|").pop():g.name; anims[nm]=g; g.stop(); });
+  gtFit(softK,holder,anims,{ Walk:"walk", Run:"jog" });      // 25 dic: passo e corsa nuovi (modulo GAI)
   // pin gambe alla bind-pose (gli NPC restano in piedi: pin sempre attivo)
   const pins=[]; { const seen=new Set(), tnSeen=new Set();
     meshes.forEach(m=>{ if(m.skeleton&&!seen.has(m.skeleton)){ seen.add(m.skeleton);
@@ -33480,6 +33481,7 @@ function spawnNPC(cfg){
     area:cfg.area||"town", watch:(cfg.watch!==false), baseYaw:(cfg.face!=null?cfg.face:0),
     gender:npcGenderOf(cfg.model),
     play(nm){ const g=this.anims[nm]; if(!g||this.cur===g) return;
+      gtGo(g,this.carrier,this.cur,()=>{
       for(const k in this.anims) this.anims[k].stop();
       /* v248 (Giacomo: «il Ranger e' piegato in avanti quando e' fermo in
          alcune situazioni»): l'Idle NON anima tutte le ossa del busto, quindi
@@ -33488,8 +33490,8 @@ function spawnNPC(cfg){
          nuova clip lo scheletro torna a riposo: le ossa che la clip non
          tocca restano dritte. Vale per tutti gli NPC. */
       const sk=new Set(); this.meshes.forEach(m=>{ if(m.skeleton&&!sk.has(m.skeleton)){ sk.add(m.skeleton);
-        if(m.skeleton.returnToRest) m.skeleton.returnToRest(); } });
-      g.start(true); this.cur=g; },
+        if(m.skeleton.returnToRest) m.skeleton.returnToRest(); } }); });
+      this.cur=g; },
     say(text,opts){ if(!this.__noPin) this.play("Interact");
       TTS._spk=this;                                   // 7 dic: chi sta parlando (vedi dispose)
       TTS.__lipN=this; let p; try{ p=TTS.say(text, Object.assign({gender:this.gender, vary:this.__vary}, opts)); } finally{ TTS.__lipN=null; }
@@ -40591,6 +40593,7 @@ function _palmoVero(H,hb){
    collaudo era quello della mano visibile, nel gioco vero (con la giacca)
    un altro, e la mano restava aperta sopra la maniglia (Giacomo, foto). Si
    calcola sulla catena che ha le dita e si copia su TUTTE le omonime. */
+function _boneKey0(n){ return _boneKey(n); }
 function _boneKey(n){ const m=/(?:^|_)([A-Za-z]+[0-9]*\.[LR]|[A-Za-z]+)$/.exec(n); return m?m[1]:n; }
 function _pinsOmonime(root,pins){
   const all=root.getDescendants(false), out=[];
@@ -70523,7 +70526,7 @@ function _skhLegOut(){
         if(q.y<0.3 || q.y>0.72 || q.x>-0.02 || q.x<-0.4 || Math.abs(q.z)>0.3) continue;   // solo le gambe (sotto la mano e l'avambraccio, niente accessori lontani)
         if(away.some(a=>V.DistanceSquared(a,q)<0.04)) continue;
         if(-q.x>best) best=-q.x; } });
-    if(best>0.08 && best<0.35){ SKH.leg=best; SKH.legOf=avatarRoot; } else SKH.legTry=0.2; }catch(e){}
+    if(best>0.08 && best<0.35){ SKH.leg=Math.max(0.21,best);      /* 25 dic: camminando le gambe ora passano piu' vicine: misurata a meta' passo la tavola finiva addosso alla mano */ SKH.legOf=avatarRoot; } else SKH.legTry=0.2; }catch(e){}
   return (SKH.legOf===avatarRoot && SKH.leg!=null)?SKH.leg:0.2; }
 /* il braccio torna libero (le ossa che l'animazione non muove restavano in posa) */
 function _skhArmOff(){ if(!SKH.armOn) return; SKH.armOn=false; try{ if(SKH.arm && SKH.armOf===avatarRoot) _applyPins(SKH.arm.rest); }catch(e){} }
@@ -98409,7 +98412,8 @@ function dnRig(root){
   if(DN.rigs.has(root)) return DN.rigs.get(root);
   let X=null; try{ X=_dnRig(root); }catch(e){ console.warn("[ballo] corpo",e); }
   if(X||root.getChildMeshes(false).some(m=>m.skeleton)) DN.rigs.set(root,X); return X; }
-function _dnRig(root){
+function _dnRig(root,al){            // al = nomi delle ossa da tradurre (i modelli generici, vedi GAI)
+  const _boneKey=n=>{ const k=_boneKey0(n); return al&&al[k]||k; };
   const M=BABYLON.Matrix, all=_restPinsFor(root,/./); if(!all.length) return null;
   const ref=root.parent; ref.computeWorldMatrix(true); root.computeWorldMatrix(true);
   const hy=root.position.y, inv=ref.getWorldMatrix().clone().invert(), bind=new Map();
@@ -98428,6 +98432,7 @@ function _dnRig(root){
     const P=o.par?o.par.m:(()=>{ o.tn.parent.computeWorldMatrix(true); return o.tn.parent.getWorldMatrix().multiply(inv); })(), f=o.par||fr(P);
     const L=o.m.multiply(P.clone().invert()), s=new BABYLON.Vector3(), q=new BABYLON.Quaternion(), t=new BABYLON.Vector3(); L.decompose(s,q,t);
     o.q0=[q.x,q.y,q.z,q.w]; o.c=f.r; o.cd=f.d; o.lp=t; o.off=o.par?_dSub(o.p,o.par.p):o.p; o.Pi=P.clone().invert(); }
+  if(al && !N.Abdomen) N.Abdomen={ v:true, n:"Abdomen", off:[0,0,0] };      // la vertebra che manca
   const need=["Body","Hips","Abdomen","Torso","Chest","Neck","Head"]; ["L","R"].forEach(s=>need.push("Shoulder."+s,"UpperArm."+s,"LowerArm."+s,"Wrist."+s,"UpperLeg."+s,"LowerLeg."+s,"Foot."+s));
   if(need.some(n=>!N[n]) || N["Foot.L"].par!==N["Body"].par) return null;
   const leg=_dLen(N["LowerLeg.L"].off)+_dLen(_dSub(N["Foot.L"].p,N["LowerLeg.L"].p)), arm=_dLen(N["LowerArm.L"].off)+_dLen(N["Wrist.L"].off);
@@ -98435,14 +98440,14 @@ function _dnRig(root){
   X.hip=N["UpperLeg.L"].p[1]-N.Body.p[1]; X.H=hy+X.g+leg*0.985-X.hip; X.y0=hy;                    // bacino in piedi, gambe quasi dritte
   /* le misure della pelle, nella posa a T: punta e tacco delle scarpe, cima della testa, dove finisce la schiena */
   const hd=N.Head.p, fL=N["Foot.L"].p, bk={ Chest:0, Torso:0, Body:0 }; let toe=0, heel=0, top=0; for(const n in bk) bk[n]=9;
-  root.getChildMeshes(false).forEach(m=>{ if(!m.skeleton||!/_(Feet|Legs|Body|Head)_|Casual/.test(m.name)) return; const rb=m.skeleton.bones.find(b=>_boneKey(b.name)==="Root"), v=m.getVerticesData&&m.getVerticesData("position"); if(!rb||!v) return;
-    const a=rb.getAbsoluteInverseBindMatrix().multiply(RW).m, ft=/Feet/.test(m.name); for(let i=0;i<v.length;i+=6){ const x=v[i],y=v[i+1],z=v[i+2], sx=x*a[0]+y*a[4]+z*a[8]+a[12], sy=x*a[1]+y*a[5]+z*a[9]+a[13], sz=x*a[2]+y*a[6]+z*a[10]+a[14];
+  root.getChildMeshes(false).forEach(m=>{ if(!m.skeleton||!al&&!/_(Feet|Legs|Body|Head)_|Casual/.test(m.name)) return; const rb=m.skeleton.bones.find(b=>_boneKey(b.name)==="Root"), v=m.getVerticesData&&m.getVerticesData("position"); if(!rb||!v) return;
+    const a=rb.getAbsoluteInverseBindMatrix().multiply(RW).m, ft=!!al||/Feet/.test(m.name); for(let i=0;i<v.length;i+=6){ const x=v[i],y=v[i+1],z=v[i+2], sx=x*a[0]+y*a[4]+z*a[8]+a[12], sy=x*a[1]+y*a[5]+z*a[9]+a[13], sz=x*a[2]+y*a[6]+z*a[10]+a[14];
       if(ft && sy<fL[1]+0.03 && Math.abs(sx-fL[0])<0.09){ toe=Math.max(toe,sz-fL[2]); heel=Math.min(heel,sz-fL[2]); } if(sy>hd[1]) top=Math.max(top,sy-hd[1]);
       if(Math.abs(sx-X.cx)<0.08) for(const n in bk) if(Math.abs(sy-N[n].p[1]-(n==="Body"?0.05:0))<0.05) bk[n]=Math.min(bk[n],sz-N[n].p[2]); } });
   const kt=(hd[1]-N.Body.p[1])/0.649; X.toe=toe>0.1&&toe<0.35?toe*0.94:0.19*X.k; X.heel=heel<-0.02&&heel>-0.15?heel*0.85:-0.05*X.k; X.top=top>0.15&&top<0.35?top:0.249*kt;
   const bz=(n,r)=>(bk[n]<0.05?bk[n]:-0.04)+r, r1=0.086*kt, r2=0.088*kt, r3=0.058*kt, hr=X.top/2;
   X.balls=[["Head",[0,hr,0.035*kt],hr],["Chest",[0,-0.02,bz("Chest",r1)],r1],["Torso",[0,0,bz("Torso",r1)],r1],["Chest",[-0.13*kt,0.06*kt,0.005],r3],["Chest",[0.13*kt,0.06*kt,0.005],r3],["Body",[-0.065*kt,0.045,bz("Body",r2)],r2],["Body",[0.065*kt,0.045,bz("Body",r2)],r2]];
-  X.fing=[]; for(const n in N){ const m=/^(Index|Middle|Ring|Pinky|Thumb)([1-4])\.([LR])$/.exec(n); if(!m) continue; const o=N[n], sg=m[3]==="L"?-1:1;
+  X.fing=[]; for(const n in N){ if(al && /^(Fingers|MiddleHand)\.[LR]$/.test(n)){ const o=N[n]; o.fs=n.slice(-1); o.fk=n[0]==="F"?1.3:0.85; o.fa=_dnLoc(o,[0,0,o.fs==="L"?1:-1]); X.fing.push(o); continue; } const m=/^(Index|Middle|Ring|Pinky|Thumb)([1-4])\.([LR])$/.exec(n); if(!m) continue; const o=N[n], sg=m[3]==="L"?-1:1;
     const th=m[1]==="Thumb", j=+m[2]; o.fs=m[3]; o.fk=th?(j===2?0.75:j===3?0.7:0):(j===2?1.45:j===3?1.4:j===4?0.7:0); o.fa=_dnLoc(o,th?[0.5,sg*0.85,0]:[0,0,-sg]); X.fing.push(o); }
   return X; }
 /* un asse del corpo negli assi del genitore dell'osso (il modello e' specchiato: cambia segno) */
@@ -98490,12 +98495,12 @@ function dnSolve(X,P,out){
     const F0=_qM(_qArc(_qV(D[u],b2),d2),D[u]), r=_qM(_qI(F0),h), tl=Math.hypot(r[0],r[3]); let an=tl>1e-4?2*Math.atan2(r[0],r[3]):0; if(an>Math.PI) an-=2*Math.PI; if(an<-Math.PI) an+=2*Math.PI;
     D[l]=_qM(F0,_qX(an*0.55)); D[w]=h; });
   /* nel sistema di ogni osso */
-  for(const n in D){ const o=N[n], pq=o.par&&D[o.par.n]; let q=pq?_qM(_qI(pq),D[n]):D[n]; const v=_dnLoc(o,q); q=_qM([v[0],v[1],v[2],q[3]],o.q0); const T=out[o.i]; T.q.copyFromFloats(q[0],q[1],q[2],q[3]); }
+  for(const n in D){ const o=N[n]; if(o.v) continue; const pq=o.par&&D[o.par.n]; let q=pq?_qM(_qI(pq),D[n]):D[n]; const v=_dnLoc(o,q); q=_qM([v[0],v[1],v[2],q[3]],o.q0); const T=out[o.i]; T.q.copyFromFloats(q[0],q[1],q[2],q[3]); }
   [["Body",pel],["Foot.L",pos["Foot.L"]],["Foot.R",pos["Foot.R"]]].forEach(([n,p])=>{ const o=N[n]; BABYLON.Vector3.TransformCoordinatesFromFloatsToRef(p[0],p[1],p[2],o.Pi,out[o.i].p); });
   for(const o of X.fing){ const a=(o.fs==="L"?P.al:P.bl)*o.fk, v=_qM([o.fa[0]*Math.sin(a/2),o.fa[1]*Math.sin(a/2),o.fa[2]*Math.sin(a/2),Math.cos(a/2)],o.q0); out[o.i].q.copyFromFloats(v[0],v[1],v[2],v[3]); }
   X.pos=pos; return out; }
 /* le pin da applicare ogni fotogramma: tutte le ossa, a partire dalla posa a T */
-function dnPins(X){ const byT=new Map(); for(const n in X.N) byT.set(X.pins[X.N[n].i].tn,X.N[n]);
+function dnPins(X){ const byT=new Map(); for(const n in X.N) if(!X.N[n].v) byT.set(X.pins[X.N[n].i].tn,X.N[n]);
   return X.pins.map(k=>{ const o=byT.get(k.tn); return { tn:k.tn, p:(o&&!/^(Body|Root|Foot)/.test(o.n)?o.lp:k.p).clone(), q:o?new BABYLON.Quaternion(o.q0[0],o.q0[1],o.q0[2],o.q0[3]):k.q.clone(), s:k.s.clone() }; }); }
 /* ---- mescolare le P ---- */
 function dnMix(a,b,t,o){ o=o||{}; for(const k of DN_KEYS) o[k]=a[k]+(b[k]-a[k])*t; return o; }
@@ -98745,6 +98750,121 @@ function dnMenu(on){ let el=document.getElementById("dn-menu"); const vis=!!(el&
 function dnHud(){ const on=!!SKDANCE.on; if(on===DN.hud) return; DN.hud=on; document.body.classList.toggle("dancing",on); if(!on) dnMenu(false); }
 scene.onBeforeRenderObservable.add(dnHud);
 { const b=document.getElementById("dnBtn"); if(b){ b.addEventListener("pointerdown",e=>e.stopPropagation(),{ passive:true }); b.addEventListener("click",e=>{ e.preventDefault(); e.stopPropagation(); dnMenu(); try{ canvas.focus(); }catch(x){} }); } }
+/* ===== passo: inizio ===== */
+/* =====================================================================
+   🚶 25 dic 2026 — CAMMINATA E CORSA (Giacomo: «si può rendere più realistica la camminata e la corsa degli npc e avatar
+   boy and girl?»). Modulo GAI.
+   · PRIMA: le clip dei modelli. Il passo avanzava di 1,2 m/s e il giocatore di 3,2 (di corsa 5,8): i piedi pattinavano. Le
+     braccia erano larghe con le mani aperte, il tallone tirava indietro e in alto, la partenza era uno scatto.
+   · ORA ogni modello riceve clip nuove, calcolate UNA volta con lo stesso scheletro dei balli (dnSolve): finche' il piede e' a
+     terra arretra esattamente quanto il corpo avanza (tallone, pianta, punta), il bacino gira, si inclina e sale e scende,
+     il petto e le braccia fanno il contrario, la testa resta ferma.
+   · quattro andature (GAITS): passeggio (NPC), passo svelto (giocatore e compagni), corsetta (NPC), corsa (giocatore e
+     compagni). Ogni clip sa quanti metri fa al secondo (__gv) e gtTick la rallenta o la accelera sulla velocita' VERA di chi
+     la usa: chi va piano fa passi lenti, e i piedi non scivolano.
+   · non costa di piu' di prima: sono clip come le altre, con meno ossa mosse, e le chiavi sono in comune fra tutti.
+   Tempi del ciclo: 0 = il destro sta per passare sotto il corpo. t del piede: 0 = tocca terra, st = si stacca, 1 = ritocca.
+   Misure: metri per una gamba di 0,848 (si scala da se').
+   ===================================================================== */
+const GTM={}, GAITS={
+  walk:{ S:1.40, T:1.04, st:0.62, a:0.31, w:0.068, tw:0.10, min:0.6, max:1.45,                 // S = falcata (due passi), T = durata, a = dove tocca il tallone davanti al bacino
+    y:-0.036, ya:0.020, yp:0.31, x:0.020, z:0, hy:0.085, hr:0.045, hp:0.03, cp:0.03, cy:0.17, cr:0.055, np:0.01, k:0.05, gt:0.5,
+    p:[[0,-0.34],[0.075,-0.02],[0.12,0],[0.32,0.02],[0.42,0.16],[0.52,0.58],[0.62,1.05]],                                   // rotolata del piede a terra
+    sw:[[0.72,-0.30,0.225,1.10],[0.82,0.04,0.135,0.42],[0.92,0.28,0.112,-0.16]],                                          // piede in aria: t, z e y della caviglia, giro
+    ar:{ c:0.05, a:0.34, e:0.30, ea:0.17, x:0.17, xa:0.03, cl:0.42, lag:0.03, pr:0.05 } },
+  brisk:{ S:1.78, T:0.66, st:0.57, a:0.35, w:0.052, tw:0.07, min:0.6, max:1.08,
+    y:-0.062, ya:0.026, yp:0.30, x:0.014, z:0.01, hy:0.14, hr:0.05, hp:0.05, cp:0.06, cy:0.27, cr:0.06, np:0.0, k:0.04, gt:0.6,
+    p:[[0,-0.36],[0.06,-0.04],[0.10,0],[0.27,0.03],[0.37,0.22],[0.47,0.70],[0.57,1.15]],
+    sw:[[0.67,-0.36,0.27,1.28],[0.79,0.04,0.165,0.55],[0.91,0.34,0.125,-0.18]],
+    ar:{ c:0.02, a:0.52, e:0.85, ea:0.30, x:0.17, xa:0.06, cl:0.62, lag:0.02, pr:-0.1 } },
+  jog:{ S:2.35, T:0.72, st:0.37, a:0.29, w:0.045, tw:0.06, min:0.6, max:1.5,
+    y:-0.085, ya:0.034, yp:0.17, x:0.010, z:0.01, hy:0.11, hr:0.05, hp:0.08, cp:0.07, cy:0.26, cr:0.05, np:-0.02, k:0.05, gt:0.3,
+    p:[[0,-0.16],[0.05,0],[0.14,0.02],[0.22,0.22],[0.30,0.68],[0.37,1.05]],
+    sw:[[0.50,-0.47,0.36,1.62],[0.64,-0.13,0.37,1.20],[0.79,0.26,0.24,0.35],[0.92,0.39,0.145,-0.14]],
+    ar:{ c:-0.08, a:0.50, e:1.45, ea:0.18, x:0.20, xa:0.11, cl:0.85, lag:0.01, pr:-0.3 } },
+  run:{ S:3.45, T:0.58, st:0.27, a:0.28, w:0.035, tw:0.04, min:0.6, max:1.3,
+    y:-0.088, ya:0.036, yp:0.12, x:0.006, z:0.02, hy:0.17, hr:0.055, hp:0.13, cp:0.10, cy:0.36, cr:0.05, np:-0.06, k:0.04, gt:0.4,
+    p:[[0,-0.06],[0.04,0.02],[0.10,0.10],[0.16,0.38],[0.22,0.80],[0.27,1.12]],
+    sw:[[0.37,-0.62,0.40,1.70],[0.50,-0.36,0.58,1.90],[0.64,0.08,0.50,1.35],[0.79,0.37,0.33,0.55],[0.91,0.39,0.18,0.02]],
+    ar:{ c:-0.14, a:0.82, e:1.55, ea:0.22, x:0.21, xa:0.13, cl:0.92, lag:0, pr:-0.35 } } };
+/* un giro di punti [t,v] che passa liscio per tutti (Catmull-Rom su tempi diversi) */
+function _gtCurve(K){ const n=K.length; return t=>{ t=((t%1)+1)%1; let i=n-1; for(let j=0;j<n;j++) if(K[j][0]<=t) i=j; if(t<K[0][0]) i=-1;
+    const at=j=>{ const m=((j%n)+n)%n; return [K[m][0]+Math.floor(j/n),K[m][1]]; }, p=at(i-1), a=at(i), b=at(i+1), q=at(i+2), h=b[0]-a[0], u=(t-a[0])/h, ma=(b[1]-p[1])/(b[0]-p[0])*h, mb=(q[1]-a[1])/(q[0]-a[0])*h, u2=u*u, u3=u2*u;
+    return (2*u3-3*u2+1)*a[1]+(u3-2*u2+u)*ma+(3*u2-2*u3)*b[1]+(u3-u2)*mb; }; }
+/* il piede: t -> { z, y, p } come li vuole dnSolve (dove sta la suola piatta, giro sulla punta o sul tallone) */
+function _gtFoot(X,G){
+  if(G.X===X) return G.fn; const k=X.k, g=X.g*0.9/k, S=G.S, st=G.st, fz=t=>G.a-S*t;
+  const off=p=>{ const z0=(p>0?X.toe:X.heel)/k, c=Math.cos(p), s=Math.sin(p); return [z0-(z0*c-(-g)*0-g*s*1), -g-(-g*c-z0*s)]; };   // di quanto si sposta la caviglia girando: [z,y]
+  const P=_gtCurve(G.p.concat(G.sw.map(q=>[q[0],q[3]]))), gA=X.g/k;
+  /* in aria: la caviglia passa per i punti di sw; ai due capi segue il piede a terra (stessa posizione e stessa velocita') */
+  const Z=[], Y=[]; [0,0.03,st-0.06,st-0.03,st].forEach(t=>{ const o=off(P(t)); Z.push([t,fz(t)+o[0]]); Y.push([t,gA+o[1]]); }); G.sw.forEach(q=>{ Z.push([q[0],q[1]]); Y.push([q[0],q[2]-0.08+gA]); });
+  { const o=off(P(0.97)); Z.push([0.975,G.a+S*0.025*0.6+off(P(0.975))[0]]); Y.push([0.975,gA+off(P(0.975))[1]+0.012]); }
+  const cz=_gtCurve(Z), cy=_gtCurve(Y); G.X=X;
+  return G.fn=t=>{ t=((t%1)+1)%1; const p=P(t); if(t<=st) return { z:fz(t), y:0, p }; const o=off(p); return { z:cz(t)-o[0], y:Math.max(0,cy(t)-gA-o[1]), p }; }; }
+/* la posa al momento u (0..1) del ciclo */
+function gtPose(X,G,u,f){
+  const c2=x=>Math.cos(2*Math.PI*x), s2=x=>Math.sin(2*Math.PI*x), F=_gtFoot(X,G), r=u+G.yp-0.06, R=F(r), L=F(r+0.5), A=G.ar;
+  const P=dnP({ st:G.gt, x:G.x*s2(r-0.06), y:G.y+G.ya*c2(2*(r-G.yp))*(G.st<0.5?-1:1), z:G.z, hy:-G.hy*c2(r), hr:-G.hr*(f?1.35:1)*s2(r+0.08), hp:G.hp+0.012*c2(2*r), cp:G.cp-0.015*c2(2*r), cy:G.cy*c2(r-0.02), cr:G.cr*(f?1.2:1)*s2(r+0.06), np:G.np, nl:0.12, ny:0,
+    lx:-G.w*(f?0.8:1), rx:G.w*(f?0.8:1), lw:-G.tw, rw:G.tw, lk:G.k, rk:G.k, lz:L.z, ly:L.y, lp:L.p, rz:R.z, ry:R.y, rp:R.p });
+  /* braccia: spalla e gomito a pendolo, il braccio destro va col piede sinistro */
+  const arm=(q,sg)=>{ const h=-c2(q-A.lag), th=A.c+A.a*h, e=A.e+A.ea*(0.5+0.5*h)-(A.e>1?A.ea*0.6*Math.max(0,-h):0), y=-(0.52*Math.cos(th)+0.46*Math.cos(th+e)), z=0.52*Math.sin(th)+0.46*Math.sin(th+e), fw=0.5+0.5*h; return [sg*(A.x*(f?0.85:1)-A.xa*fw),y,z,sg*(0.16+(A.e>1?0.14:0)),-Math.cos(th),Math.sin(th),A.pr*(0.6+0.4*fw),0.06+0.05*h,A.cl]; };
+  const a=arm(r+0.5,-1), b=arm(r,1); _dArmL(P,a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8]); _dArmR(P,b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8]); return P; }
+/* lo scheletro del modello. Quelli generici (31 ossa) hanno altri nomi e una vertebra in meno: si traducono */
+const _GT_AL={ Bone:"Root", Torso:"Chest", Abdomen:"Torso", "Palm.L":"Wrist.L", "Palm.R":"Wrist.R" };
+function gtClips(key,root,kinds,was){
+  const M=GTM[key]=GTM[key]||{ clips:{} }; if(M.no) return null; const need=kinds.filter(k=>!M.clips[k]); if(!need.length) return M;
+  const X=M.X||(M.X=_dnRig(root,/^npc(Man2?|Woman|Suit)$/.test(key)?_GT_AL:null)); if(X) X.al=/^npc(Man2?|Woman|Suit)$/.test(key); if(!X){ M.no=true; return null; }
+  if(!M.rest) M.rest=X.pins.map(k=>({ n:_boneKey(k.tn.name), q:k.q.clone(), p:k.p.clone() })).filter(o=>!/^(Root|Bone|PT|PoleTarget)/.test(o.n));
+  const out=dnPins(X), f=/W$|Woman/.test(key), n=24;
+  need.forEach(kn=>{ const G=GAITS[kn], T={}, D=["Body","Abdomen","Torso","Chest","Neck","Head"];
+    ["L","R"].forEach(s=>D.push("Shoulder."+s,"UpperArm."+s,"LowerArm."+s,"Wrist."+s,"UpperLeg."+s,"LowerLeg."+s,"Foot."+s));
+    for(let i=0;i<=n;i++){ dnSolve(X,gtPose(X,G,(i%n)/n,f),out); D.forEach(b=>{ const o=X.N[b]; if(!o||o.v) return; const t=out[o.i], nm=_boneKey(o.tn.name), e=T[nm]||(T[nm]={ q:[] }); const q=t.q.clone(), l=e.q[e.q.length-1]; if(l&&BABYLON.Quaternion.Dot(l,q)<0) q.scaleInPlace(-1); e.q.push(q);
+        if(/^(Body|Foot)/.test(b)) (e.p||(e.p=[])).push(t.p.clone()); }); }
+    /* tutto il resto (dita un po' chiuse, a pugno di corsa) resta fermo: si mette una volta quando parte la clip */
+    const fin=[]; for(const b in X.N){ const o=X.N[b]; if(o.v) continue; const nm=_boneKey(o.tn.name); if(T[nm]||/^(Root|PT)/.test(b)) continue; const t=out[o.i]; const th=X.al&&/^Thumb/.test(nm)&&was.get(nm);          // il pollice dei modelli generici: com'era nella clip di prima
+      if(X.al && nm==="Thumb1.R"){ const v=_dnLoc(o,[-1,0,0]), s=Math.sin(0.55), q=_qM([v[0]*s,v[1]*s,v[2]*s,Math.cos(0.55)],o.q0); t.q.copyFromFloats(q[0],q[1],q[2],q[3]); }   // questo restava dritto in su
+      fin.push({ n:nm, q:(th||t.q).clone(), was:was.has(nm)&&/^(Index|Middle|Ring|Pinky|Thumb|Fingers)/.test(nm), r:X.pins[o.i].q.clone() }); }
+    const A=[]; for(const b in T){ const mk=(pr,ty,v)=>{ const an=new BABYLON.Animation("gt_"+kn+"_"+b,pr,60,ty,BABYLON.Animation.ANIMATIONLOOPMODE_CYCLE); an.setKeys(v.map((x,i)=>({ frame:i*G.T*60/n, value:x }))); A.push([b,an]); };
+      mk("rotationQuaternion",BABYLON.Animation.ANIMATIONTYPE_QUATERNION,T[b].q); if(T[b].p) mk("position",BABYLON.Animation.ANIMATIONTYPE_VECTOR3,T[b].p); }
+    M.clips[kn]={ A, fin, G, v:G.S*X.k/G.T/root.scaling.y }; });
+  return M; }
+/* le clip nuove al posto di Walk e Run di questo corpo (root = holder gia' in scala). kinds = { Walk:"walk", Run:"jog" } */
+function gtFit(key,root,anims,kinds){
+  if(typeof GAITS==="undefined" || !anims.Walk || !anims.Run) return; let M=null; try{ M=gtClips(key,root,Object.values(kinds),new Map(anims.Walk.targetedAnimations.filter(a=>a.animation.targetProperty==="rotationQuaternion").map(a=>[_boneKey(a.target.name),a.animation.getKeys()[0].value]))); }catch(e){ console.warn("[passo]",key,e); (GTM[key]||(GTM[key]={})).no=true; } if(!M) return;
+  const at=new Map(); new Set(root.getChildMeshes(false).map(m=>m.skeleton).filter(Boolean)).forEach(sk=>sk.bones.forEach(b=>{ const t=b.getTransformNode&&b.getTransformNode(); if(t){ const n=_boneKey(t.name); if(!at.has(n)) at.set(n,t); } }));
+  const bones=l=>l.map(o=>({ tn:at.get(o.n), q:o.q, p:o.p, was:o.was, r:o.r })).filter(o=>o.tn), rest=bones(M.rest);
+  for(const nm in kinds){ const C=M.clips[kinds[nm]], old=anims[nm], g=new BABYLON.AnimationGroup(old.name,scene); C.A.forEach(([n,an])=>{ const t=at.get(n); if(t) g.addTargetedAnimation(an,t); });
+    g.__gt=C; g.__gv=C.v*root.scaling.y; g.__fin=bones(C.fin); g.__rest=rest; old.dispose(); anims[nm]=g; } }
+/* a che punto del ciclo e' (per passare da passo a corsa senza cambiare gamba) */
+const _gtPh=g=>{ try{ return g&&g.__gt&&g.isStarted&&g.animatables.length?(g.animatables[0].masterFrame-g.from)/(g.to-g.from):null; }catch(e){ return null; } };
+const _gtQ=(t,q)=>{ if(t.rotationQuaternion) t.rotationQuaternion.copyFrom(q); else t.rotationQuaternion=q.clone(); };
+/* fa partire una clip. car = chi si sposta, prev = la clip di prima, stop = come si fermano le altre, me = il giocatore */
+const GAI={ live:new Map(), mix:new Set(), n:0, t:0, on:true };
+function gtGo(g,car,prev,stop,me){
+  const ph=_gtPh(prev), gait=!!g.__gt, was=!!(prev&&prev.__gt), S=(gait||was)&&prev&&(gait||/(^|[|_])Idle$/.test(g.name))?_gtShot(gait?g:prev,car):null;
+  stop(); GAI.live.delete(car);
+  if(!gait && was){ const T=new Set(g.targetedAnimations.map(a=>a.target)); prev.__rest.forEach(o=>{ if(!T.has(o.tn)){ if(o.tn.rotationQuaternion) o.tn.rotationQuaternion.copyFrom(o.q); o.tn.position.copyFrom(o.p); } }); }
+  if(gait) g.__fin.forEach(o=>{ if(me && !o.was && o.r && o.tn.rotationQuaternion && Math.abs(BABYLON.Quaternion.Dot(o.tn.rotationQuaternion,o.r))<0.9995) return; _gtQ(o.tn,o.q); if(o.p) o.tn.position.copyFrom(o.p); });
+  g.start(true,1);
+  if(gait){ const u=ph!=null?ph:me?0:Math.random(); if(u>0.001) try{ g.goToFrame(g.from+(g.to-g.from)*u); }catch(e){} const p=car.position; GAI.live.set(car,{ g, x:p.x, z:p.z, v:-1, r:1, q:0, me }); }
+  if(S) GAI.mix.add(S); }
+/* dalla posa di adesso a quella nuova in 0,2 s, invece di uno scatto (solo da vicino) */
+function _gtShot(g,car){ try{ if(!GAI.on || scene.activeCamera!==camera || FRE.lv>2 || BABYLON.Vector3.DistanceSquared(car.getAbsolutePosition(),camera.globalPosition)>400) return null; }catch(e){ return null; }
+  GAI.mix.forEach(m=>{ if(m.car===car){ _gtUndo(m); GAI.mix.delete(m); } });
+  return { car, t:performance.now(), L:g.__rest.filter(o=>o.tn.rotationQuaternion).map(o=>({ tn:o.tn, q:o.tn.rotationQuaternion.clone(), p:o.tn.position.clone(), q1:new BABYLON.Quaternion(), p1:new BABYLON.Vector3() })), on:false }; }
+function _gtUndo(m){ if(!m.on) return; m.on=false; m.L.forEach(o=>{ if(o.tn.rotationQuaternion) o.tn.rotationQuaternion.copyFrom(o.q1); o.tn.position.copyFrom(o.p1); }); }
+scene.onBeforeAnimationsObservable.add(()=>{ GAI.mix.forEach(_gtUndo); try{ gtTick(); }catch(e){ if(!GAI.err){ GAI.err=1; console.warn("[passo]",e); } } });
+scene.onBeforeActiveMeshesEvaluationObservable.add(()=>{ if(!GAI.mix.size) return; const now=performance.now(); GAI.mix.forEach(m=>{ const u=(now-m.t)/200; if(u>=1 || m.car.isDisposed() || (m.car===player && (MV.me.mode||SIT.on||RIDE.on))){ GAI.mix.delete(m); return; } const k=1-u*u*(3-2*u); m.on=true;
+    m.L.forEach(o=>{ const q=o.tn.rotationQuaternion; if(!q) return; o.q1.copyFrom(q); o.p1.copyFrom(o.tn.position); BABYLON.Quaternion.SlerpToRef(q,o.q,k,q); BABYLON.Vector3.LerpToRef(o.p1,o.p,k,o.tn.position); }); }); });
+/* il ritmo segue la velocita' vera: metri fatti dal corpo / metri che fa la clip. Fermo sul posto (tapis roulant) = ritmo suo */
+function gtTick(){ const now=performance.now(), dt=(now-GAI.t)/1000; GAI.t=now; GAI.n++; if(!(dt>0.001)) return; const a=1-Math.exp(-Math.min(dt,0.5)/0.16);
+  GAI.live.forEach((s,car)=>{ const g=s.g; if(!g.isStarted || car.isDisposed()){ GAI.live.delete(car); return; }
+    const p=car.position, d=Math.hypot(p.x-s.x,p.z-s.z); s.x=p.x; s.z=p.z; if(dt<1 && d/dt<14) s.v=s.v<0?(d>0?d/dt:-1):s.v+(d/dt-s.v)*a;
+    const G=g.__gt.G; let r=1; if(s.v>0.12){ s.q=0; r=Math.max(G.min,Math.min(G.max,s.v/g.__gv)); } else if((s.q+=dt)<0.6) r=s.r;
+    if(Math.abs(r-s.r)>0.04*s.r){ s.r=r; g.speedRatio=r; }
+    /* le dita che la clip di una volta teneva ferme: chi smette di reggere qualcosa camminando le ritrova a posto */
+    if(GAI.n%8===0) g.__fin.forEach(o=>{ if(o.was) o.tn.rotationQuaternion.copyFrom(o.q); }); }); }
+/* ===== passo: fine ===== */
 /* ===== balli: fine ===== */
 /* ===== gara di break: inizio =====================================================
    24 dic (Giacomo: «i passi di break dance puri quando fanno una sfida di break dance, oltre a skate e danza, alternano... puoi
@@ -119050,6 +119170,7 @@ const Presenza=(function(){
     const AL={ Walk:["Walking","walk","Run","Running"], Idle:["idle","Stand","Standing"] };
     for(const k in AL){ if(anims[k]) continue;
       for(let i=0;i<AL[k].length;i++){ if(anims[AL[k][i]]){ anims[k]=anims[AL[k][i]]; break; } } }
+    gtFit(softK,holder,anims,{ Walk:"brisk", Run:"run" });
     /* pin delle gambe alla bind-pose: stessa correzione dei piedi deformati
        gia' fatta per il giocatore e per gli NPC. Attivo solo in Idle. */
     const pins=[]; { const visti=new Set(), tnVisti=new Set();
@@ -119074,7 +119195,7 @@ const Presenza=(function(){
     const b={ rig:rig, prof:!!prof, id:id, carrier:carrier, holder:holder, meshes:meshes, anims:anims,
       pins:pins, pinsStand:pins, holderY0:holder.position.y, sit:null, cur:null, anim:null, noPin:false, usato:false, libero:Date.now(), look:"",
       play:function(nm){ const g=this.anims[nm]; if(!g||this.cur===g) return;
-        for(const k in this.anims) this.anims[k].stop(); g.start(true); this.cur=g; } };
+        gtGo(g,this.carrier,this.cur,()=>{ for(const k in this.anims) this.anims[k].stop(); }); this.cur=g; } };
     /* targhetta: stesso sistema degli NPC, quindi sbiadisce con la distanza
        da sola. Nasce NASCOSTA e senza testo: si accende solo se quel compagno
        e' in tabella. `area` la riscrive tick() a ogni fotogramma, perche' un
@@ -119483,7 +119604,7 @@ const Presenza=(function(){
       b.carrier.rotation.y+=d2*Math.min(1,9*dt);
       /* cammina finche' sta ancora scorrendo verso il campione ricevuto e
          quel tratto era abbastanza lungo: fermo = Idle, come i pedoni. */
-      let vuole=(!e.ride && (ora-e.t0)<e.dur && e.vel>0.35) ? "Walk" : "Idle";   // in sella: gambe ferme
+      let vuole=(!e.ride && (ora-e.t0)<e.dur && e.vel>0.35) ? (e.vel>(b.anim==="Run"?4:4.6) && b.anims.Run ? "Run" : "Walk") : "Idle";   // in sella: gambe ferme
       if(mvA && vuole==="Idle") vuole=mvA;                // 🤸 24 dic: il compagno saluta
       if(vuole!==b.anim){ b.anim=vuole; b.noPin=(vuole!=="Idle"); b.play(vuole); }
     }
