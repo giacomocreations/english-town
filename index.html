@@ -8680,9 +8680,10 @@ function _visScegli(oct){ _visNf++;
     d[j++]=m; }
   if(gioco) _visU.forEach((u,k)=>{ if(k.isDisposed()){ _visU.delete(k); return; } k.computeWorldMatrix(); /* 25 dic: se il veicolo non si disegna nessuno ricalcola la sua radice, e restava «dov'era» per sempre: bus senza carrozzeria al fiume */ const q=k.getAbsolutePosition(), x=q.x, y=q.y, z=q.z, r=u.r; u.d=Math.hypot(x-C.x,y-C.y,z-C.z); u.vis=true; if(u.d<r+4) return;
     for(let i=0;i<24;i+=4) if(p[i]*x+p[i+1]*y+p[i+2]*z+p[i+3]<-r){ u.vis=false; return; } if(cop && _visCoperto(x,y,z,r)) u.vis=false; });
-  for(let i=0;i<D.length;i++){ const m=D[i]; if(m.isDisposed() || !m.isEnabled()) continue; if(m.__nu===undefined) m.__nu=/^c(b|sh)$/.test(m.name) && m.parent && m.parent.name==="cl"?m.parent:null; if(m.__nu && gioco && !_visNuvola(m,p)) continue; if(gioco){ if(m.__npS===true) continue; const u=m.__vu; if(u && (!u.vis || u.d-u.r>(sale?m.__vuD*0.3:m.__vuD))){ nc++; continue; } }
+  for(let i=0;i<D.length;i++){ const m=D[i]; if(m.isDisposed() || !m.isEnabled()) continue; if(m.__nu===undefined) m.__nu=/^c(b|sh)$/.test(m.name) && m.parent && m.parent.name==="cl"?m.parent:null; if(m.__nu && gioco && !_visNuvola(m,p)) continue; if(gioco){ if(m.__npS===true || m.__uS===true) continue; const u=m.__vu; if(u && (!u.vis || u.d-u.r>(sale?m.__vuD*0.3:m.__vuD))){ nc++; continue; } }
     if(cop && m.__cS===2 && !m.__vu && !m.skeleton && !m.hasThinInstances && !m.billboardMode && !m.alwaysSelectAsActiveMesh && m.__cR<12 && _visCoperto(m.__cX,m.__cY,m.__cZ,m.__cR+0.25)){ nc++; continue; }
     d[j++]=m; }
+  if(gioco) for(let i=0;i<UNI.att.length;i++){ const U=UNI.att[i]; if(U.att && !U.lead.isDisposed() && U.lead.isEnabled()) for(let k=0;k<U.x.length;k++) d[j++]=U.x[k]; }
   O.length=j; if(d.length>j+2000) d.length=j; _vis.vis=j; _vis.cop=nc; return O; }
 scene.onBeforeRenderObservable.add(()=>{ try{ _visPrepara(); }catch(e){ _vis.occ=[]; console.warn("palazzi che coprono:",e); } });
 scene.onBeforeRenderObservable.add(()=>{
@@ -8714,6 +8715,69 @@ scene.onBeforeRenderObservable.add(()=>{
 const PG_DIST={ basso:70, medio:110, alto:170, max:170 };
 /* da quanti metri un pezzo del personaggio e' piu' piccolo di un paio di pixel */
 function _npLim(m){ const n=m.name; return /^(coatBtn|coatFlap|coatZip|eyelid)/.test(n)?(qLevel==="basso"?14:32):/^acc/.test(n)?(qLevel==="basso"?45:85):1e9; }
+/* =====================================================================
+   25 dic (Giacomo, Victus al fiume: 47 persone in vista = 12 ms su 37): OGNI PERSONA IN POCHI DISEGNI (modulo UNI). Una persona vestita sono 6-15 mesh con lo
+   stesso scheletro o con scheletri attaccati agli stessi nodi (corpo, giacca, bottoni, cintura, occhiali...): ognuna un disegno, una scelta e un'ombra.
+   Oltre UNI.lim metri dalla camera i pezzi a tinta unita si disegnano in due mesh sole (una per i materiali PBR, una per gli Standard): colore, luce propria e
+   ruvidita' di ogni pezzo stanno nei vertici (uD, uE, uS), il materiale e' uno per tutti. Il viso dipinto, le fantasie, le scarpe di marca e le trasparenze
+   restano mesh loro. Da vicino si vede sempre la persona intera di prima.
+   I pezzi veri RESTANO nella scena (vestiti, colori, clic, camera delle foto e specchi usano quelli): hanno solo __uS=true, che la scelta e le ombre leggono.
+   Se un pezzo cambia (firma: acceso, geometria, materiale, colore) la persona torna subito ai pezzi veri e l'unione si rifa' dopo.
+   Via d'uscita: ET.personeUnite(false). */
+const UNI={ on:!TOCCO, lim:9, att:[], tutte:new Set(), t:0, err:0, mat:{}, max:60, fatte:0,
+  vale(){ return this.on && _visOn && area==="town" && scene.activeCamera===camera && camera.mode===0; } };
+class UniPlugin extends BABYLON.MaterialPluginBase{
+  constructor(mt){ super(mt,"Uni",240,{ UNIFX:false }); this.std=!mt.albedoColor; this._enable(true); }
+  getClassName(){ return "UniPlugin"; }
+  prepareDefines(d){ d.UNIFX=true; }
+  getAttributes(a){ a.push("uD","uE"); if(this.std) a.push("uS"); }
+  getCustomCode(t){ const s=this.std;
+    if(t==="vertex") return { CUSTOM_VERTEX_DEFINITIONS:`attribute vec4 uD; attribute vec4 uE; varying vec4 vUD; varying vec4 vUE;${s?" attribute vec4 uS; varying vec4 vUS;":""}`, CUSTOM_VERTEX_MAIN_END:`vUD=uD; vUE=uE;${s?" vUS=uS;":""}` };
+    return s?{ CUSTOM_FRAGMENT_DEFINITIONS:"varying vec4 vUD; varying vec4 vUE; varying vec4 vUS;", CUSTOM_FRAGMENT_BEFORE_LIGHTS:"diffuseColor=vUD.rgb;", "!float glossiness=vSpecularColor\\.a;\\s*vec3 specularColor=vSpecularColor\\.rgb;":"float glossiness=vUS.a*256.0;vec3 specularColor=vUS.rgb;", "!vec3 emissiveColor=vEmissiveColor;":"vec3 emissiveColor=vUE.rgb;" }
+      :{ CUSTOM_FRAGMENT_DEFINITIONS:"varying vec4 vUD; varying vec4 vUE;", CUSTOM_FRAGMENT_BEFORE_LIGHTS:"surfaceAlbedo=vUD.rgb;", "!reflectivityBlock\\(\\s*vReflectivityColor":"reflectivityBlock(vec4(vReflectivityColor.r,vUE.a,vReflectivityColor.b,vReflectivityColor.a)", "!vec3 finalEmissive=vEmissiveColor;":"vec3 finalEmissive=vUE.rgb;" }; } }
+/* il materiale unico: come quello del primo pezzo (luci, nebbia, riflessi), ma bianco e a due facce */
+function _uniMat(mt){ const k=mt.albedoColor?"pbr":"std"; if(UNI.mat[k]) return UNI.mat[k]; const x=mt.albedoColor?new BABYLON.PBRMaterial("etUniPbr",scene):new BABYLON.StandardMaterial("etUniStd",scene);
+  for(const p in x){ if(p[0]==="_" || /^(name|id|uniqueId|state|alpha.*|transparencyMode|sideOrientation|checkReady.*|backFaceCulling|twoSidedLighting|metallic|roughness|specularPower|fillMode|pointsCloud|wireframe)$/.test(p)) continue; try{ const v=mt[p]; if((typeof v==="number" || typeof v==="boolean") && x[p]!==v) x[p]=v; }catch(e){} }
+  if(mt.albedoColor){ x.metallic=0; x.roughness=0.8; } x.backFaceCulling=false; x.twoSidedLighting=true; new UniPlugin(x); return UNI.mat[k]=x; }
+/* il viso dipinto sta solo dove sfc.z>0: mani, gambe e orecchie usano lo stesso materiale ma sono pelle semplice */
+function _uniViso(g){ if(g.__uVi===undefined){ let v=false; const a=g.getVerticesData("sfc"); if(a) for(let i=2;i<a.length;i+=3) if(a[i]>0.01){ v=true; break; } g.__uVi=v; } return g.__uVi; }
+/* chi puo' stare nell'unione */
+function _uniBuono(m){ const mt=m.material; if(!m.skeleton || !mt || m.isDisposed() || !m.isVisible || !m.isEnabled() || m.visibility!==1 || m.__npcCast!==true || m.renderingGroupId || m.morphTargetManager || m.hasVertexAlpha || m.isAnInstance || m.hasThinInstances || !m.geometry || !m.subMeshes || m.subMeshes.length!==1 || m.numBoneInfluencers>4 || /^eyelid/.test(m.name)) return false;
+  if(mt.subMaterials || !(mt.albedoColor||mt.diffuseColor) || mt.alpha<1 || mt.wireframe || mt.emissiveTexture || mt.albedoTexture || mt.diffuseTexture || mt.bumpTexture || mt.opacityTexture || mt.disableDepthWrite || mt.metallic>0.05) return false;
+  const s=mt.__softP; return !(s && ((s.face && _uniViso(m.geometry)) || s.pat || s.shoe)); }
+function _uniFirma(ms){ let h=17, c=0; const g=(v)=>{ h=(Math.imul(h,31)+((v*4096)|0))|0; }; for(let i=0;i<ms.length;i++){ const m=ms[i]; if(!_uniBuono(m)) continue; c++; const mt=m.material, a=mt.albedoColor||mt.diffuseColor, e=mt.emissiveColor; h=(Math.imul(h,31)+m.uniqueId)|0; h=(Math.imul(h,31)+m.geometry.uniqueId)|0; h=(Math.imul(h,31)+mt.uniqueId)|0; g(a.r); g(a.g); g(a.b); g(e.r); g(e.g); g(e.b); if(mt.roughness!=null) g(mt.roughness); } return h*64+Math.min(63,c); }
+/* il colore di un pezzo come lo calcola il suo materiale (SoftPlugin.bindForSubMesh: esponente dei colori scritti a mano) */
+function _uniGam(mt){ const s=mt.__softP; if(!s || s.std) return 0; if(!s.a0) return s.gam; const c=mt.albedoColor; return (c===mt.__sfPaint||c.equalsWithEpsilon(s.a0,0.002))?0:s.kind===3?0:s.kind===0?1.2:0.5; }
+/* da uno scheletro all'altro (testa, busto, gambe e piedi hanno ognuno il suo): le ossa devono seguire gli stessi nodi. La posa di riposo puo' differire di uno spostamento
+   T uguale per tutte (i modelli compressi hanno ogni parte nel suo riquadro): si applica ai vertici */
+function _uniOssa(A,B){ if(A===B) return null; const M=new Map(); A.bones.forEach(b=>{ const n=b.getTransformNode(); if(n) M.set(n,b); }); let T=null; const X=new BABYLON.Matrix(), R=B.bones.map(b=>{ const a=M.get(b.getTransformNode()); if(!a) return -1; const p=a.getAbsoluteInverseBindMatrix(), q=b.getAbsoluteInverseBindMatrix(); if(!T) T=q.multiply(BABYLON.Matrix.Invert(p));
+    T.multiplyToRef(p,X); for(let i=0;i<16;i++) if(Math.abs(X.m[i]-q.m[i])>5e-4) return -1; return a.getIndex(); }); R.T=T; return R; }
+function _uniFai(n,ms){ const L=ms.filter(_uniBuono), U={ n, x:[], P:[], sig:_uniFirma(ms), t:performance.now(), usata:0, lead:null }; if(L.length<3) return U;
+  L.sort((a,b)=>b.getTotalVertices()-a.getTotalVertices()); const lead=U.lead=L[0], W=lead.computeWorldMatrix(true).m, sk=lead.skeleton, OS=new Map(), so=lead._getWorldMatrixDeterminant()<0; const G={ pbr:[], std:[] };
+  for(const m of L){ const w=m.computeWorldMatrix(true).m; let ok=m.skeleton.needInitialSkinMatrix===sk.needInitialSkinMatrix && !m.skeleton.needInitialSkinMatrix; for(let i=0;i<16&&ok;i++) if(Math.abs(w[i]-W[i])>1e-3) ok=false; if(!ok || m.receiveShadows!==lead.receiveShadows || m.applyFog!==lead.applyFog) continue;
+    if(!OS.has(m.skeleton)) OS.set(m.skeleton,_uniOssa(sk,m.skeleton)); const mp=OS.get(m.skeleton), ji=m.getVerticesData("matricesIndices"), jw=m.getVerticesData("matricesWeights"), p=m.getVerticesData("position"), q=m.getVerticesData("normal"), I=m.getIndices(); if(!ji || !jw || !p || !q || !I || m.isVerticesDataPresent("matricesIndicesExtra")) continue;
+    if(mp){ let no=false; for(let i=0;i<ji.length;i++) if(jw[i]>0 && !(mp[ji[i]]>=0)){ no=true; break; } if(no) continue; } let pp=p, qq=q; if(mp && mp.T){ const t=mp.T, a=new BABYLON.Vector3(), nn=p.length; pp=new Float32Array(nn); qq=new Float32Array(nn); for(let i=0;i<nn;i+=3){ BABYLON.Vector3.TransformCoordinatesFromFloatsToRef(p[i],p[i+1],p[i+2],t,a); a.toArray(pp,i); BABYLON.Vector3.TransformNormalFromFloatsToRef(q[i],q[i+1],q[i+2],t,a); a.normalize(); a.toArray(qq,i); } }
+    G[m.material.albedoColor?"pbr":"std"].push({ m, mp, ji, jw, p:pp, q:qq, I }); }
+  const dir=m=>{ const s=m.sideOrientation!=null?m.sideOrientation:m.material.sideOrientation; return s==null?1:s; };
+  for(const k of ["pbr","std"]){ const g=G[k]; if(g.length<2) continue; let nv=0, ni=0; g.forEach(o=>{ nv+=o.p.length/3; ni+=o.m.subMeshes[0].indexCount; });
+    const P=new Float32Array(nv*3), N=new Int16Array(nv*4), J=new Uint8Array(nv*4), Q=new Uint16Array(nv*4), D=new Uint16Array(nv*4), E=new Uint16Array(nv*4), S=k==="std"?new Uint16Array(nv*4):null, X=nv>65535?new Uint32Array(ni):new Uint16Array(ni), d0=dir(g[0].m), u=v=>Math.max(0,Math.min(65535,Math.round(v*65535))); let v0=0, i0=0;
+    for(const o of g){ const m=o.m, mt=m.material, nn=o.p.length/3, c=mt.albedoColor||mt.diffuseColor, e=mt.emissiveColor, gm=k==="pbr"?_uniGam(mt):0, col=m.useVertexColors?m.getVerticesData("color"):null, cs=col?col.length/nn:0, s=mt.specularColor, pele=mt.__softP&&mt.__softP.kind===0;
+      const b=[c.r,c.g,c.b].map(v=>gm>0.01?v*Math.pow(Math.max(v,0.0005),gm):v), ei=mt.emissiveIntensity!=null?mt.emissiveIntensity:1; P.set(o.p,v0*3);
+      for(let i=0;i<nn;i++){ const a=(v0+i)*4, r=col?col[i*cs]:1, gg=col?col[i*cs+1]:1, bb=col?col[i*cs+2]:1; N[a]=o.q[i*3]*32767; N[a+1]=o.q[i*3+1]*32767; N[a+2]=o.q[i*3+2]*32767; for(let j=0;j<4;j++){ const w=o.jw[i*4+j], z=o.ji[i*4+j]; Q[a+j]=u(w); J[a+j]=w>0?(o.mp?o.mp[z]:z):0; }
+        D[a]=u(b[0]*r); D[a+1]=u(b[1]*gg); D[a+2]=u(b[2]*bb); D[a+3]=65535; const t=x=>pele?Math.min(1.3,Math.max(0,x)):1; E[a]=u(e.r*ei*t(r)); E[a+1]=u(e.g*ei*t(gg)); E[a+2]=u(e.b*ei*t(bb)); E[a+3]=k==="pbr"?u(mt.roughness==null?0.8:mt.roughness):0; if(S){ S[a]=u(s.r); S[a+1]=u(s.g); S[a+2]=u(s.b); S[a+3]=u(mt.specularPower/256); } }
+      const sm=m.subMeshes[0], gira=dir(m)!==d0; for(let i=0;i<sm.indexCount;i+=3){ const a=o.I[sm.indexStart+i]+v0, bb=o.I[sm.indexStart+i+1]+v0, cc=o.I[sm.indexStart+i+2]+v0; X[i0++]=a; X[i0++]=gira?cc:bb; X[i0++]=gira?bb:cc; } v0+=nn; }
+    const x=new BABYLON.Mesh("etUni",scene), VB=BABYLON.VertexBuffer, vb=(dt,kind,size,stride,type,norm)=>x.setVerticesBuffer(new VB(engine,dt,kind,{ updatable:false, size, stride, type, normalized:norm, useBytes:true, takeBufferOwnership:true })); x.setVerticesData("position",P,false); vb(N,"normal",3,8,VB.SHORT,true); vb(J,"matricesIndices",4,4,VB.UNSIGNED_BYTE,false); vb(Q,"matricesWeights",4,8,VB.UNSIGNED_SHORT,true); vb(D,"uD",4,8,VB.UNSIGNED_SHORT,true); vb(E,"uE",4,8,VB.UNSIGNED_SHORT,true); if(S) vb(S,"uS",4,8,VB.UNSIGNED_SHORT,true); x.setIndices(X,nv);
+    x.skeleton=sk; x.numBoneInfluencers=Math.max(...g.map(o=>o.m.numBoneInfluencers)); x.material=_uniMat(g[0].m.material); x.sideOrientation=d0; x.receiveShadows=lead.receiveShadows; x.applyFog=lead.applyFog; x.isPickable=false; x.alwaysSelectAsActiveMesh=true; x.intersects=_batNoRaggio; x.__uniM=x.__noCull=x.__camSkip=x.__noTint=x.__glowBlack=true;
+    x.computeWorldMatrix=()=>lead.computeWorldMatrix(); x.getWorldMatrix=()=>lead.getWorldMatrix(); x._getWorldMatrixDeterminant=()=>lead._getWorldMatrixDeterminant(); x.getBoundingInfo=()=>lead.getBoundingInfo(); scene.removeMesh(x); U.x.push(x); g.forEach(o=>U.P.push(o.m)); }
+  UNI.fatte++; return U; }
+function _uniVia(U){ _uniLascia(U); U.x.forEach(x=>x.dispose(false,false)); U.x.length=0; UNI.tutte.delete(U); if(U.n.__u===U) U.n.__u=null; FRE.forza=true; }
+function _uniLascia(U){ if(!U.att) return; U.att=false; U.P.forEach(m=>{ m.__uS=false; }); }
+/* chiamata da taglioPersonaggi per ogni persona inquadrata, d = metri dalla camera */
+function _uniPersona(n,ms,d){ let U=n.__u; if(d<(U&&U.att?UNI.lim-1.5:UNI.lim)){ if(U) _uniLascia(U); return; } const now=performance.now();
+  if(U && now-U.t>600+(n.__uR||(n.__uR=Math.random()*300))){ U.t=now; if(U.lead?U.lead.isDisposed()||_uniFirma(ms)!==U.sig:_uniFirma(ms)!==U.sig){ _uniVia(U); U=null; n.__uDopo=now+4000; } }
+  if(!U){ if(now<UNI.t || now<(n.__uDopo||0)) return; if(n.__uV===undefined || now-n.__uV>8000){ n.__uV=now; n.__uDopo=now+700; return; } n.__uV=undefined; UNI.t=now+90;
+    if(UNI.tutte.size>=UNI.max){ let v=null; UNI.tutte.forEach(q=>{ if(!q.att && (!v || q.usata<v.usata)) v=q; }); if(!v) return; _uniVia(v); } U=n.__u=_uniFai(n,ms); UNI.tutte.add(U); }
+  if(!U.x.length) return; U.usata=now; if(!U.att){ U.att=true; U.P.forEach(m=>{ m.__uS=true; }); } UNI.att.push(U); }
 let _pgOn=true, _pgN=-1, _pgT=0; const _pgMesh=new Map(), _pgC=new BABYLON.Vector3();
 function _pgMostra(ms,vis){ for(let i=0;i<ms.length;i++){ const m=ms[i];
   if(vis){ if(m.__pgMask!==undefined){ m.layerMask=m.__pgMask; m.__pgMask=undefined; } }
@@ -8724,6 +8788,7 @@ function taglioPersonaggi(){
   const cam=scene.activeCamera, pl=scene.frustumPlanes; if(!cam||!pl) return;
   const cp=cam.globalPosition, dMax=_pgOn?Math.min(PG_DIST[qLevel]||1e9,FRE.gente[FRE.lv],cam===camera && _siSale()?45:1e9):1e9, r=(sun.shadowEnabled?5:2.5);
   const cop=_visOn && cam===camera && cam.mode===0 && area==="town" && _visCoperture(cp,pl).length>0;
+  const uni=cam===camera && UNI.vale(); if(cam===camera) UNI.att.length=0;
   for(let i=0;i<L.length;i++){ const n=L[i]; if(!n||!n.carrier||!n.holder) continue;
     let ms=_pgMesh.get(n); if(!ms){ ms=n.holder.getChildMeshes(false); _pgMesh.set(n,ms); }
     let vis=true;
@@ -8734,6 +8799,7 @@ function taglioPersonaggi(){
       if(vis){ const d=BABYLON.Vector3.Distance(_pgC,cp), L1=qLevel==="basso"?14:32, L2=qLevel==="basso"?45:85, t=cam!==camera?0:d<L1?0:d<L2?1:2; if(n.__npT!==t || n.__npM!==ms){ n.__npT=t; n.__npM=ms; const q=t===0?0:t===1?L1:L2; for(let i=0;i<ms.length;i++){ const m=ms[i]; m.__npS=_npLim(m)<=q; } }
         const g=d<55?0:d<95?40:75; if(n.__npG!==g || n.__npH!==ms){ n.__npG=g; n.__npH=ms; for(let i=0;i<ms.length;i++){ const k=ms[i].skeleton; if(k) k.__ogni=g; } }
         const h=(TOCCO||qLevel==="basso")&&cam===camera?(d<12?1:d<30?2:d<55?4:8):1; if(n.__npF!==h || n.__npFm!==ms){ n.__npF=h; n.__npFm=ms; for(let i=0;i<ms.length;i++){ const k=ms[i].skeleton; if(k){ k.__ogniF=h; if(k.__fattoF===undefined) k.__fattoF=OMB_T.n-(k.uniqueId%h); } } } } }
+    if(uni && vis && !n.__uNo){ try{ _uniPersona(n,ms,BABYLON.Vector3.Distance(_pgC,cp)); }catch(e){ n.__uNo=true; if(n.__u) _uniVia(n.__u); if(++UNI.err>5) UNI.on=false; console.warn("persone unite:",e); } } else if(cam===camera && n.__u) _uniLascia(n.__u);
     n.__hid=!vis; if(n.carrier.__np!==n) n.carrier.__np=n; _pgMostra(ms,vis); } }
 /* 25 dic (S22 al fiume: 6 fps): giravano le animazioni di tutti (~2.100 ossa a fotogramma), anche di chi e' fuori quadro o in citta' a un chilometro.
    In affanno le animazioni a ciclo di un NPC nascosto si saltano: vanno a tempo d'orologio, quindi quando riappare riprende dal punto giusto. */
@@ -8895,12 +8961,12 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
   if(!_oOn) return null;
   const out=_oList; out.length=0; const S=OMBRA_S;
   const cp=camera.globalPosition, k=_cullOn?(OMBRA_K[qLevel]||0):0;
-  const modo=OFE.modo, NV=OFE.NV, pp=player.position; if(modo===3){ for(let i=0;i<NV.length;i++){ const m=NV[i]; if(m.layerMask!==0 && !m.isDisposed() && !(_visOn && m.__npS===true)) out.push(m); } return out; } if(modo===2 || modo===4) NV.length=0;
+  const uni=UNI.vale(), modo=OFE.modo, NV=OFE.NV, pp=player.position; if(modo===3){ for(let i=0;i<NV.length;i++){ const m=NV[i]; if(m.layerMask!==0 && !m.isDisposed() && !(_visOn && m.__npS===true) && !(uni && m.__uS===true)) out.push(m); } return out; } if(modo===2 || modo===4) NV.length=0;
   for(let i=0;i<n;i++){ const m=list[i]; if(!m || ((modo===1 || modo===2) && (m.__oS===true)!==(modo===1))) continue;
     /* personaggi nascosti dal loro taglio (layerMask 0): con una lista
        propria Babylon non guarda il layerMask, e avrebbero fatto ombra lo
        stesso — con lo scheletro calcolato apposta */
-    if(m.layerMask===0 || (_visOn && m.__npS===true)) continue;
+    if(m.layerMask===0 || (_visOn && m.__npS===true) || (uni && m.__uS===true)) continue;
     /* 25 dic: le ferme hanno gia' la sfera fotografata (__oX.., vedi _octGuardia): niente matrici da ricontrollare, 4.500 mesh a giro */
     if(_visOn && m.__oS===true){ const x=m.__oX, y=m.__oY, z=m.__oZ, q=m.__oR, r=q+0.5, a=x*_oX.x+y*_oX.y+z*_oX.z-_oA, b=x*_oY.x+y*_oY.y+z*_oY.z-_oB;
       if(!(a>-S-r && a<S+r && b>-S-r && b<S+r)) continue; if(k>0 && !m.skeleton){ const lim=q/k, dx=x-cp.x, dy=y-cp.y, dz=z-cp.z; if(dx*dx+dy*dy+dz*dz>lim*lim) continue; } out.push(m); continue; }
@@ -8913,6 +8979,8 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
       if(dx*dx+dy*dy+dz*dz>lim*lim) continue; }
     if(modo===2 || modo===4){ const dx=c.x-pp.x, dz=c.z-pp.z; if(dx*dx+dz*dz<25 && r<6){ NV.push(m); continue; } }
     out.push(m); }
+  if(uni && modo!==1) for(let i=0;i<UNI.att.length;i++){ const U=UNI.att[i]; if(!U.att || U.lead.isDisposed() || U.lead.layerMask===0 || !U.lead.isEnabled()) continue; const c=U.lead.getBoundingInfo().boundingSphere.centerWorld, a=c.x*_oX.x+c.y*_oX.y+c.z*_oX.z-_oA, b=c.x*_oY.x+c.y*_oY.y+c.z*_oY.z-_oB; if(!(a>-S-2 && a<S+2 && b>-S-2 && b<S+2)) continue;
+    const dx=c.x-pp.x, dz=c.z-pp.z, v=(modo===2||modo===4) && dx*dx+dz*dz<25; for(let k=0;k<U.x.length;k++) (v?NV:out).push(U.x[k]); }
   return out; }; }catch(e){ console.warn("ombre attorno al giocatore non agganciate",e); }
 
 /* =====================================================================
@@ -9279,7 +9347,7 @@ function provaVelocita(){ if(_provaOn) return; _provaOn=true; const box=document
       DET.push("ms: "+[...E].sort((a,b)=>b[1][0]-a[1][0]).slice(0,10).map(([k,e])=>k+" "+(e[0]/N).toFixed(1)+(e[1]>3e5*N?" ("+Math.round(e[1]/N/3000)+"k)":"")).join(", "));
       DET.push("game: "+M.map((v,i)=>[v/N,i]).sort((a,b)=>b[0]-a[0]).slice(0,4).map(([v,i])=>v.toFixed(1)+" "+(C[i].name||String(C[i]).replace(/\s+/g," ").slice(4,40))).join(" | "));
       const T=m=>m.getTotalIndices()/3*(m.hasThinInstances?m.thinInstanceCount:1), top=(A,n)=>{ const H=new Map(); for(let i=0;i<n;i++){ const m=A[i]; if(!m || !m.isEnabled() || !m.getTotalIndices) continue; const k=m.name.replace(/[0-9]+/g,"#"); H.set(k,(H.get(k)||0)+T(m)); } return [...H].sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>k+" "+Math.round(v/1000)+"k").join(", "); };
-      const A=scene._activeMeshes; DET.push("tri scene: "+top(A.data,A.length)); const O=_ombraLista(0,sm.renderList,sm.renderList.length)||[]; DET.push("tri shadow: "+top(O,O.length)+" ("+O.length+")"); DET.push("static "+_octSt.length+" moving "+scene.selectionOctree.dynamicContent.length+" people "+scene._activeSkeletons.length+" copies "+OFE.giri+" hold "+FRE.pc); DET.push("probe "+SONDA.n+"/"+SONDA.chieste+" "+SONDA.chi.slice(0,110)); }; };
+      const A=scene._activeMeshes; DET.push("tri scene: "+top(A.data,A.length)); const O=_ombraLista(0,sm.renderList,sm.renderList.length)||[]; DET.push("tri shadow: "+top(O,O.length)+" ("+O.length+")"); DET.push("static "+_octSt.length+" moving "+scene.selectionOctree.dynamicContent.length+" people "+scene._activeSkeletons.length+" united "+UNI.att.length+"/"+UNI.tutte.size+" copies "+OFE.giri+" hold "+FRE.pc); DET.push("probe "+SONDA.n+"/"+SONDA.chieste+" "+SONDA.chi.slice(0,110)); }; };
   let js=0, t1=0, sal=0; const a=engine.onBeginFrameObservable.add(()=>{ t1=performance.now(); }), b=engine.onEndFrameObservable.add(()=>{ js+=performance.now()-t1; if((FRE.lv||FRE.pc) && FRE.salta) sal++; });
   const fine=()=>{ engine.onBeginFrameObservable.remove(a); engine.onEndFrameObservable.remove(b); let h=""; try{ h=performance.memory?" mem "+Math.round(performance.memory.usedJSHeapSize/1e6)+"/"+Math.round(performance.memory.jsHeapSizeLimit/1e6):""; }catch(e){}
     /* due conti senza gioco. Il primo dipende dal compilatore veloce di Chrome, il secondo (un ordinamento dentro al browser) no: il rapporto e' circa 13
@@ -120431,6 +120499,7 @@ ET.taglioPersonaggi=function(on){
 ET.taglioDistanza=function(on){
   if(on===false||on===true){ _cullOn=on; toast("Taglio per distanza "+(on?"acceso":"spento")); }
   return { attivo:_cullOn, soglia:_cullK, livello:qLevel }; };
+ET.personeUnite=function(on){ UNI.on=on!==false; UNI.err=0; if(!UNI.on) UNI.tutte.forEach(U=>_uniVia(U)); FRE.forza=true; return UNI.on; };
 ET.ombreFerme=function(on){ OFE.on=on!==false; OFE.k=""; return OFE.on; };
 ET.ombreSeguono=function(on){
   if(on===false||on===true){ _oOn=on; if(!on) ombraFissa(); toast("Ombre attorno al giocatore "+(on?"accese":"spente")); }
