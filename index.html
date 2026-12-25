@@ -5764,6 +5764,7 @@ function _softBuild(ms,o){
     G.kind=/Head/.test(g)?"head":/Feet/.test(g)?"feet":/Legs/.test(g)?"legs":"body";
     G.mat=groups[g].map(id=>{ const n=ms[id].material.name; return _softClass(n,/Casual_/.test(g)); });
     G.cas=/Casual_/.test(g); G.done=ms[groups[g][0]].isVerticesDataPresent("srp");      // gia' lisciato nel modello di partenza
+    if(o.hands&&!G.cas) try{ _softHands(G,ms[groups[g][0]].skeleton,o.hands,inv); }catch(e){ console.warn("[soft] mani",e); }
     work.push(G);
   }
   const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
@@ -5792,7 +5793,7 @@ function _softBuild(ms,o){
     G.T.forEach(t=>{ for(let k=0;k<3;k++) mt[t[k]]=t[3]; });
     G.E.forEach(e=>{ nb[e.a].push(e.b); nb[e.b].push(e.a); if(e.hard){ hb[e.a].push(e.b); hb[e.b].push(e.a); } });
     /* Taubin: liscia e ridà volume, cosi' non dimagrisce */
-    [lam,-lam*1.03].forEach(L=>{ const P2=G.P.map((p,v)=>{ if(mt[v]<0) return p; const k=G.mat[mt[v]]; if(k==="eye"||k==="brow") return p; const l=(k==="skin"?1:k==="hair"?0.5:k==="shoe"?0.3:G.kind==="feet"?0.3:G.kind==="legs"?0.8:0.4)*L;
+    [lam,-lam*1.03].forEach(L=>{ const P2=G.P.map((p,v)=>{ if(mt[v]<0||v>=G.fix) return p; const k=G.mat[mt[v]]; if(k==="eye"||k==="brow") return p; const l=(k==="skin"?1:k==="hair"?0.5:k==="shoe"?0.3:G.kind==="feet"?0.3:G.kind==="legs"?0.8:0.4)*L;
         const s=hb[v].length?(hb[v].length===2?hb[v]:null):nb[v]; if(!s||!s.length) return p;
         let x=0,y=0,z=0; s.forEach(q=>{ x+=G.P[q][0]; y+=G.P[q][1]; z+=G.P[q][2]; }); const n=s.length;
         return [p[0]+(x/n-p[0])*l,p[1]+(y/n-p[1])*l,p[2]+(z/n-p[2])*l]; }); G.P=P2; }); };
@@ -6346,6 +6347,57 @@ function _softFootD(R){
 function _softFoot(L){
   const R=L.map(m=>m.getVerticesData("srp")), Q=_softFootD(R), D=Q.D;
   L.forEach((m,k)=>{ const r=R[k], o=new Float32Array(r.length/4*3); for(let i=0,j=0;i<r.length;i+=4,j+=3){ const d=D[Q.of(r[i],r[i+2])], u=r[i]-d.x, v=r[i+2]-d.z; o[j]=(u*d.dx+v*d.dz-d.l0)/(d.l1-d.l0); o[j+1]=u*d.dz-v*d.dx; o[j+2]=r[i+1]-d.y; } m.setVerticesData("sfc",o,false,3); }); }
+/* 25 dic (Giacomo, foto di Mr. Grant col libro: «si possono sistemare queste mani di questo tipo di NPC?»). I quattro modelli generici (npcMan, npcMan2,
+   npcWoman, npcSuit) avevano la mano «a manopola»: una paletta senza dita. Qui, una volta sul modello e prima di lisciarlo, la paletta si toglie e al
+   polso si cuce la mano con cinque dita del modello dell'alunno. Le ossa restano le loro (Palm, MiddleHand, Fingers, Thumb1, Thumb2): le quattro dita
+   si piegano insieme, e chi appende oggetti alle mani non cambia. Misure in metri su un corpo di 1,75. */
+const SF_HAND={ npcMan:{ w:0.84, l:0.90 }, npcMan2:{ w:0.84, l:0.90 }, npcSuit:{ w:0.84, l:0.90 }, npcWoman:{ w:0.72, l:0.84 } };
+const _v3={ sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]], nrm:a=>{ const l=Math.hypot(a[0],a[1],a[2])||1; return [a[0]/l,a[1]/l,a[2]/l]; } };
+/* la terna della mano: d verso le dita, a verso il pollice, n = d x a */
+function _softHandAx(w,m,th){ const V=_v3, d=V.nrm(V.sub(m,w)); let a=V.sub(th,w); const k=V.dot(a,d); a=V.nrm([a[0]-d[0]*k,a[1]-d[1]*k,a[2]-d[2]*k]); return { w, d, a, n:V.cross(d,a) }; }
+/* gli orli aperti di un gruppo di triangoli, in giri ordinati (nel verso dei triangoli) */
+function _softLoops(T){ const E=new Set(); T.forEach(t=>{ for(let k=0;k<3;k++) E.add(t[k]+"_"+t[(k+1)%3]); }); const nx=new Map(); T.forEach(t=>{ for(let k=0;k<3;k++){ const a=t[k], b=t[(k+1)%3]; if(!E.has(b+"_"+a)) nx.set(a,b); } });
+  const L=[]; while(nx.size){ const a0=nx.keys().next().value, l=[]; let a=a0; while(nx.has(a)){ l.push(a); const b=nx.get(a); nx.delete(a); a=b; } if(l.length>2) L.push(l); } return L; }
+function _softHandSrc(){ if(SOFT.hand!==undefined) return SOFT.hand; SOFT.hand=null; _softModel("avatar"); const c=containers.avatar; if(!c||!c.__soft) return null;
+  const m=c.meshes.find(x=>/Casual_Body/.test(x.name)&&x.material&&/(^|_)Skin/.test(x.material.name)&&x.isVerticesDataPresent("srp")); if(!m) return null; const sk=m.skeleton;
+  const S=m.getVerticesData("srp"), mi=m.getVerticesData("matricesIndices"), mw=m.getVerticesData("matricesWeights"), I=m.getIndices(), n=S.length/4;
+  /* le ossa a riposo nello stesso sistema dei vertici («srp») */
+  _botRest(sk); const VB=BABYLON.Vector3, lp=m.getPositionData(true,false), W=m.computeWorldMatrix(true), q=new VB(); let lo=0,hi=0; const X=[]; for(let v=0;v<n;v++){ VB.TransformCoordinatesFromFloatsToRef(lp[3*v],lp[3*v+1],lp[3*v+2],W,q); X.push([q.x,q.y,q.z]); if(q.y<X[lo][1]) lo=v; if(q.y>X[hi][1]) hi=v; }
+  const s=(S[4*hi+1]-S[4*lo+1])/(X[hi][1]-X[lo][1]), of=[0,1,2].map(k=>S[4*lo+k]-X[lo][k]*s), bn=nm=>{ const b=sk.bones.find(b=>b.name===nm); const p=b.getTransformNode().getAbsolutePosition(); return [p.x*s+of[0],p.y*s+of[1],p.z*s+of[2]]; };
+  const out={}; ["L","R"].forEach(sd=>{ const V=_v3, w=bn("Wrist."+sd), mk=bn("Middle2."+sd), i2=bn("Index2."+sd), p2=bn("Pinky2."+sd), A=_softHandAx(w,mk,[w[0]+i2[0]-p2[0],w[1]+i2[1]-p2[1],w[2]+i2[2]-p2[2]]);
+    const id=new Map(), P=[], J=[], of2=[]; for(let v=0;v<n;v++){ const g={}; let h=0; for(let k=0;k<4;k++){ const x=mw[4*v+k]; if(x<=0) continue; const r=/^(Wrist|Index|Middle|Ring|Pinky|Thumb)(\d?)\.([LR])$/.exec(sk.bones[mi[4*v+k]].name); if(!r||r[3]!==sd) continue; h+=x; const z=(r[1]==="Thumb"?"T":r[1]==="Wrist"?"P":"F")+r[2]; g[z]=(g[z]||0)+x; } if(h<0.5) continue;
+      const key=[0,1,2].map(k=>Math.round(S[4*v+k]*8000)).join(); let i=id.get(key); if(i===undefined){ i=P.length; id.set(key,i); const e=V.sub([S[4*v],S[4*v+1],S[4*v+2]],w); P.push([V.dot(e,A.d),V.dot(e,A.a),V.dot(e,A.n)]); J.push(g); } of2[v]=i; }
+    const T=[]; for(let t=0;t<I.length;t+=3){ const a=of2[I[t]], b=of2[I[t+1]], c2=of2[I[t+2]]; if(a===undefined||b===undefined||c2===undefined||a===b||b===c2||a===c2) continue; T.push([a,b,c2]); }
+    const pr=nm=>{ const e=V.sub(bn(nm+"."+sd),w); return [V.dot(e,A.d),V.dot(e,A.a),V.dot(e,A.n)]; };
+    out[sd]={ P, J, T, loops:_softLoops(T), K:pr("Middle2")[0], T2:pr("Thumb2") }; });
+  return SOFT.hand=out; }
+function _softHands(G,sk,key,inv){ const H=_softHandSrc(), C=SF_HAND[key]; if(!H) return; const V=_v3, bi=nm=>sk.bones.findIndex(b=>b.name===nm), VB=BABYLON.Vector3, bp=nm=>{ const p=VB.TransformCoordinates(sk.bones[bi(nm)].getTransformNode().getAbsolutePosition(),inv); return [p.x,p.y,p.z]; };
+  const skin=G.mat.indexOf("skin"); if(skin<0) return; const n0=G.P.length; let ok=0;
+  ["L","R"].forEach(sd=>{ const S=H[sd], w=bp("Palm."+sd), A=_softHandAx(w,bp("Fingers."+sd),bp("Thumb2."+sd)), B={ P:bi("Palm."+sd), M:bi("MiddleHand."+sd), F:bi("Fingers."+sd), T1:bi("Thumb1."+sd), T2:bi("Thumb2."+sd) }, own=new Set(Object.values(B));
+    const isH=G.J.map((j,v)=>{ if(v>=n0) return false; let b=j[0]; j.forEach(e=>{ if(e[1]>b[1]) b=e; }); return !!b&&own.has(b[0])&&V.dot(V.sub(G.P[v],w),A.d)>0.012; });
+    const via=t=>t[3]===skin&&(isH[t[0]]||isH[t[1]]||isH[t[2]]), old=G.T.filter(via), Lt=_softLoops(old).sort((a,b)=>b.length-a.length)[0], Ls=S.loops.slice().sort((a,b)=>b.length-a.length)[0]; if(!Lt||!Ls) return;
+    /* la mano nuova: palmo e dita nelle proporzioni vere, dita appena piegate come a riposo */
+    const base=G.P.length, K=S.K, KP=0.087*C.l/0.90, t2=S.T2;
+    /* con le maniche lunghe la mano comincia gia' 3 cm oltre il polso: il palmo parte da li', se no l'orlo si ripiega su se stesso */
+    const s0=Math.min(...Ls.map(i=>S.P[i][0]))*KP/K, r0=Math.max(s0,Math.max(...Lt.map(v=>V.dot(V.sub(G.P[v],w),A.d)))+0.004), pa=x=>{ const t=x*KP/K; return t<KP?r0+(t-s0)*(KP-r0)/(KP-s0):t; };
+    S.P.forEach((p,i)=>{ const g=S.J[i], th=(g.T2||0)+(g.T3||0)+(g.T4||0); let t=p[0]<K?pa(p[0]):KP+(p[0]-K)*C.l; if(th) t=t*(1-th)+th*(pa(t2[0])+(p[0]-t2[0])*C.l); const a=p[1]*C.w, n=p[2]*C.w;
+      G.P.push([0,1,2].map(k=>w[k]+A.d[k]*t+A.a[k]*a+A.n[k]*n));
+      const j=new Map(), add=(b,x)=>{ if(x>0) j.set(b,(j.get(b)||0)+x); }; const fd=(g.F2||0)+(g.F3||0)+(g.F4||0), fu=Math.max(0,Math.min(1,(t-0.102)/0.052)), fz=fu*fu*(3-2*fu), mz=0.5*Math.max(0,Math.min(1,(p[0]/K-0.72)/0.28)); add(B.P,(g.P||0)+(g.F1||0)*(1-mz)); add(B.M,(g.F1||0)*mz+fd*(1-fz)); add(B.F,fd*fz);   /* la piega dell'osso Fingers, che sta a 15 cm dal polso, si distribuisce lungo il dito */
+       add(B.T1,g.T1||0); add(B.T2,th); let q=0; j.forEach(x=>q+=x); G.J.push([...j.entries()].sort((x,y)=>y[1]-x[1]).slice(0,4).map(e=>[e[0],e[1]/q])); });
+    G.T=G.T.filter(t=>!via(t));
+    /* l'orlo del polso resta con l'avambraccio: piegando la mano non si apre un buco fra mano e manica */
+    { const la=bi("LowerArm."+sd); const stoffa=new Set(); G.T.forEach(t=>{ if(t[3]!==skin) for(let k=0;k<3;k++) if(Math.abs(V.dot(V.sub(G.P[t[k]],w),A.d))<0.05&&V.dot(V.sub(G.P[t[k]],w),V.sub(G.P[t[k]],w))<0.01) stoffa.add(t[k]); });
+      if(la>=0) Lt.forEach(v=>{ if(stoffa.has(v)) return; let b=-1, bd=0.03; stoffa.forEach(c=>{ const d=Math.hypot(...V.sub(G.P[c],G.P[v])); if(d<bd){ bd=d; b=c; } }); G.J[v]=b>=0?G.J[b].map(e=>e.slice()):[[la,1]]; }); } S.T.forEach(t=>G.T.push([t[0]+base,t[1]+base,t[2]+base,skin]));
+    /* il pollice nuovo rispetto al suo osso (dove punta, e da che lato sta la carne): serve a chi lo piega attorno a un oggetto (_pkBookGrip) */
+    { const at=(t,a,n)=>[0,1,2].map(k=>w[k]+A.d[k]*t+A.a[k]*a+A.n[k]*n), J0=at(pa(t2[0]),t2[1]*C.w,t2[2]*C.w), c=[0,0,0]; let q=0; S.J.forEach((g,i)=>{ if((g.T3||0)+(g.T4||0)>0.9){ q++; for(let k=0;k<3;k++) c[k]+=G.P[base+i][k]; } }); const D=V.nrm(V.sub(c.map(x=>x/q),J0)), e=V.sub(J0,bp("Thumb2."+sd)), k=V.dot(e,D), I=sk.bones[B.T2].getTransformNode().getWorldMatrix().clone().invert();
+      ((SOFT.thumb=SOFT.thumb||{})[key]=SOFT.thumb[key]||{})[sd]=[D,V.nrm([e[0]-D[0]*k,e[1]-D[1]*k,e[2]-D[2]*k])].map(v=>VB.TransformNormal(new VB(v[0],v[1],v[2]),I)); }
+    /* la cucitura al polso: i due orli, girati per angolo attorno all'avambraccio */
+    const ang=v=>{ const e=V.sub(G.P[v],w); return Math.atan2(V.dot(e,A.n),V.dot(e,A.a)); }, P=Lt, Q=Ls.map(i=>i+base), wr=x=>{ while(x>Math.PI) x-=2*Math.PI; while(x<-Math.PI) x+=2*Math.PI; return x; };
+    const turn=L=>L.reduce((s,v,i)=>s+wr(ang(L[(i+1)%L.length])-ang(v)),0), sg=Math.sign(turn(P)); let j0=0, bd=9; Q.forEach((v,j)=>{ const d=Math.abs(wr(ang(v)-ang(P[0]))); if(d<bd){ bd=d; j0=j; } });
+    let i=0, j=0, pp=0, qa=wr(ang(Q[j0])-ang(P[0]))*sg; const nP=P.length, nQ=Q.length; while(i<nP||j<nQ){ const p=P[i%nP], p1=P[(i+1)%nP], q=Q[(j0+j)%nQ], q1=Q[(j0+j+1)%nQ], dp=pp+wr(ang(p1)-ang(p))*sg, dq=qa+wr(ang(q1)-ang(q))*sg;
+      if(j>=nQ||(i<nP&&dp<=dq)){ G.T.push([p,p1,q,skin]); i++; pp=dp; } else { G.T.push([q1,q,p,skin]); j++; qa=dq; } }
+    ok++; SOFT.handInfo=(SOFT.handInfo||[]).concat([[key,sd,old.length,Lt.length,Ls.length,S.loops.length,sg,Math.sign(turn(Q))]]); });
+  if(ok) G.fix=n0; }
 /* 4) per tutti: il modello di partenza diventa morbido una volta sola, e i corpi
    clonati da li' (compagni, NPC, folla) lo ereditano senza costi in piu' */
 /* il modello del ragazzo ha un orecchio solo: dall'altra parte lo nascondeva il ciuffo, ma
@@ -6377,7 +6429,7 @@ function _softModel(key){
     let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9,z0=1e9,z1=-1e9; const v=new BABYLON.Vector3();
     ms.forEach(m=>{ const W=m.computeWorldMatrix(true), p=m.getPositionData(true,false); for(let i=0;i<p.length;i+=3){ BABYLON.Vector3.TransformCoordinatesFromFloatsToRef(p[i],p[i+1],p[i+2],W,v); x0=Math.min(x0,v.x); x1=Math.max(x1,v.x); y0=Math.min(y0,v.y); y1=Math.max(y1,v.y); z0=Math.min(z0,v.z); z1=Math.max(z1,v.z); } });
     const k=1.75/(y1-y0), inv=BABYLON.Matrix.Translation(-(x0+x1)/2,-y0,-(z0+z1)/2).multiply(BABYLON.Matrix.Scaling(k,k,k));
-    _softPut(ms,_softBuild(ms,{ inv, l0:true }),false);
+    _softPut(ms,_softBuild(ms,{ inv, l0:true, hands:/^npc(Man2?|Woman|Suit)$/.test(key)?key:null }),false);
     const feet=ms.filter(m=>/Casual_Feet/.test(m.name)&&!/Skin/.test(m.material.name)); if(feet.length) _softFoot(feet);
     /* il centro della testa, per le ciocche */
     let t=-9, zs=0, n=0; const hd=ms.filter(m=>/Hair|Skin/.test(m.material.name)).map(m=>m.getVerticesData("srp"));
@@ -27174,8 +27226,40 @@ function _pkSitArms(n,S,arms){
    carrier. hold = { dy, dz, rx }: un filo sopra i palmi, inclinato verso
    chi legge. Misurato: le mani da seduti stanno a ~0,6 m da terra, 13-16 cm
    davanti al bacino — prima il libro era a 0,98 m e 34 cm avanti. */
+/* 25 dic (Giacomo: «si possono sistemare queste mani?»): IL LIBRO TENUTO DAVVERO. Prima il libro andava in mezzo ai polsi e si allargava fino a
+   toccarli (mezzo metro di libro). Ora e' il contrario: il libro ha la sua misura e sta davanti al petto, e sono le mani ad andare ai due lati:
+   palmo e quattro dita dietro la copertina, il pollice davanti, sul margine della pagina. Solo per i modelli con Palm/MiddleHand/Fingers/Thumb. */
+function _pkBookGrip(n,node){
+  const V=BABYLON.Vector3, root=n.holder, all=root.getDescendants(false), g=(nm,sd)=>all.find(t=>new RegExp("(^|_)"+nm+(sd?"\\."+sd:"")+"$").test(t.name));
+  const B={}; for(const sd of ["L","R"]){ const b=B[sd]={}; for(const k of ["UpperArm","LowerArm","Palm","MiddleHand","Fingers","Thumb1","Thumb2"]) if(!(b[k]=g(k,sd))) return false; }
+  const fing=[]; ["L","R"].forEach(sd=>["Palm","MiddleHand","Fingers","Thumb1","Thumb2"].forEach(k=>fing.push(B[sd][k]))); const tutti=["UpperArm","LowerArm"].flatMap(k=>[B.L[k],B.R[k]]).concat(fing), snap=t=>({ tn:t, p:t.position.clone(), q:(t.rotationQuaternion||new BABYLON.Quaternion()).clone(), s:t.scaling.clone() });
+  if(!n.__gripRest) n.__gripRest=_restPinsFor(root,/^(Palm|MiddleHand|Fingers|Thumb1|Thumb2)\.[LR]$/);
+  _applyPins(n.pins); _applyPins(n.__gripRest); n.carrier.computeWorldMatrix(true); _sitRefresh(n.carrier);
+  const P=t=>t.getAbsolutePosition().clone(), a=n.carrier.rotation.y, f=new V(Math.sin(a),0,Math.cos(a)), up=new V(0,1,0), W=(b,p,q,r)=>{ _sitWorldRot(b,p,q,r); _sitRefresh(root); };
+  const TH=SOFT.thumb&&SOFT.thumb[n.__model]; if(!TH||!TH.L||!TH.R) return false;
+  /* il libro: 37 cm aperto, in piedi a ~55 gradi, sotto gli occhi */
+  const sh=P(B.L.UpperArm).add(P(B.R.UpperArm)).scale(0.5), C=sh.add(f.scale(0.35)).subtract(up.scale(0.27)), k=1.02; node.scaling.setAll(k); node.__k=k;
+  node.position.copyFrom(V.TransformCoordinates(C,n.carrier.getWorldMatrix().clone().invert())); node.rotation.set(-0.95,0,0); node.computeWorldMatrix(true);
+  const M=node.getWorldMatrix(), ax=v=>V.TransformNormal(v,M).normalize(), X=ax(new V(1,0,0)), N=ax(new V(0,1,0)); let S=ax(new V(0,0,1)); if(S.y<0) S=S.scale(-1);      // N = dalla copertina verso chi legge, S = verso il bordo alto
+  for(const sd of ["L","R"]){ const b=B[sd], O=X.scale(Math.sign(V.Dot(P(b.UpperArm).subtract(sh),X))||1);
+    const d=S.scale(0.80).subtract(O.scale(0.60)).normalize(), t=O.scale(0.80).add(S.scale(0.60)).normalize(), E=C.add(O.scale(0.18*k)).subtract(S.scale(0.045));
+    const w=E.subtract(O.scale(0.022)).subtract(d.scale(0.066)).subtract(N.scale(0.030));                    // dove sta il polso
+    const pU=P(b.UpperArm), pL=P(b.LowerArm), pH=P(b.Palm), l1=V.Distance(pU,pL), l2=V.Distance(pL,pH), D=w.subtract(pU), L=Math.min(D.length(),l1+l2-0.004), dir=D.normalizeToNew();
+    const A=(l1*l1-l2*l2+L*L)/(2*L), h=Math.sqrt(Math.max(0,l1*l1-A*A)); let pole=O.scale(0.45).subtract(up.scale(0.9)); pole=pole.subtract(dir.scale(V.Dot(pole,dir))).normalize(); const e=pU.add(dir.scale(A)).add(pole.scale(h));
+    W(b.UpperArm,pU,pL.subtract(pU),e.subtract(pU)); W(b.LowerArm,P(b.LowerArm),P(b.Palm).subtract(P(b.LowerArm)),w.subtract(e));
+    /* la mano: prima le dita, poi il giro del palmo (il pollice in fuori) */
+    W(b.Palm,P(b.Palm),P(b.Fingers).subtract(P(b.Palm)),d); { let c=P(b.Thumb2).subtract(P(b.Palm)); c=c.subtract(d.scale(V.Dot(c,d))); W(b.Palm,P(b.Palm),c,t); }
+    /* le dita distese contro la copertina (a riposo sono un po' chiuse e la bucavano) */
+    [["MiddleHand",0.10],["Fingers",0.26]].forEach(q=>W(b[q[0]],P(b[q[0]]),d,d.subtract(N.scale(q[1]))));
+    /* il pollice: scavalca il bordo e si posa sulla pagina */
+    { const p1=P(b.Thumb1), c=P(b.Thumb2).subtract(p1), T=N.scale(0.80).subtract(O.scale(0.45)).add(S.scale(0.40)).normalize(); W(b.Thumb1,p1,c,T);
+      const p2=P(b.Thumb2), r=q=>V.TransformNormal(TH[sd][q],b.Thumb2.getWorldMatrix()), D2=S.scale(0.62).subtract(O.scale(0.78)).subtract(N.scale(0.10)).normalize(); W(b.Thumb2,p2,r(0),D2);
+      /* la carne del pollice sta di lato all'osso: anche il giro attorno a se stesso conta */
+      const z=v=>v.subtract(D2.scale(V.Dot(v,D2))); W(b.Thumb2,p2,z(r(1)),z(S.scale(-0.78).subtract(O.scale(0.62)))); } }
+  const mie=new Map(tutti.map(t=>[t,snap(t)])); n.pins=n.pins.map(q=>{ const m=mie.get(q.tn); if(m) mie.delete(q.tn); return m||q; }).concat([...mie.values()]); _applyPins(n.pins); return true; }
 function _pkHold(n,node){
   const H=node.__hold; if(!H) return;
+  if(H.grip) try{ if(_pkBookGrip(n,node)) return; }catch(e){ console.warn("[park] libro",e); }
   const all=n.holder.getDescendants(false);
   const side=sd=>{ for(const k of ["MiddleHand","Palm","Wrist"]){
       const t=all.find(x=>new RegExp(k+"\\."+sd+"$").test(x.name)); if(t) return t; } return null; };
@@ -27909,7 +27993,7 @@ function buildParkFun(){
     /* il libro aperto in piedi davanti a lui, le pagine verso di lui
        (rx -1,05: il piano del libro si alza a ~60°), largo quanto le mani */
     const rbook=()=>{ const r=_pkOpenBook("pkRBook","#2f6a4a");
-      r.position.set(0,0.9,0.3); r.__hold={ dy:0, dz:0.02, rx:-1.05, fit:0.36, kMin:0.7, kMax:1.5 }; return r; };
+      r.position.set(0,0.9,0.3); r.__hold={ grip:true, dy:0, dz:0.02, rx:-1.05, fit:0.36, kMin:0.7, kMax:1.5 }; return r; };
     const G=parkBench(134.6,6.0,Math.PI,{ noInter:true });
     /* v308h (Giacomo: «la chitarra deve essere in grembo al signore, sopra
        le gambe»): niente piedistallo; la cassa appoggiata sulla coscia
@@ -28145,7 +28229,7 @@ function _pkMake(c,BEN,PROP,ARMS){
   n.__pk=P; return P;
 }
 function _pkStandUp(P){ const n=P.n; if(!n.__seated || !n.__standPins) return;
-  n.pins=n.__standPins; n.holder.position.y=n.__holderY; n.__seated=false; _applyPins(n.pins); }
+  n.pins=n.__standPins; n.holder.position.y=n.__holderY; n.__seated=false; _applyPins(n.pins); if(n.__gripRest) _applyPins(n.__gripRest); }
 function _pkSeatNow(P){ const n=P.n, s=P.c.seat; if(!s || !n.__standPins) return false;
   _pkStandUp(P);
   const S=_pkSeat(P.bench,s.t); n.carrier.position.set(S.x,S.gy,S.z);
@@ -88163,6 +88247,7 @@ function _npcHandBone(root,sd){ let best=null, bn=-1;
   return best; }
 /* il palmo vero (vertici della pelle fra il polso e le nocche): centro e fondo */
 function _npcPalm(root,H,K){
+  const lim=/MiddleHand/.test(K.name)?0.0010:0.0036;      // 25 dic: la mano nuova ha il pollice vero, che pende di lato al palmo e non va contato
   const V=BABYLON.Vector3, w=H.getAbsolutePosition().clone(), k=K.getAbsolutePosition().clone(), ax=k.subtract(w), len=ax.length();
   if(len<0.02) return null; ax.scaleInPlace(1/len);
   const v=new V(); let n=0, bottom=1e9;
@@ -88173,7 +88258,7 @@ function _npcPalm(root,H,K){
     for(let i=0;i<pos.length;i+=3){ V.TransformCoordinatesFromFloatsToRef(pos[i],pos[i+1],pos[i+2],W,v);
       const dx=v.x-w.x, dy=v.y-w.y, dz=v.z-w.z; if(dx*dx+dy*dy+dz*dz>0.05) continue;
       const t=dx*ax.x+dy*ax.y+dz*ax.z; if(t<0.01 || t>len+0.01) continue;
-      const px=dx-ax.x*t, py=dy-ax.y*t, pz=dz-ax.z*t; if(px*px+py*py+pz*pz>0.0036) continue;
+      const px=dx-ax.x*t, py=dy-ax.y*t, pz=dz-ax.z*t; if(px*px+py*py+pz*pz>lim) continue;
       n++; if(v.y<bottom) bottom=v.y; } });
   return n ? { bottom, k, n } : null; }
 /* la mano sulla sbarra: manopola girata (palmo giu', pollice dentro), dita chiuse */
@@ -96364,8 +96449,8 @@ function _rvBuyCarry(B){
   let Lw=null, U=null;
   for(let q=H.parent;q;q=q.parent){ if(!Lw){ if(/(^|_)LowerArm\.R$/.test(q.name)) Lw=q; } else if(/(^|_)UpperArm\.R$/.test(q.name)){ U=q; break; } }
   if(!U || !Lw) return null;
-  const chain=[U,Lw,H], F0=H.getDescendants(false).find(d=>/(^|_)Fingers\.R$/.test(d.name));
-  const tutte=_pinsOmonime(root,chain.concat(F0?[F0]:[]).map(t=>({ tn:t, q:null }))), save=tutte.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion.clone() }));
+  const chain=[U,Lw,H], F0=H.getDescendants(false).filter(d=>/(^|_)(Fingers|Thumb1)\.R$/.test(d.name));
+  const tutte=_pinsOmonime(root,chain.concat(F0).map(t=>({ tn:t, q:null }))), save=tutte.map(k=>({ tn:k.tn, q:k.tn.rotationQuaternion.clone() }));
   let out=null;
   try{ _sitRefresh(root); _eatChain(H);
     const ry=B.n.carrier.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), dn=new V(0,-1,0);
@@ -96396,7 +96481,9 @@ function _rvBuyCarry(B){
           if(a.length()>1e-3 && tg.length()>1e-3){ _sitWorldRot(H,pW,a,tg); _sitRefresh(root); } }
         if(F){ try{ const rp=_restPinsFor(root,/^Fingers\.R$/).filter(k=>k.tn===F); if(rp.length){ F.rotationQuaternion.copyFrom(rp[0].q); _sitRefresh(root); } }catch(e){}
           _eatChain(F); let n=o.scale(-1); n=n.subtract(D.scale(V.Dot(n,D))).normalize(); const ca=Math.cos(1.35), sa=Math.sin(1.35);
-          _sitWorldRot(F,F.getAbsolutePosition().clone(),D,D.scale(ca).add(n.scale(sa))); _sitRefresh(root); chain.push(F); }
+          _sitWorldRot(F,F.getAbsolutePosition().clone(),D,D.scale(ca).add(n.scale(sa))); _sitRefresh(root); chain.push(F);
+          /* 25 dic: la mano ha dita vere: anche il pollice si chiude sull'oggetto */
+          const T1=ds.find(d=>/(^|_)Thumb1\.R$/.test(d.name)); if(T1&&T2){ _eatChain(T2); const p1=T1.getAbsolutePosition().clone(), v=T2.getAbsolutePosition().subtract(p1).normalize(); _sitWorldRot(T1,p1,v,v.add(n.scale(0.9)).normalize()); _sitRefresh(root); chain.push(T1); } }
         B.MH=MH; }
       else { const rp=_restPinsFor(root,/^(Palm|Hand|Wrist)\.R$/).filter(k=>k.tn===H); if(rp.length){ H.rotationQuaternion.copyFrom(rp[0].q); _sitRefresh(root); } } }
     B.U=U;
@@ -96414,7 +96501,7 @@ function _rvBuyHold(B){
     else if(B.MH && B.carry && B.st==="out" && B.U){ _eatChain(B.MH); const m=B.MH.getAbsolutePosition().clone(), d=m.subtract(h).normalize(), r=c.rotation.y, f=new V(Math.sin(r),0,Math.cos(r));
       let o=B.U.getAbsolutePosition().subtract(c.position); o.y=0; o=o.subtract(f.scale(V.Dot(o,f))); let n=o.length()>1e-4?o.normalize().scale(-1):new V(0,0,0); n=n.subtract(d.scale(V.Dot(n,d)));
       if(n.length()>1e-4) n.normalize();
-      p=m.subtract(d.scale(0.005)).add(n.scale(0.03)); }   /* dentro le dita chiuse, dalla parte del palmo */
+      p=m.subtract(d.scale(0.005)).add(n.scale(B.gel?0.034:0.046)); }   /* dentro le dita chiuse, dalla parte del palmo */
     else { let Lw=B.hand.parent; while(Lw && !/(^|_)LowerArm\.R$/.test(Lw.name||"")) Lw=Lw.parent;
       const d=Lw?h.subtract(Lw.getAbsolutePosition()):new V(0,-1,0); if(d.length()>1e-4) d.normalize();
       p=h.add(d.scale(0.10)); } }
