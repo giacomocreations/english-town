@@ -8282,7 +8282,7 @@ function ombraMappa(px){ try{ if(shadowGen.mapSize===px) return;
    cammina e' indietro di un fotogramma e basta. OMB_T.ogni=1 = come prima. */
 const OMB_T={ ogni:2, n:0 };
 function ombraDiTurno(){ return OMB_T.ogni<2 || (OMB_T.n%OMB_T.ogni)===0; }
-function ombraTurno(){ const sm=shadowGen.getShadowMap(); if(!sm || sm.__turno) return; sm.__turno=true; const f=sm._shouldRender; if(typeof f!=="function") return; sm._shouldRender=function(){ return ombraDiTurno() && f.call(this); }; }
+function ombraTurno(){ const sm=shadowGen.getShadowMap(); if(!sm || sm.__turno) return; sm.__turno=true; const f=sm._shouldRender; if(typeof f!=="function") return; sm._shouldRender=function(){ return ombraDiTurno() ? f.call(this) : OFE.vicini(); }; }
 shadowGen.usePercentageCloserFiltering=true; shadowGen.filteringQuality=BABYLON.ShadowGenerator.QUALITY_HIGH;
 shadowGen.bias=0.0016; shadowGen.normalBias=0.028; shadowGen.setDarkness(0.34);
 sun.shadowEnabled=true;
@@ -8312,6 +8312,15 @@ function probeSafe(m){ const mt=m.material; if(!mt) return true;
   if(mt.subMaterials) return mt.subMaterials.every(one);
   return one(mt); }
 let _probeSig=-1, _probeSH=0;      // _probeSH: frame di attesa prima di ricalcolare l'irradianza
+/* 25 dic, Victus vicino all'orto botanico: la sonda si ridisegnava quasi a ogni fotogramma (39 ms su 60, 10 milioni di triangoli: 6 facce per ~1000 mesh).
+   Chi la chiede e' refreshShadowCasters, ogni volta che una mesh entra o esce dalla lista. Ora una richiesta non parte subito: resta in attesa
+   (il contatore di Babylon rimane a -1) finche' non e' passato SONDA.ogni() dall'ultimo disegno. Al fiume la sonda, che sta in citta', cambia ancora meno.
+   L'irradianza si ricalcola dopo il disegno vero, non dopo la richiesta. */
+const SONDA={ t:-1e9, n:0, chieste:0, chi:"", subito:false,
+  ogni:()=>performance.now()<60000 ? 3000 : ((alFiume()||RIVER.on) ? 60000 : 20000) };
+{ const ct=probe.cubeTexture, f=ct._shouldRender; ct._shouldRender=function(){ let q=3000; try{ q=SONDA.ogni(); }catch(e){}
+    const t=performance.now(); if(!SONDA.subito && t-SONDA.t<q) return false;
+    const r=f.call(this); if(r){ SONDA.t=t; SONDA.n++; SONDA.subito=false; _probeSH=3; } return r; }; }
 /* aggiunta incrementale: solo le mesh nuove con __cast, senza ricostruire la lista di tutta la scena
    (refreshShadowCasters scorre ~7000 mesh e sporca i materiali: in autostrada, con lo scenario che
    si carica a ogni pezzo, era il «scatta» di Giacomo, 15 dic) */
@@ -8344,8 +8353,8 @@ function refreshShadowCasters(){ if(!shadowGen) return;
   if(probe&&probe.cubeTexture){
     let sig=pr?pr.length:0; if(pr) for(let i=0;i<pr.length;i++) sig+=pr[i].uniqueId;
     if(sig!==_probeSig){ _probeSig=sig;
-      probe.cubeTexture.refreshRate=BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
-      _probeSH=3; } } }
+      SONDA.chieste++; SONDA.chi=String(new Error().stack||"").split("\n").slice(2,5).map(x=>x.trim().replace(/^at /,"").replace(/\(?https?:.*?:(\d+):\d+\)?/,"$1")).join(" < ");
+      probe.cubeTexture.refreshRate=BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE; } } }
 /* ⚠️ L'IRRADIANZA NON SI AGGIORNA DA SOLA, ed e' quello che ha fatto la
    differenza visibile fra la 141 e la 142. I PBR non leggono la cube pixel per
    pixel per la luce diffusa: usano la POLINOMIALE SFERICA, che Babylon calcola
@@ -8848,30 +8857,37 @@ try{ ombraTurno(); const gm=glowL._mainTexture, f=gm&&gm._shouldRender; if(typeo
    persone, auto e tutto cio' che si muove. Il risultato e' lo stesso: la profondita' tiene comunque il piu' vicino al sole.
    La copia si rifa' se cambia qualcosa: riquadro o sole spostati, camera oltre 2,5 m (piccoli oggetti lontani), un oggetto fermo che appare, sparisce, cambia forma
    o torna mobile (firma() li scorre tutti, meno di mezzo ms) e comunque ogni 6 s. Correndo in auto si rifarebbe di continuo: li' si torna al modo di prima.
+   L'OMBRA DI CHI STA VICINO (Giacomo al fiume: «l'ombra del protagonista sembra scattosa»): un fotogramma si' e uno no restava dov'era, e a 13-26 fps sono
+   20-40 cm di scatto. Al giro pieno si disegnano prima tutti gli altri, si tiene da parte anche quella mappa (fb2) e poi si aggiungono protagonista e chi e'
+   entro 5 m (NV); nel fotogramma di riposo si riparte da fb2 e si ridisegnano solo loro. modo: 1 fermi, 2 mobili lontani, 3 vicini, 4 tutto tranne i vicini.
    Via d'uscita: ET.ombreFerme(false). */
-const OFE={ on:true, modo:0, fb:null, tex:null, w:0, k:"", t:0, sm:null, giri:0, cx:0, cy:0, cz:0, W:null, err:0, dopo:0,
+const OFE={ on:true, modo:0, fb:null, tex:null, fb2:null, tex2:null, ok2:false, pieno:false, NV:[],
+  vicini(){ return this.ok2 && sun.shadowEnabled && !FRE.lv && this.attivo() && !!this.fb2 && this.W===this.sm.renderTarget._framebuffer; }, w:0, k:"", t:0, sm:null, giri:0, cx:0, cy:0, cz:0, W:null, err:0, dopo:0,
   attivo(){ return this.on && !TOCCO && _visOn && _oOn && area==="town" && shadowGen.usePercentageCloserFiltering && this.sm===shadowGen.getShadowMap(); },
   firma(L){ const S=OMBRA_S+2, a0=_oA, b0=_oB, xx=_oX.x, xy=_oX.y, xz=_oX.z, yx=_oY.x, yy=_oY.y, yz=_oY.z; let h=7; for(let i=0,n=L.length;i<n;i++){ const m=L[i]; if(!m || m.__oS!==true) continue; const x=m.__oX, y=m.__oY, z=m.__oZ, r=m.__oR+S, a=x*xx+y*xy+z*xz-a0; if(a>r || a<-r) continue; const b=x*yx+y*yy+z*yz-b0; if(b>r || b<-r) continue;
       if(m.layerMask===0 || !m.isVisible || !m.isEnabled()) continue; const g=m.geometry; h=(Math.imul(h,31)+m.uniqueId+(g?g.uniqueId*7:0)+(m.visibility<1?1:0))|0; } return h; },
-  copia(verso){ const G=engine._gl, W=this.sm.renderTarget._framebuffer, p=G.getParameter(G.FRAMEBUFFER_BINDING), w=this.w; G.bindFramebuffer(G.READ_FRAMEBUFFER,verso?W:this.fb); G.bindFramebuffer(G.DRAW_FRAMEBUFFER,verso?this.fb:W); G.blitFramebuffer(0,0,w,w,0,0,w,w,G.DEPTH_BUFFER_BIT,G.NEAREST); G.bindFramebuffer(G.FRAMEBUFFER,p); },
-  crea(){ const G=engine._gl, w=this.sm.getSize().width, u=G.getParameter(G.TEXTURE_BINDING_2D), p=G.getParameter(G.FRAMEBUFFER_BINDING); this.butta(); this.tex=G.createTexture(); G.bindTexture(G.TEXTURE_2D,this.tex); G.texStorage2D(G.TEXTURE_2D,1,G.DEPTH_COMPONENT32F,w,w); G.texParameteri(G.TEXTURE_2D,G.TEXTURE_MIN_FILTER,G.NEAREST); G.texParameteri(G.TEXTURE_2D,G.TEXTURE_MAG_FILTER,G.NEAREST); G.bindTexture(G.TEXTURE_2D,u);
-    this.fb=G.createFramebuffer(); G.bindFramebuffer(G.FRAMEBUFFER,this.fb); G.framebufferTexture2D(G.FRAMEBUFFER,G.DEPTH_ATTACHMENT,G.TEXTURE_2D,this.tex,0); const ok=G.checkFramebufferStatus(G.FRAMEBUFFER)===G.FRAMEBUFFER_COMPLETE; G.bindFramebuffer(G.FRAMEBUFFER,p); this.w=w; this.W=this.sm.renderTarget._framebuffer; if(!ok) throw new Error("copia non completa"); while(G.getError()); this.copia(true); const e=G.getError(); if(e) throw new Error("blit "+e); },
-  butta(){ const G=engine._gl; if(this.fb) G.deleteFramebuffer(this.fb); if(this.tex) G.deleteTexture(this.tex); this.fb=this.tex=null; this.k=""; },
+  copia(verso,due){ const G=engine._gl, W=this.sm.renderTarget._framebuffer, F=due?this.fb2:this.fb, p=G.getParameter(G.FRAMEBUFFER_BINDING), w=this.w; G.bindFramebuffer(G.READ_FRAMEBUFFER,verso?W:F); G.bindFramebuffer(G.DRAW_FRAMEBUFFER,verso?F:W); G.blitFramebuffer(0,0,w,w,0,0,w,w,G.DEPTH_BUFFER_BIT,G.NEAREST); G.bindFramebuffer(G.FRAMEBUFFER,p); },
+  crea(){ const G=engine._gl, w=this.sm.getSize().width, u=G.getParameter(G.TEXTURE_BINDING_2D), p=G.getParameter(G.FRAMEBUFFER_BINDING); this.butta();
+    const una=()=>{ const t=G.createTexture(); G.bindTexture(G.TEXTURE_2D,t); G.texStorage2D(G.TEXTURE_2D,1,G.DEPTH_COMPONENT32F,w,w); G.texParameteri(G.TEXTURE_2D,G.TEXTURE_MIN_FILTER,G.NEAREST); G.texParameteri(G.TEXTURE_2D,G.TEXTURE_MAG_FILTER,G.NEAREST); G.bindTexture(G.TEXTURE_2D,u);
+      const f=G.createFramebuffer(); G.bindFramebuffer(G.FRAMEBUFFER,f); G.framebufferTexture2D(G.FRAMEBUFFER,G.DEPTH_ATTACHMENT,G.TEXTURE_2D,t,0); const ok=G.checkFramebufferStatus(G.FRAMEBUFFER)===G.FRAMEBUFFER_COMPLETE; G.bindFramebuffer(G.FRAMEBUFFER,p); return [t,f,ok]; };
+    const a=una(), b=una(); this.tex=a[0]; this.fb=a[1]; this.tex2=b[0]; this.fb2=b[1]; this.w=w; this.W=this.sm.renderTarget._framebuffer; if(!a[2] || !b[2]) throw new Error("copia non completa"); while(G.getError()); this.copia(true); const e=G.getError(); if(e) throw new Error("blit "+e); },
+  butta(){ const G=engine._gl; [this.fb,this.fb2].forEach(f=>{ if(f) G.deleteFramebuffer(f); }); [this.tex,this.tex2].forEach(t=>{ if(t) G.deleteTexture(t); }); this.fb=this.tex=this.fb2=this.tex2=null; this.ok2=false; this.k=""; },
   aggancia(){ const sm=shadowGen.getShadowMap(); if(!sm || this.sm===sm) return; this.butta(); this.sm=sm; const f=sm.render, O=this;
     /* al posto della pulizia, quando si aggiungono i mobili, si riparte dalla copia */
-    const C=sm.onClearObservable, og=C.notifyObservers; C.notifyObservers=function(){ if(O.modo===2){ O.copia(false); return true; } return og.apply(this,arguments); };
-    sm.render=function(){ if(!O.attivo() || sm.renderTarget.samples>1 || !sm.renderList) return f.apply(this,arguments);
+    const C=sm.onClearObservable, og=C.notifyObservers; C.notifyObservers=function(){ if(O.modo===2){ O.copia(false); return true; } if(O.modo===3){ if(!O.pieno) O.copia(false,true); return true; } return og.apply(this,arguments); };
+    sm.render=function(){ const poi=()=>{ O.copia(true,true); O.ok2=true; O.pieno=true; O.modo=3; f.apply(this,arguments); O.pieno=false; O.modo=0; }; if(!ombraDiTurno() && O.vicini()){ try{ O.modo=3; f.apply(this,arguments); } finally { O.modo=0; } return; } O.ok2=false;
+      if(!O.attivo() || sm.renderTarget.samples>1 || !sm.renderList) return f.apply(this,arguments);
       try{ const now=performance.now(); if(!O.fb || O.w!==sm.getSize().width || O.W!==sm.renderTarget._framebuffer){ if(now<O.dopo) return f.apply(this,arguments); try{ O.crea(); }catch(e){ O.butta(); O.dopo=now+4000; if(++O.err>5) throw e; return f.apply(this,arguments); } } const c=camera.globalPosition, k=_oA.toFixed(3)+"|"+_oB.toFixed(3)+"|"+_oZ.x.toFixed(5)+"|"+_oZ.y.toFixed(5)+"|"+sun.position.y.toFixed(3)+"|"+qLevel+"|"+O.firma(sm.renderList), lont=Math.abs(c.x-O.cx)+Math.abs(c.y-O.cy)+Math.abs(c.z-O.cz)>2.5;
-        if(k!==O.k || lont || now-O.t>6000){ if(now-O.t<350){ O.k=""; return f.apply(this,arguments); } O.modo=1; f.apply(this,arguments); O.copia(true); O.k=k; O.t=now; O.cx=c.x; O.cy=c.y; O.cz=c.z; O.giri++; }
-        O.modo=2; f.apply(this,arguments); O.modo=0; }
-      catch(e){ O.modo=0; O.on=false; console.warn("ombre ferme: spente",e); f.apply(this,arguments); } }; } };
-try{ OFE.aggancia(); engine.onContextRestoredObservable.add(()=>{ OFE.fb=OFE.tex=null; OFE.k=""; }); }catch(e){ OFE.on=false; }
+        if(k!==O.k || lont || now-O.t>6000){ if(now-O.t<350){ O.k=""; O.modo=4; f.apply(this,arguments); poi(); return; } O.modo=1; f.apply(this,arguments); O.copia(true); O.k=k; O.t=now; O.cx=c.x; O.cy=c.y; O.cz=c.z; O.giri++; }
+        O.modo=2; f.apply(this,arguments); poi(); }
+      catch(e){ O.modo=0; O.pieno=false; O.ok2=false; O.on=false; console.warn("ombre ferme: spente",e); f.apply(this,arguments); } }; } };
+try{ OFE.aggancia(); engine.onContextRestoredObservable.add(()=>{ OFE.fb=OFE.tex=OFE.fb2=OFE.tex2=null; OFE.ok2=false; OFE.k=""; }); }catch(e){ OFE.on=false; }
 try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,list,n){
   if(!_oOn) return null;
   const out=_oList; out.length=0; const S=OMBRA_S;
   const cp=camera.globalPosition, k=_cullOn?(OMBRA_K[qLevel]||0):0;
-  const modo=OFE.modo;
-  for(let i=0;i<n;i++){ const m=list[i]; if(!m || (modo!==0 && (m.__oS===true)!==(modo===1))) continue;
+  const modo=OFE.modo, NV=OFE.NV, pp=player.position; if(modo===3){ for(let i=0;i<NV.length;i++){ const m=NV[i]; if(m.layerMask!==0 && !m.isDisposed() && !(_visOn && m.__npS===true)) out.push(m); } return out; } if(modo===2 || modo===4) NV.length=0;
+  for(let i=0;i<n;i++){ const m=list[i]; if(!m || ((modo===1 || modo===2) && (m.__oS===true)!==(modo===1))) continue;
     /* personaggi nascosti dal loro taglio (layerMask 0): con una lista
        propria Babylon non guarda il layerMask, e avrebbero fatto ombra lo
        stesso — con lo scheletro calcolato apposta */
@@ -8886,6 +8902,7 @@ try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,lis
     if(_visOn && m.skeleton && m.name.startsWith("acc")){ const dx=c.x-cp.x, dz=c.z-cp.z; if(dx*dx+dz*dz>900) continue; }
     if(k>0 && !m.skeleton){ const lim=bs.radiusWorld/k, dx=c.x-cp.x, dy=c.y-cp.y, dz=c.z-cp.z;
       if(dx*dx+dy*dy+dz*dz>lim*lim) continue; }
+    if(modo===2 || modo===4){ const dx=c.x-pp.x, dz=c.z-pp.z; if(dx*dx+dz*dz<25 && r<6){ NV.push(m); continue; } }
     out.push(m); }
   return out; }; }catch(e){ console.warn("ombre attorno al giocatore non agganciate",e); }
 
@@ -9174,7 +9191,7 @@ function qGui(){ try{ if(typeof adt!=="undefined"&&adt){
   if(adt.renderScale!==r) adt.renderScale=r; } }catch(e){} }
 function qSonda(px){
   try{ const ct=probe.cubeTexture; if(!ct||ct.getSize().width===px) return;
-    ct.resize(px); ct.refreshRate=BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE; _probeSH=3;
+    ct.resize(px); ct.refreshRate=BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE; SONDA.subito=true;
   }catch(e){ console.warn("sonda Max:",e); } }
 function applyQuality(q,ricorda){ if(QLEVELS.indexOf(q)<0) q="medio"; qLevel=q;
   engine.setHardwareScalingLevel(qScalaEff()); qGui();
@@ -9253,7 +9270,7 @@ function provaVelocita(){ if(_provaOn) return; _provaOn=true; const box=document
       DET.push("ms: "+[...E].sort((a,b)=>b[1][0]-a[1][0]).slice(0,10).map(([k,e])=>k+" "+(e[0]/N).toFixed(1)+(e[1]>3e5*N?" ("+Math.round(e[1]/N/3000)+"k)":"")).join(", "));
       DET.push("game: "+M.map((v,i)=>[v/N,i]).sort((a,b)=>b[0]-a[0]).slice(0,4).map(([v,i])=>v.toFixed(1)+" "+(C[i].name||String(C[i]).replace(/\s+/g," ").slice(4,40))).join(" | "));
       const T=m=>m.getTotalIndices()/3*(m.hasThinInstances?m.thinInstanceCount:1), top=(A,n)=>{ const H=new Map(); for(let i=0;i<n;i++){ const m=A[i]; if(!m || !m.isEnabled() || !m.getTotalIndices) continue; const k=m.name.replace(/[0-9]+/g,"#"); H.set(k,(H.get(k)||0)+T(m)); } return [...H].sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>k+" "+Math.round(v/1000)+"k").join(", "); };
-      const A=scene._activeMeshes; DET.push("tri scene: "+top(A.data,A.length)); const O=_ombraLista(0,sm.renderList,sm.renderList.length)||[]; DET.push("tri shadow: "+top(O,O.length)+" ("+O.length+")"); DET.push("static "+_octSt.length+" moving "+scene.selectionOctree.dynamicContent.length+" people "+scene._activeSkeletons.length+" copies "+OFE.giri+" hold "+FRE.pc); }; };
+      const A=scene._activeMeshes; DET.push("tri scene: "+top(A.data,A.length)); const O=_ombraLista(0,sm.renderList,sm.renderList.length)||[]; DET.push("tri shadow: "+top(O,O.length)+" ("+O.length+")"); DET.push("static "+_octSt.length+" moving "+scene.selectionOctree.dynamicContent.length+" people "+scene._activeSkeletons.length+" copies "+OFE.giri+" hold "+FRE.pc); DET.push("probe "+SONDA.n+"/"+SONDA.chieste+" "+SONDA.chi.slice(0,110)); }; };
   let js=0, t1=0, sal=0; const a=engine.onBeginFrameObservable.add(()=>{ t1=performance.now(); }), b=engine.onEndFrameObservable.add(()=>{ js+=performance.now()-t1; if((FRE.lv||FRE.pc) && FRE.salta) sal++; });
   const fine=()=>{ engine.onBeginFrameObservable.remove(a); engine.onEndFrameObservable.remove(b); let h=""; try{ h=performance.memory?" mem "+Math.round(performance.memory.usedJSHeapSize/1e6)+"/"+Math.round(performance.memory.jsHeapSizeLimit/1e6):""; }catch(e){}
     /* due conti senza gioco. Il primo dipende dal compilatore veloce di Chrome, il secondo (un ordinamento dentro al browser) no: il rapporto e' circa 13
