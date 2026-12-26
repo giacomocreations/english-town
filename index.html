@@ -13581,7 +13581,7 @@ function spawnProp(key,x,z,target,opt){ opt=opt||{};
      in coda, misurate sulla sagoma con l'auto a rotta 0 (muso verso +z).
    `root` = il nodo che porta la ROTTA (quello del traffico, o C.root della
    flotta): own = l'auto ha materiali suoi (flotta). */
-const CAR_LED_HEAD=BABYLON.Color3.FromHexString("#eef5ff"), CAR_LED_TAIL=BABYLON.Color3.FromHexString("#ff3b30");
+const CAR_LED_HEAD=BABYLON.Color3.FromHexString("#eef5ff"), CAR_LED_TAIL=BABYLON.Color3.FromHexString("#560d09");      // 26 dic: luci di posizione piu' tenui (era #ff3b30), se no di sera i freni (BRK) non si distinguevano
 const _carLitM={};
 function _carLedSetup(mt,kind,owner){
   mt.__led=true; mt.__dusk=true; mt.__nightEmissive=(kind==="mask"?new BABYLON.Color3(1,1,1):kind==="head"?CAR_LED_HEAD:CAR_LED_TAIL).clone();
@@ -13765,8 +13765,8 @@ function _carLedMask(src,mt,mesh,root){
       for(let i=0,j=0;i<W*H*4;i+=4,j++){ const r=px[i], g=px[i+1], b=px[i+2], mx=Math.max(r,g,b), mn=Math.min(r,g,b);
         let o=[0,0,0];
         if(mn>200 && mx-mn<40) o=[255,255,255];                                   // bianco: i fari
-        else if(red[j]) o=[255,40,30];                                            // rosso: i fanali
-        else if(near[j] && mx<140) o=[170,16,10];                                 // il gruppo ottico scuro attorno
+        else if(red[j]) o=[150,20,14];                                            // rosso: i fanali
+        else if(near[j] && mx<140) o=[86,8,5];                                 // il gruppo ottico scuro attorno
         d[i]=o[0]; d[i+1]=o[1]; d[i+2]=o[2]; d[i+3]=255; }
       c.putImageData(im,0,0);
       if(mesh && root){ try{ const T=_carHeadTris(mesh,root,px,W,H); _carHeadCache.set(key,T); _carHeadLens(mesh,root,T); }catch(e){ console.warn("[led lens]",e); } }
@@ -94963,6 +94963,69 @@ function fltFrame(){
     C._st=(C._st||0)+(want-(C._st||0))*(1-Math.exp(-dt*(mv/dt>15?2.5:6)));      /* 26 dic: in velocita' il volante fermo in mano */ C._x=p.x; C._z=p.z; C._h=h;
     C.stn[0].rotation.y=C.stn[1].rotation.y=C._st; C.steer.rotationQuaternion=BABYLON.Quaternion.RotationAxis(C.steerAx,-C._st*4.2); } }
 scene.onBeforeRenderObservable.add(()=>{ try{ fltFrame(); }catch(e){} });
+/* =====================================================================
+   BRK — LE LUCI DEI FRENI (Giacomo, 26 dic: «le luci dei freni dietro si accendono nelle cars?»). I fanali rossi si accendevano solo dal
+   tramonto, insieme ai fari. Ora ogni auto IN STRADA (citta', autostrada e parcheggio del fiume, la tua, quelle dei compagni, il bus) accende
+   un rosso piu' vivo quando frena o sta ferma, di giorno e di notte. Le parcheggiate restano spente.
+   · Si guarda la velocita': accese sotto i 0,4 m/s o se si perde piu' di 1,4 m/s ogni secondo; restano accese almeno 0,35 s (niente tremolii).
+   · Costo: il fanale cambia materiale (uno solo per tutte, nessun disegno in piu'); la Lamborghini, che ha i fanali disegnati nella scocca, ha
+     una copia dei soli triangoli rossi. Da Medium in su c'e' anche un alone, un disegno per auto che frena entro 130 m. Nessuna luce vera.
+   ===================================================================== */
+const BRK={ m:null, h:null, L:new Set(), seen:0, lt:new Map() };
+function brkMat(){ if(BRK.m) return BRK.m; const m=BRK.m=new BABYLON.StandardMaterial("car_brake",scene);
+  m.diffuseColor=BABYLON.Color3.FromHexString("#ff2418"); m.specularColor=new BABYLON.Color3(0.3,0.2,0.2); m.emissiveColor=new BABYLON.Color3(1,0.10,0.05); m.backFaceCulling=false; return m; }
+function brkHaloMat(){ if(BRK.h) return BRK.h; const S=64, t=new BABYLON.DynamicTexture("brkHaloT",{ width:S, height:S },scene,true), c=t.getContext(), g=c.createRadialGradient(S/2,S/2,1,S/2,S/2,S/2);
+  g.addColorStop(0,"rgb(255,70,48)"); g.addColorStop(0.22,"rgb(150,18,10)"); g.addColorStop(0.55,"rgb(44,4,2)"); g.addColorStop(1,"rgb(0,0,0)"); c.fillStyle="#000"; c.fillRect(0,0,S,S); c.fillStyle=g; c.fillRect(0,0,S,S); t.update();
+  const m=BRK.h=new BABYLON.StandardMaterial("brkHalo",scene); m.diffuseColor=m.specularColor=BABYLON.Color3.Black(); m.emissiveTexture=t; m.disableLighting=true; m.alpha=0.99; m.alphaMode=BABYLON.Engine.ALPHA_ADD; m.backFaceCulling=false; m.disableDepthWrite=true; m.fogEnabled=false; return m; }
+function _brkMesh(n,P,I,U,mt,par){ const m=new BABYLON.Mesh(n,scene), v=new BABYLON.VertexData(), N=[]; v.positions=P; v.indices=I; v.uvs=U; BABYLON.VertexData.ComputeNormals(P,I,N); v.normals=N; v.applyToMesh(m);
+  m.parent=par; m.material=mt; m.isPickable=false; m.__dyn=true; m.__cast=false; m.__npcCast=false; m.receiveShadows=false; m.geometry.__lgNo=true; m.setEnabled(false); try{ _octDirty(); }catch(e){} return m; }
+/* Lamborghini: i triangoli di coda che nella texture toccano un pixel rosso, 5 mm piu' indietro. Una volta per texture, copiati per ogni auto */
+function _brkLambo(b){ const mt=b.material, src=mt&&mt.albedoTexture; if(!src) return null; const key=src.url||src.name; let R=BRK.lt.get(key);
+  if(R===undefined){ BRK.lt.set(key,null); R=null;
+    BABYLON.Texture.WhenAllReady([src],()=>{ Promise.resolve(src.readPixels()).then(px=>{ const sz=src.getSize(), W=sz.width, H=sz.height, g=b.geometry; if(!px || !g) return;
+      const p=b.getVerticesData("position"), u=b.getVerticesData("uv"), ix=g.__ix0||b.getIndices(); let z0=1e9, z1=-1e9; for(let i=2;i<p.length;i+=3){ z0=Math.min(z0,p[i]); z1=Math.max(z1,p[i]); }
+      const lim=z0+(z1-z0)*0.14, red=(a,c)=>{ const X=Math.min(W-1,Math.max(0,Math.floor((a-Math.floor(a))*W))), Y=Math.min(H-1,Math.max(0,Math.floor((c-Math.floor(c))*H))), k=(Y*W+X)*4; return px[k]>90 && px[k]>px[k+1]*2.2 && px[k]>px[k+2]*2.2; };
+      const P=[], U=[], I=[];
+      for(let t=0;t<ix.length;t+=3){ const T=[ix[t],ix[t+1],ix[t+2]]; if(T.some(i=>p[3*i+2]>lim)) continue; let hit=false;
+        for(let a=0;a<=6 && !hit;a++) for(let c=0;c<=6-a && !hit;c++){ const w=[a/6,c/6,(6-a-c)/6]; hit=red(w[0]*u[2*T[0]]+w[1]*u[2*T[1]]+w[2]*u[2*T[2]],w[0]*u[2*T[0]+1]+w[1]*u[2*T[1]+1]+w[2]*u[2*T[2]+1]); }
+        if(hit) T.forEach(i=>{ I.push(P.length/3); P.push(p[3*i],p[3*i+1],p[3*i+2]-0.002); U.push(u[2*i],u[2*i+1]); }); }
+      if(P.length) BRK.lt.set(key,{ P, U, I }); }).catch(e=>console.warn("[freni]",e)); }); }
+  return R; }
+/* i pezzi di un'auto: fanali da cambiare e, dove servono, copia rossa e alone */
+function _brkRig(root){ const B=root.__brk={ t:[], x:[], h:null, on:false, off:0, v:null, vs:0, px:null, pz:null, wait:0 };
+  root.getChildMeshes(false).forEach(m=>{ const n=(m.material&&m.material.name)||""; if(/^flt_(int|steer)_/.test(m.name)) return;
+    if(/(^|_)(TailLights?|tail0?)(_lit)?$/i.test(n)) B.t.push(m); else if(/Aventador_Body/i.test(n) && /_Body$/i.test(m.name)) B.lam=m; });
+  return B; }
+function _brkLamboOn(B){ const m=B.lam, R=_brkLambo(m); if(!R) return false; const src=m.material.albedoTexture, k=src.url||src.name; let mt=BRK.lt.get("m|"+k);
+  if(!mt){ mt=new BABYLON.PBRMaterial("car_brake_lambo",scene); mt.albedoColor=BABYLON.Color3.Black(); mt.metallic=0; mt.roughness=1; mt.disableLighting=true; mt.environmentIntensity=0; mt.emissiveTexture=src; mt.emissiveColor=new BABYLON.Color3(2.4,0.25,0.12); mt.alpha=0.99; mt.alphaMode=BABYLON.Engine.ALPHA_ADD; mt.transparencyMode=2; mt.backFaceCulling=false; mt.disableDepthWrite=true; mt.zOffset=-2; BRK.lt.set("m|"+k,mt); }
+  B.x.push(_brkMesh("brk_lambo",R.P,R.I,R.U,mt,m)); B.lam=null; return true; }
+/* l'alone: un quadrato davanti a ogni fanale, nel verso dell'auto */
+function _brkHalo(root,B){ B.h=false; const src=B.t.concat(B.x); if(!src.length) return; root.computeWorldMatrix(true); const D=BABYLON.Matrix.RotationY(-TRAFFIC_YAW).multiply(root.getWorldMatrix()), inv=BABYLON.Matrix.Invert(D), S=[null,null], Q=[];
+  src.forEach(m=>{ const p=m.getVerticesData("position"); if(!p) return; const M=m.computeWorldMatrix(true).multiply(inv); for(let i=0;i<p.length;i+=3){ const q=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(p[i],p[i+1],p[i+2]),M); if(q.z>-0.8 || Math.abs(q.x)<0.25) continue;
+      Q.push(q); } });
+  const top=[0,1].map(k=>Q.reduce((a,q)=>(q.x<0?0:1)===k?Math.max(a,q.y):a,-1e9)), bus=root===BUS.root;                       // solo il fanale in alto: Scarlet ha anche i catarifrangenti in basso
+  Q.forEach(q=>{ const k=q.x<0?0:1; if(!bus && q.y<top[k]-0.4) return; const b=S[k]||(S[k]=[1e9,-1e9,1e9,-1e9,1e9]); b[0]=Math.min(b[0],q.x); b[1]=Math.max(b[1],q.x); b[2]=Math.min(b[2],q.y); b[3]=Math.max(b[3],q.y); b[4]=Math.min(b[4],q.z); });
+  const P=[], I=[], U=[]; S.forEach(b=>{ if(!b) return; const x=(b[0]+b[1])/2, y=(b[2]+b[3])/2, z=b[4]-0.03, w=(b[1]-b[0])/2+0.24, h=(b[3]-b[2])/2+0.24, o=P.length/3; P.push(x-w,y-h,z,x+w,y-h,z,x+w,y+h,z,x-w,y+h,z); U.push(0,0,1,0,1,1,0,1); I.push(o,o+1,o+2,o,o+2,o+3); });
+  if(!P.length) return; B.h=_brkMesh("brk_halo",P,I,U,brkHaloMat(),root); B.h.rotation.y=-TRAFFIC_YAW; try{ if(typeof glowL!=="undefined" && glowL) glowL.addExcludedMesh(B.h); }catch(e){} }
+function brkSet(root,on){ const B=root.__brk; if(!B || B.on===on) return; B.on=on; const M=brkMat();
+  B.t.forEach(m=>{ if(on){ if(m.material!==M){ m.__brkM=m.material; m.material=M; } } else if(m.material===M) m.material=m.__brkM; });
+  B.x.forEach(m=>m.setEnabled(on)); if(B.h && !on) B.h.setEnabled(false); }
+/* v = velocita' in m/s se si sa (null: dallo spostamento) */
+function brkCar(root,v,dt,cp){ if(!root || !root.isEnabled()) return; const B=root.__brk||_brkRig(root), p=root.position; if(B.n===BRK.seen) return; B.n=BRK.seen; BRK.L.add(root);
+  const d=B.px==null?0:Math.hypot(p.x-B.px,p.z-B.pz); B.px=p.x; B.pz=p.z;
+  if(v==null){ if(d>6) return; const r=d/dt; B.vm=B.vm==null?r:B.vm+(r-B.vm)*Math.min(1,dt/0.12); v=B.vm; } else B.vm=v;
+  if(B.v==null){ B.v=B.vs=v; } B.v=v; B.vs+=(v-B.vs)*Math.min(1,dt/0.3); const a=(v-B.vs)/0.3;                      // quanto si sta perdendo, m/s ogni secondo
+  if(v<0.4 || a<-1.4) B.off=0.35; else if(v>0.7 && a>-0.6) B.off-=dt;
+  const on=B.off>0, near=Math.hypot(p.x-cp.x,p.z-cp.z); if(on && B.lam && near<130 && _brkLamboOn(B)) B.on=false;
+  brkSet(root,on); if(on){ const h=near<130 && qLevel!=="basso"; if(h && B.h===null && !B.lam) _brkHalo(root,B); if(B.h && B.h.isEnabled()!==h) B.h.setEnabled(h); } }
+function brkFrame(){ if(!started || area!=="town") return; const dt=Math.min(0.05,Math.max(0.001,engine.getDeltaTime()/1000)), cp=camera.globalPosition||camera.position; BRK.seen++;
+  if(HT.on) for(const c of HT.cars) if(c.mode!=="park") brkCar(c.root,c.v,dt,cp);
+  for(const k in AUTO_FLEET){ const C=AUTO_FLEET[k].car; if(C && C.root && C.root.__ledOn && _carLit(C.root)) brkCar(C.root,RIVER.on && AUTO.car===C?(RIVER.hold?0:RIVER.v):(C.tc&&!C.tc.manual&&_trafficCars.indexOf(C.tc)>=0?C.tc.cv*TRAFFIC_SPEED:null),dt,cp); }
+  RIVER.peers().forEach(C=>{ if(C && C.root) brkCar(C.root,null,dt,cp); });
+  if(BUS.built && BUS.st!=="bay") brkCar(BUS.root,null,dt,cp);
+  if(townOpen()) for(const c of _trafficCars) brkCar(c.root,c.manual||c===BUS.tc?null:c.cv*TRAFFIC_SPEED,dt,cp);
+  BRK.L.forEach(r=>{ if(r.__brk.n!==BRK.seen){ brkSet(r,false); r.__brk.px=r.__brk.v=r.__brk.vm=null; r.__brk.off=0; BRK.L.delete(r); } }); }       // tornata nello stallo o sparita: spente
+scene.onBeforeRenderObservable.add(()=>{ try{ brkFrame(); }catch(e){ if(!BRK.err){ BRK.err=true; console.warn("[freni]",e); } } });
 /* quando scaricare e mettere nello stallo: vicino al parcheggio, oppure sbloccata (per chiamarla come un taxi), a gioco avviato */
 function fltTick(){
   if(area!=="town" || loginPending) return;
@@ -101748,7 +101811,7 @@ function _htSolid(c){
   const q=c.root.position, h=c.root.rotation.y-TRAFFIC_YAW, fx=Math.abs(Math.sin(h)), fz=Math.abs(Math.cos(h)), ex=2.2*fx+0.95*fz, ez=2.2*fz+0.95*fx;
   if(!c.sol){ c.sol={ x0:0,x1:0,z0:0,z1:0,area:"town" }; solids.push(c.sol); }
   c.sol.x0=q.x-ex; c.sol.x1=q.x+ex; c.sol.z0=q.z-ez; c.sol.z1=q.z+ez; }
-function _htLights(c,on){ if(c.lightOn===on) return; c.lightOn=on;
+function _htLights(c,on){ if(c.lightOn===on) return; c.lightOn=on; brkSet(c.root,false);      // prima si toglie il rosso dei freni (cambia lo stesso materiale)
   (on?c.lit:c.orig).forEach(([m,mt])=>{ try{ if(!m.isDisposed()) m.material=mt; }catch(e){} }); }
 function _htGet(){ const c=HT.pool.pop(); return c||null; }
 function _htPut(c){ if(c.guest) _htGuestEnd(c.guest,true); const k=HT.cars.indexOf(c); if(k>=0) HT.cars.splice(k,1);
@@ -102819,7 +102882,8 @@ function busModel(){
     if(o.em) m.emissiveColor=BABYLON.Color3.FromHexString(o.em); if(o.alpha!=null){ m.alpha=o.alpha; m.backFaceCulling=false; } return M[k]=m; };
   pm("red","#c8102e",{ spec:0.45, pow:64 }); pm("dark","#1c1e21"); pm("tyre","#151515"); pm("hub","#b9bec4",{ spec:0.6, pow:48 });
   _vehGlass(pm("glass","#1f2f38",{ spec:0.9, pow:96, alpha:0.36 }));
-  pm("pole","#f2c230",{ em:"#3a2c05", spec:0.4 }); pm("grey","#8a9096"); pm("lamp","#fffbe8",{ em:"#fff4cc" }); pm("tail","#ff2a2a",{ em:"#c01010" });
+  pm("pole","#f2c230",{ em:"#3a2c05", spec:0.4 }); pm("grey","#8a9096"); pm("lamp","#fffbe8",{ em:"#fff4cc" }); _carLedSetup(pm("tail","#7a1a16"),"tail",null);      // 26 dic: rosso acceso solo dal tramonto, come le auto (di giorno era sempre acceso e i freni non si distinguevano)
+ 
   pm("nose","#f2c230",{ em:"#2a2005" }); pm("roof","#d9d9d4",{ spec:0.2 });
   const add=(k,mesh)=>{ (parts[k]=parts[k]||[]).push(mesh); return mesh; };
   const bx=(k,x0,x1,y0,y1,z0,z1)=>{ const b=MB.CreateBox("busP",{width:Math.abs(x1-x0),height:Math.abs(y1-y0),depth:Math.abs(z1-z0)},scene); b.position.set((x0+x1)/2,(y0+y1)/2,(z0+z1)/2); return add(k,b); };
