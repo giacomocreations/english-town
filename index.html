@@ -71571,8 +71571,12 @@ function skhTick(){
      tavola e le dita che la stringono. La camminata non lo muove piu'. */
   const A=_skhArm(); if(A){ _applyPins(A.pins); try{ _skhArmCompApply(A.comp); }catch(e){} SKH.armOn=true; }
   const b=_skhHandBone(); if(!b){ m.setEnabled(false); return; }
-  try{ const HL=avatarRoot.getDescendants(false).find(d=>/(^|_)(Wrist|Hand)\.L$/.test(d.name) && d.getDescendants(false).some(x=>/(^|_)Middle2\.L$/.test(x.name)));
-    if(HL){ const hb=_handBasis(HL); if(hb) _curlFingers(HL,hb.n.scale(_palmSign(HL)),1.0); } }catch(e){}   // le dita chiuse sul truck
+  /* le dita chiuse sul truck. 26 dic (Giacomo: «la mano scompare, sfarfallio»): _curlFingers piega dalla posa in cui le trova, e le
+     falangi che l'Idle e la camminata non muovono giravano di 57 gradi a ogni fotogramma. Ora la presa si calcola una volta, da riposo. */
+  if(A){ if(A.fing===undefined){ A.fing=null; try{ const HL=avatarRoot.getDescendants(false).find(d=>/(^|_)(Wrist|Hand)\.L$/.test(d.name) && d.getDescendants(false).some(x=>/(^|_)Middle2\.L$/.test(x.name)));
+      if(HL){ const F=_restPinsFor(avatarRoot,/^(Index|Middle|Ring|Pinky|Thumb)\d\.L$/); _applyPins(F); _sitRefresh(avatarRoot); const hb=_handBasis(HL); if(hb) _curlFingers(HL,hb.n.scale(_palmSign(HL)),1.0);
+        A.fing=F.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.tn.rotationQuaternion.clone() })); A.rest=A.rest.concat(F.map(k=>({ tn:k.tn, p:k.p.clone(), s:k.s.clone(), q:k.q.clone() }))); } }catch(e){} }
+    if(A.fing) _applyPins(A.fing); }
   const h=_eatChain(b), ry=player.rotation.y;
   const out=new BABYLON.Vector3(-Math.cos(ry),0,Math.sin(ry)), fw=new BABYLON.Vector3(Math.sin(ry),0,Math.cos(ry));   // la sinistra: «in fuori» = -destra
   /* 1 dic, ter (Giacomo: «dalla foto sembra dentro una gamba»): misurato, lo
@@ -100050,7 +100054,7 @@ const SKR_TK=[
 const SKR={ PRE:0.13, L:0.11, flat:"ollie", ramp:"airwalk" };
 const skrTk=k=>SKR_TK.find(t=>t.k===k);
 /* braccia: [x,y,z] dalla spalla, in lunghezze di braccio. lo = morbide lungo il corpo, hi = aperte, in = raccolte */
-const _SKA={ loL:[-0.33,-0.76,0.30], loR:[0.40,-0.74,0.10], hiL:[-0.70,-0.30,0.40], hiR:[0.80,-0.20,-0.14], inL:[-0.10,-0.45,0.52], inR:[0.12,-0.45,0.50] };
+const _SKA={ reL:[-0.24,-0.93,0.14], reR:[0.24,-0.93,0.14], loL:[-0.33,-0.76,0.30], loR:[0.40,-0.74,0.10], hiL:[-0.70,-0.30,0.40], hiR:[0.80,-0.20,-0.14], inL:[-0.10,-0.45,0.52], inR:[0.12,-0.45,0.50] };
 const _skL3=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t], _sk01=v=>v<0?0:v>1?1:v;
 /* un corpo che va in skate: null se le ossa non sono quelle giuste (resta la posa di prima) */
 function skrNew(root,seed){
@@ -100098,7 +100102,12 @@ function skrFrame(A,I,dt){
   let u=I.push; if(u!=null && A.u0==null && u>0.1) u=null; A.u0=u;                               // una spinta non comincia a meta'...
   if(u!=null){ A.ul=u; A.pk=1; } else if(A.ul!=null){ A.pk*=M.exp(-dt*14); if(A.pk<0.02) A.ul=null; else u=A.ul; }       // ...e se s'interrompe il piede torna, non salta
   const pw=u==null?0:A.pk*_dS(u/0.2)*(1-_dS((u-0.8)/0.2)), st=1-_dS(A.v/0.25);
+  /* 26 dic (Giacomo: «la posizione rilassata e' quella di prima, le gambe si piegano solo quando incomincia a prendere velocita'»):
+     rl = 1 fermo o piano in piano (dritto, piedi vicini, braccia giu'), 0 in velocita', spinta, trick, rampe e sbarre */
+  { const g=(T||I.qp||I.grind||u!=null)?0:(1-_dS((A.v-0.15)/0.40))*(1-_sk01(th/0.12)); A.rl=A.rl==null?g:A.rl+(g-A.rl)*ex(g<A.rl?9:3.5); }
+  const rl=A.rl;
   let ct=0.34-0.16*st+0.05*M.sin(A.t*1.3+A.seed)*(1-st);
+  ct=ct*(1-rl)+0.02*rl;
   ct+=0.30*_dBell(th,0.45,0.5)+0.10*_sk01(th)+0.25*A.gr+0.14*_sk01(M.abs(A.tr)/2);
   if(T && T.c!=null) ct=T.c;
   if(I.tk && I.tk.a>=1 && A.la<1 && !T.man){ A.cv+=5.5; } A.la=I.tk?I.tk.a:-9;
@@ -100113,11 +100122,13 @@ function skrFrame(A,I,dt){
     if(T.man){ const an=(0.27+0.045*M.sin(A.t*6.3))*T.man, pv=[0,-SKR.L+0.027,-0.21], q=_qX(-an); bm=bq=_qM(bq,q); bp=_dAdd(bp,_dSub(pv,_qV(q,pv))); } }
   /* i piedi sulla tavola */
   const P=dnP({}), sd=A.bs*0.55, F=[["l",[-0.045,0,0.13],0.24*(1-pw)+0.05*pw+sd,-1],["r",[0.045,0,-0.21],0.44+sd,1]];
-  F.forEach(([s,f,w,sg])=>{ let q=_qM(bq,_qY(w)), p;
+  F.forEach(([s,f,w,sg])=>{ const e0=_dS(s==="l"?rl*2-1:rl*2);                       // rilassato: un piede alla volta torna vicino all'altro
+    if(e0>0){ f=_dMix(f,[sg*0.062,0,-0.045-sg*0.012],e0); f[1]=0.14*e0*(1-e0); w+=(sg*0.05-w)*e0; }
+    let q=_qM(bq,_qY(w)), p;
     if(T && T.sp>0){ /* la tavola gira sotto: i piedi stanno sopra, raccolti e larghi */
       const b0=A.bs>0.001?_qY(-M.PI/2*A.bs):[0,0,0,1]; q=_qS(q,_qM(b0,_qM(_qY(w),_qX(s==="l"?-0.15:0.25))),T.sp);
-      p=_dMix(_dAdd(bp,_qV(bq,[f[0],X.g,f[2]])),_dAdd(bp,[f[0]+sg*0.05,X.g+0.19,f[2]*1.05]),T.sp); }
-    else p=_dAdd(bp,_qV(bq,[f[0],X.g,f[2]]));
+      p=_dMix(_dAdd(bp,_qV(bq,[f[0],X.g+f[1],f[2]])),_dAdd(bp,[f[0]+sg*0.05,X.g+0.19,f[2]*1.05]),T.sp); }
+    else p=_dAdd(bp,_qV(bq,[f[0],X.g+f[1],f[2]]));
     if(T && T.fu>0){ const z=s==="l"?0.33:-0.34; p=_dMix(p,[f[0]+sg*0.05,X.g+0.02,z],T.fu); q=_qS(q,_qM(_qY(w),_qX(s==="l"?-0.25:0.45)),T.fu); }
     if(s==="r" && u!=null){ /* la spinta: fuori, a terra davanti, indietro, su, di nuovo sopra */
       const K=[[0,0.045,0,-0.21,0],[0.16,0.19,0.07,0.02,0.05],[0.28,0.21,-SKR.L,0.20,-0.10],[0.42,0.21,-SKR.L,0.02,0],[0.64,0.20,-SKR.L,-0.36,0.55],[0.80,0.17,0.05,-0.38,0.60],[1,0.045,0,-0.21,0]];
@@ -100135,6 +100146,7 @@ function skrFrame(A,I,dt){
   P.y=-0.015-0.37*c; P.z=-0.05-0.11*c; P.x=0.012*sw(1.1,0)-0.045*pw+0.10*lean; if(bp[1]>0) P.y+=bp[1]*0.45;
   P.hp=0.10+0.40*c+0.10*pw; P.cp=0.08+0.32*c+0.10*pw; P.hy=0.34*(1-pw)*(1-0.45*st)-0.95*A.bs; P.cy=-0.18*(1-pw)*(1-0.45*st)+0.55*A.bs+0.10*M.max(-1.5,M.min(1.5,A.tr));
   P.hr=lean*0.9+wob; P.cr=-lean*0.35-wob*1.6+0.02*sw(0.9,1); P.nl=0; P.ny=M.max(-0.45,M.min(0.45,A.tr*0.28)); P.np=0.10; P.nr=lean*0.3;
+  if(rl>0){ const n=1-rl; P.y*=n; P.z=P.z*n-0.012*rl; P.hp*=n; P.cp*=n; P.hy*=n; P.cy*=n; P.np*=n; }
   if(T){ if(T.man){ P.z-=0.075*T.man; P.hp+=0.10*T.man; P.cp+=0.08*T.man; } }
   /* sulla rampa: dal sistema della tavola verso la verticale (non piu' di 50-60 gradi di sdraiato) */
   if(th>0.01){ const dn=(I.p||0)<0, ph=M.min(dn?0.85:0.74,th*(dn?0.76:0.62)), up=_qV(_qI(qN),[0,1,0]), f=1-ph/th, d=_dNor(_qV(_qS([0,0,0,1],_qArc([0,1,0],up),f),[0,1,0])), hH=(X.H-X.y0)/k+P.y;
@@ -100143,8 +100155,9 @@ function skrFrame(A,I,dt){
   /* le braccia */
   let w=0.12-0.10*st+0.55*_dBell(th,0.8,0.75)+0.85*A.gr+0.30*_sk01(M.abs(A.tr)/1.6)+0.10*pw; if(T) w=M.max(w,T.arm);
   A.w+=(M.min(1,w)-A.w)*ex(T?14:7);
-  const am=0.045+0.05*A.w, rz=u==null?0:M.max(-0.4,M.min(0.25,P.rz));
+  const am=0.045+0.05*A.w-0.03*rl, rz=u==null?0:M.max(-0.4,M.min(0.25,P.rz));
   let l=_skL3(_SKA.loL,_SKA.hiL,_sk01(A.w+0.10*sw(1.9,0))), r=_skL3(_SKA.loR,_SKA.hiR,_sk01(A.w+0.10*sw(1.7,2)));
+  if(rl>0){ l=_skL3(l,_SKA.reL,rl); r=_skL3(r,_SKA.reR,rl); }
   if(T && T.inn>0){ l=_skL3(l,_SKA.inL,T.inn); r=_skL3(r,_SKA.inR,T.inn); }
   _dArmL(P,l[0]+am*0.6*sw(1.5,1),l[1]+am*sw(2.1,4),l[2]+rz*1.5*pw+am*0.5*sw(1.2,2),-0.55,-0.55,-0.75,0.15,0.16,0.32);
   _dArmR(P,r[0]+am*0.6*sw(1.3,5),r[1]+am*sw(1.9,2),r[2]-rz*1.5*pw+am*0.5*sw(1.4,3),0.55,-0.55,-0.75,0.15,0.16,0.32);
