@@ -41321,6 +41321,8 @@ function cornerPick(e,add){
   const R=rideDef(RIDE_SHOP_EN[e.en]||"");
   if(R){
     if(CORNER.items.some(x=>x.en===e.en)) return toast(R.ic+" It's already in your trolley! \u00b7 Ce l'hai gi\u00e0 nel carrello",3200);
+    if(skhLost(R)) return add(e);                        // 🛹 26 dic: lo skate lasciato in giro si ricompra
+    if(R.id==="skate" && rideOwned(R) && SKH.st==="ground") return toast("\u{1F6F9} You've already got one: it's "+skhWhere()[0]+" \u00b7 Ce l'hai gi\u00e0: \u00e8 "+skhWhere()[1],4600);
     if(rideOwned(R)) return toast(R.ic+" You've already got one! \u00b7 Ce l'hai gi\u00e0",3200);
     if(!rideOpen(R)) return toast("\u{1F512} Sorry, it isn't on sale for you yet \u00b7 Non \u00e8 ancora in vendita per te: servono \u2b50 "
       +R.req.stars+(R.alt?" ("+R.alt.it+")":""),5600);
@@ -71161,12 +71163,12 @@ function rideMount(id,quiet,fromRack){
   const R=rideDef(id); if(!R) return false;
   if(!rideOwned(R)){ toast(R.ic+" "+R.en+": buy it at the Corner Shop \u{1F6D2} \u00b7 compralo al Corner Shop",3400); return false; }
   if(!rideOpen(R)){ toast(rideStarsMsg(R),4200); return false; }
+  if(R.id==="skate" && SKH.st==="ground"){ skhGroundMsg(); return false; }
   if(!rideCanHere()){ toast(R.ic+" "+R.en+": solo all'aperto, in città",2600); return false; }
   try{ if(Needs.playBlock(R)) return false; }catch(e){}   // v609: stanchi, affamati o assetati non si sale
   /* 🅿️ parcheggiato alla rastrelliera: si riprende li' (rideRackAct) */
   let _prof=false; try{ _prof=lookProf(); }catch(e){}
   if(RIDE.racked && RIDE.racked.R===R && !fromRack && !_prof){ toast(rideRackedMsg(),4000); return false; }
-  if(R.id==="skate" && SKH.st==="ground"){ toast("\u{1F6F9} Your skateboard is "+(SKH.hook?"on the hook at home":"on the ground where you left it")+": go and pick it up (P). · Vai a riprenderlo",4200); return false; }
   if(RIDE.on && RIDE.on!==R && rideMustPark()){ rideParkFirstMsg(); return false; }   // 🛴 l'alunno prima parcheggia
   if(RIDE.racked && RIDE.racked.R===R) RIDE.racked=null;
   if(RIDE.on) rideOff(true);
@@ -71514,6 +71516,26 @@ function skhPutDown(){
   Object.assign(SKH,{ st:"ground", area, x, z, y:_rackGround(x,z), ry:ry+(sp.ry||0), hook:false, tmp:null });
   skhPlace(); skhSave(); try{ rideHud(); }catch(e){}
   toast("\u{1F6F9} You put your skateboard down. Press P on it to pick it up. · Skate posato: P per riprenderlo",4200); }
+/* 26 dic (Giacomo: «se perdo lo skate... l'ho lasciato in giro e non so dov'e'»):
+   il gioco dice dov'e' rimasto, e lo si puo' ricomprare al Corner Shop (stesso
+   prezzo). Lo skate resta UNO: pagato il nuovo, quello vecchio sparisce da
+   dov'era e il nuovo e' in mano (rideAfterCheckout). Se e' al gancio di casa, o
+   a terra proprio li' in negozio, non e' perso. */
+function skhLost(R){ return !!R && R.id==="skate" && !moneyOff() && rideOwned(R) && SKH.st==="ground" && !SKH.hook && SKH.area!==area; }
+/* dov'e' la tavola posata: [inglese, italiano] */
+function skhWhere(){
+  if(SKH.hook) return ["on the hook at home","al gancio di casa"];
+  if(SKH.area===area && Math.hypot(SKH.x-player.position.x,SKH.z-player.position.z)<6) return ["right here, near you","qui vicino a te"];
+  if(SKH.area==="home") return ["on the floor at home","per terra a casa"];
+  if(SKH.area!=="town"){ let n=""; try{ n=((INTERIORS[SKH.area]||{}).def||{}).areaName||""; }catch(e){}
+    if(!n) try{ n=((Object.values(QUESTS).concat([GT_DEF,SHOES_DEF,HSH_DEF]).find(u=>u && u.area===SKH.area))||{}).areaName||""; }catch(e){}   // locale non ancora costruito
+    n=n.replace(/^the /i,""); return n?["in the "+n,"dentro: "+n]:["where you left it","dove l'hai lasciato"]; }
+  try{ if(RIVER.zone(SKH.x,SKH.z)) return ["at the Riverside","al fiume (Riverside)"]; }catch(e){}
+  let b=null, bd=1e9; try{ mapPlaces().forEach(p=>{ if(p.name==="Cash machine") return; const d=Math.hypot(p.x-SKH.x,p.z-SKH.z); if(d<bd){ bd=d; b=p; } }); }catch(e){}
+  return b?["on the ground (nearest place: "+b.name+")","per terra (posto pi\u00f9 vicino: "+b.name+")"]:["on the ground where you left it","per terra dove l'hai lasciato"]; }
+function skhGroundMsg(){ const w=skhWhere(), c=!SKH.hook && !moneyOff() && !/^right here/.test(w[0]);
+  toast("\u{1F6F9} Your skateboard is "+w[0]+". Pick it up (P)"+(c?" or buy a new one at the Corner Shop ("+gbp(_skhR().price)+")":"")
+    +". \u00b7 \u00c8 "+w[1]+": riprendilo"+(c?" o ricompralo al Corner Shop":""),6500); }
 function skhPickUp(quiet){
   if(SKH.st!=="ground" || RIDE.on) return;
   SKH.st="hand"; SKH.hook=false; skhSave(); try{ rideHud(); }catch(e){}
@@ -71877,7 +71899,7 @@ function rideCycle(){
   const L=rideUnlocked();
   if(!L.length){
     if(RIDE.racked){ toast(rideRackedMsg(),3600); return; }
-    if(SKH.st==="ground"){ toast("\u{1F6F9} Your skateboard is "+(SKH.hook?"on the hook at home":"on the ground where you left it")+": go and pick it up (P). · Vai a riprenderlo",4200); return; }
+    if(SKH.st==="ground"){ skhGroundMsg(); return; }
     const R=RIDES.find(r=>rideOwned(r)) || RIDES[0];
     if(rideOwned(R)) toast(rideStarsMsg(R),4200);
     else if(rideOpen(R)) toast(R.ic+" "+R.en+": buy it at the Corner Shop \u{1F6D2} \u00b7 compralo al Corner Shop",3600);
@@ -72687,12 +72709,16 @@ function rideShopNote(en){
   const R=rideDef(RIDE_SHOP_EN[en]||""); if(!R) return;
   let st=0; try{ st=Stars.total(); }catch(e){}
   setTimeout(()=>{
-    if(rideOwned(R)) toast(R.ic+" You've already got one! \u00b7 Ce l'hai gi\u00e0",3000);
+    if(skhLost(R)) toast("\u{1F6F9} Pay at Sam's till and you've got a new one! The old one disappears. \u00b7 Paga da Sam: hai lo skate nuovo e quello vecchio sparisce",5200);
+    else if(rideOwned(R)) toast(R.ic+" You've already got one! \u00b7 Ce l'hai gi\u00e0",3000);
     else if(rideOpen(R)) toast(R.ic+" Pay at Sam's till and it's yours: then ride it outside (R)! \u00b7 Paga da Sam ed \u00e8 tuo",4200);
     else toast(R.ic+" You can buy it, but to RIDE it you need \u2B50 "+R.req.stars+" (you've got "+st+") \u00b7 Per usarlo servono "+R.req.stars+" stelle",5200);
   },1400);
 }
 function rideAfterCheckout(its){
+  /* 🛹 26 dic: ricomprato dopo averlo perso: il vecchio sparisce, il nuovo e' in mano */
+  if(its.some(x=>RIDE_SHOP_EN[x.en]==="skate") && skhLost(rideDef("skate"))){ skhSet("hand");
+    setTimeout(()=>toast("\u{1F6F9} Here's your new skateboard! Outside, press R to ride \u00b7 Lo skate nuovo \u00e8 in mano: fuori, tasto R",5200),600); }
   const nuovi=RIDES.filter(R=>its.some(x=>RIDE_SHOP_EN[x.en]===R.id) && !rideOwned(R));
   if(!nuovi.length) return;
   nuovi.forEach(rideSetOwned);
@@ -119935,7 +119961,7 @@ function _tecaParts(ids){
          diversi scooter»: con la stessa icona grigia sembravano uguali) */
       const cl=R.col?R.col:{ acc:"#e0673a", body:"#232629" };
       h+=_tcCard('data-ride="'+R.id+'"',on,!use,_tcSw(cl.acc,cl.body,R.ic),R.en,
-        on?"you're riding it":(use?"yours \u00b7 tap to ride"
+        on?"you're riding it":(use?(R.id==="skate" && SKH.st==="ground"?"yours \u00b7 it's "+_escHtml(skhWhere()[0]):"yours \u00b7 tap to ride")
           :("\u{1F3F7}\uFE0F "+gbp(R.price)+" \u00b7 Corner Shop"+(open?"":" \u00b7 \u{1F512} \u2B50 "+R.req.stars+" to buy it"+(R.alt?", "+R.alt.en:"")))),
         R.sub); });
     h+='</div><div class="dy-note">Buy them at the <b>Corner Shop</b> \u{1F6D2}: take a <b>trolley</b>, put it in, '
@@ -126643,6 +126669,10 @@ const FAQ_LIST=[
     q:["How do I take the metro?","Come prendo la metropolitana?"],
     a:()=>["Go down into a metro station and use the ticket machine: choose a stop, then a single ("+gbp(METRO_SINGLE)+") or a return ("+gbp(METRO_RETURN)+"). Read the platform number and wait: a train comes about every "+Math.round(MTR.H)+" seconds. The train doesn't wait for you!",
       "Scendi in una stazione e usa la macchinetta: scegli la fermata, poi single ("+gbp(METRO_SINGLE)+", solo andata) o return ("+gbp(METRO_RETURN)+", andata e ritorno). Leggi il numero del binario e aspetta: passa un treno ogni "+Math.round(MTR.H)+" secondi circa. Il treno non ti aspetta!"] },
+  { c:"move", k:"skateboard skate perso perduto lasciato ritrovare ricomprare lost lose find dove where buy again",
+    q:["I've lost my skateboard! What can I do?","Ho perso lo skate! Come faccio?"], go:_fqU("u4"),
+    a:()=>["Open your Teca ("+_fqK("T")+", \u{1F6F9} Rides): the skateboard card tells you where you left it. Go there and press "+_fqK("P")+" to pick it up. If you don't want to look for it, buy a new one from Sam at the Corner Shop ("+gbp(rideDef("skate").price)+"): the old one disappears.",
+      "Apri la Teca ("+_fqK("T")+", scheda \u{1F6F9} Rides): sullo skate c'è scritto dove l'hai lasciato. Vai lì e premi "+_fqK("P")+" per riprenderlo. Se non vuoi cercarlo, ricompralo da Sam al Corner Shop ("+gbp(rideDef("skate").price)+"): quello vecchio sparisce."] },
   { c:"move", k:"skateboard skate scooter monopattino comprare r parcheggiare park hook velocità",
     q:["How do I get a skateboard or a scooter?","Come ottengo lo skate o il monopattino?"], go:_fqU("u4"),
     a:()=>[RIDES.map(r=>r.ic+" "+r.en+": ⭐ "+r.req.stars+(r.alt?" "+r.alt.en:"")+", "+gbp(r.price)).join("<br>")+"<br>Buy it from Sam at the Corner Shop, then press "+_fqK("R")+" outside to ride it. Press "+_fqK("L")+" to put the skateboard down. Park the scooter at a \u{1F17F}️ rack.",
