@@ -72913,12 +72913,20 @@ function fkmPose(K,t,w){
   for(const [s,f] of [["L","FtL"],["R","FtR"]]){ const y=a[s][1]*k, low=Math.min(y,y+_qV(a[f],[0,0,X.toe])[1],y+_qV(a[f],[0,0,X.heel])[1]); if(low<0) a[s][1]-=low/k; }
   const hx=a.hip[0], hz=a.hip[2]; K.loc=q=>[(q[0]-hx)*k,q[1]*k+X.y0,(q[2]-hz)*k];
   carmSolve(K,a,null,0); _fkmPut(K.out,w); }
-function _fkmPut(L,w){ if(w<=0) return; const Q=BABYLON.Quaternion, V=BABYLON.Vector3;
-  for(const k of L){ const n=k.tn; if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation);
-    if(w>=1){ n.position.copyFrom(k.p); n.rotationQuaternion.copyFrom(k.q); } else { V.LerpToRef(n.position,k.p,w,n.position); Q.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } } }
+function _fkmPut(L,w){ if(w<=0) return; for(const k of L) bodyPut(k.tn,k.p,k.q,w); }
+/* 26 dic: certe ossa (Abdomen) non le muove nessuna camminata: quello che ci si scrive sopra RESTA, e il busto rimaneva piegato dopo le punizioni.
+   Ogni osso ricorda com'era (b) e l'ultima cosa scritta da noi (w): se la ritrova uguale vuol dire che nessun altro lo muove, e si riparte da com'era.
+   Chi usa bodyPut a fine gesto chiama bodyFree */
+function _bodyBack(n){ const M=n.__bp; if(M && n.rotationQuaternion && n.position.equals(M.wp) && n.rotationQuaternion.equals(M.wq)){ n.position.copyFrom(M.bp); n.rotationQuaternion.copyFrom(M.bq); return true; } return false; }
+function bodyPut(n,p,q,w){ const Q=BABYLON.Quaternion, V=BABYLON.Vector3; if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation);
+  const M=n.__bp||(n.__bp={ bp:n.position.clone(), bq:n.rotationQuaternion.clone(), wp:new V(NaN,0,0), wq:new Q() });
+  if(!_bodyBack(n)){ M.bp.copyFrom(n.position); M.bq.copyFrom(n.rotationQuaternion); }
+  if(w>=1){ n.position.copyFrom(p); n.rotationQuaternion.copyFrom(q); } else { V.LerpToRef(n.position,p,w,n.position); Q.SlerpToRef(n.rotationQuaternion,q,w,n.rotationQuaternion); }
+  M.wp.copyFrom(n.position); M.wq.copyFrom(n.rotationQuaternion); }
+function bodyFree(L){ if(L) for(const k of L) _bodyBack(k.tn); }
 /* finito il gesto si sfuma dall'ultima posa nella camminata, senza scatti (T = tail: ossa + inizio) */
 function fkmTail(K){ return { L:K.out.map(k=>({ tn:k.tn, p:k.p.clone(), q:k.q.clone() })), n0:performance.now() }; }
-function fkmTailTick(T){ const u=(performance.now()-T.n0)/300; if(u>=1) return false; _fkmPut(T.L,1-_fkSm(u)); return true; }
+function fkmTailTick(T){ const u=(performance.now()-T.n0)/300; if(u>=1){ bodyFree(T.L); return false; } _fkmPut(T.L,1-_fkSm(u)); return true; }
 /* girarsi verso a, non di colpo */
 function _fkTurn(y,a,m){ let d=a-y; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; return Math.abs(d)<=m?a:y+Math.sign(d)*m; }
 function _fkSfx(kind,v){ try{ SFX.ball(kind,v); }catch(e){} }
@@ -73037,7 +73045,7 @@ function _fkCrewTick(){
     A.forEach((n,i)=>{
       if(on){ C.home[i]={ x:n.carrier.position.x, z:n.carrier.position.z, r:n.carrier.rotation.y }; C.st[i]="go";
         const q=_fkQueue(i); npcWalkSeq(n,[()=>q],0.3,()=>{ C.st[i]="q"; },"town",()=>{ C.st[i]="q"; },{ detour:true, speed:1.5, onStuck:()=>{ n.carrier.position.x=q.x; n.carrier.position.z=q.z; C.st[i]="q"; } }); }
-      else { C.st[i]="back"; const h=C.home[i]; n.__noPin=false; n.__fkK=n.__fkTail=null;
+      else { C.st[i]="back"; const h=C.home[i]; n.__noPin=false; bodyFree((n.__fkK&&n.__fkK.out)||(n.__fkTail&&n.__fkTail.L)); n.__fkK=n.__fkTail=null;
         npcWalkSeq(n,[()=>({ x:h.x, z:h.z })],0.3,()=>{ C.st[i]="home"; n.carrier.rotation.y=h.r; n.watch=true; },"town",()=>{ C.st[i]="home"; },{ detour:true, speed:1.35 }); }
     });
     if(!on) _fkReset(S);
@@ -95168,11 +95176,11 @@ function carmSolve(M,a,hand,hw){
 /* un fotogramma: dopo le animazioni e le pose di sempre (gancio in buildAvatar), cosi' si sfuma con quelle */
 function carmFrame(){ const M=CARM.on; if(!M) return;
   try{ const now=performance.now(), t=Math.min(M.t1,M.t0+(now-M.n0)/1000*M.rate); M.t=t;
-    M.ev.forEach(e=>{ if(!e.d && t>=e.t){ e.d=true; e.f(); } }); if(CARM.on!==M) return;
+    M.ev.forEach(e=>{ if(!e.d && t>=e.t){ e.d=true; bodyFree(M.out); e.f(); } }); if(CARM.on!==M) return;     // sedersi e alzarsi si ricordano il corpo di adesso: che sia quello vero
     const a=carmFit(M,t), w=Math.min(_dS((t-M.t0)/M.fi),M.fo>0?_dS((M.t1-t)/M.fo):1);
     if(!M.fix){ const f=_qV(a.Hips,[0,0,1]), p=tlAutoL2W(a.hip[0],0,a.hip[2]); player.position.x=p.x; player.position.z=p.z; player.position.y=M.gy; player.rotation.y=tlAutoH()+Math.atan2(f[0],f[2]); }
     const h=M.hand(t); carmSolve(M,a,h[0],h[1]);
-    for(const k of M.out){ const n=k.tn; if(!n.rotationQuaternion) n.rotationQuaternion=BABYLON.Quaternion.FromEulerVector(n.rotation); if(w>=1){ n.position.copyFrom(k.p); n.rotationQuaternion.copyFrom(k.q); } else { BABYLON.Vector3.LerpToRef(n.position,k.p,w,n.position); BABYLON.Quaternion.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } }
+    _fkmPut(M.out,w);
     if(t>=M.t1){ CARM.on=null; M.done(); }
   }catch(e){ console.warn("[salita auto]",e); CARM.on=null; M.done(); } }
 /* le misure del corpo si prendono da IN PIEDI (da seduti il corpo intero e' abbassato) */
@@ -95220,8 +95228,7 @@ function carmExit(C,done){
 /* la posa di adesso, da cui sfumare in quella che comincia (camminata, fermo) */
 function carmHold(){ const X=carmRig(); if(X) CARM.tail={ q:X.pins.filter(k=>k.tn.rotationQuaternion).map(k=>({ tn:k.tn, p:k.tn.position.clone(), q:k.tn.rotationQuaternion.clone() })), n0:performance.now() }; }
 /* appena in piedi la camminata riprende da dove stava il corpo */
-function carmTail(){ const T=CARM.tail; if(!T) return; const u=(performance.now()-T.n0)/280; if(u>=1){ CARM.tail=null; return; } const w=1-_dS(u);
-  for(const k of T.q){ const n=k.tn; if(!n.rotationQuaternion) continue; BABYLON.Vector3.LerpToRef(n.position,k.p,w,n.position); BABYLON.Quaternion.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } }
+function carmTail(){ const T=CARM.tail; if(!T) return; const u=(performance.now()-T.n0)/280; if(u>=1){ CARM.tail=null; bodyFree(T.q); return; } _fkmPut(T.q,1-_dS(u)); }
 /* ===== salita in auto: fine ===== */
 /* v517 — SALIRE: davanti alla portiera, la portiera si alza, si entra, ci si
    siede (e ci si inclina: tlAutoRecline), la portiera si abbassa */
@@ -124739,7 +124746,7 @@ function phOpen(app){
   PHN.on=true; PHN.st="use"; PHN.susp=false; PHN.dlg=_dlgOpen(); if(app) phGo(app); PHN.kb=false; PHN.dirty=true; if(PHN.ring) phCallOpen();
   if(!PHN.hook){ PHN.hook=scene.onBeforeRenderObservable.add(()=>{ try{ phTick(); }catch(e){ if(!PHN.err){ PHN.err=1; console.warn("[phone]",e); } } }); }
   phDom(); phSnd("tap"); }
-function phClose(){ if(!PHN.on) return; if(PHN.app==="call"&&PHN.call) phHang(); PHN.on=false; PHN.kb=false; PHN.ptr=null; phDom(); }
+function phClose(){ if(!PHN.on) return; if(PHN.app==="call"&&PHN.call) phHang(); PHN.on=false; PHN.kb=false; PHN.ptr=null; PHN.ask=null; PHN.ed=null; phDom(); }
 function phGo(app,push){ if(push!==false && PHN.app!==app) PHN.stack.push(PHN.app); PHN.app=app; PHN.kb=false; PHN.dirty=true; }
 function phHome(){ if(PHN.app==="call"&&PHN.call) phHang(); PHN.anim=null; PHN.view=null; PHN.app="home"; PHN.stack=[]; PHN.kb=false; PHN.dirty=true; }
 function phLaunch(app,x,y){ PHN.app=app; PHN.stack=["home"]; PHN.kb=false; PHN.anim={ x, y, t:performance.now() }; PHN.dirty=true; }
@@ -124967,7 +124974,8 @@ function phDom(){ document.body.classList.toggle("ph-dlg",!!(PHN.on&&PHN.dlg)); 
 function phHitAt(x,y){ for(let i=PHN.hits.length-1;i>=0;i--){ const h=PHN.hits[i]; if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h) return h; } return null; }
 function phDown(id,x,y){ PHN.fly=null;
   if(PHN.ptr && PHN.ptr.id!==id){ if(PHN.app==="maps" && PHN.ptr.map){ PHN.ptr.b={ id, x, y }; PHN.ptr.d0=Math.hypot(PHN.ptr.x-x,PHN.ptr.y-y); PHN.ptr.z0=PHN.gps.view.z; PHN.ptr.moved=true; } return; }
-  const h=phHitAt(x,y); PHN.press=h; PHN.ptr={ id, x, y, x0:x, y0:y, t:performance.now(), moved:false, map:!!(h&&h.map), sc:PHN.sk&&y>PHN.sk.y0&&y<PHN.sk.y1?PHN.sk.k:null, vy:0, ty:performance.now() }; PHN.dirty=true; }
+  const h=phHitAt(x,y); PHN.press=h; PHN.ptr={ id, x, y, x0:x, y0:y, t:performance.now(), moved:false, map:!!(h&&h.map), sc:PHN.sk&&y>PHN.sk.y0&&y<PHN.sk.y1?PHN.sk.k:null, vy:0, ty:performance.now() }; PHN.dirty=true;
+  if(h&&h.lp){ const p=PHN.ptr; setTimeout(()=>{ if(PHN.ptr!==p||p.moved||PHN.press!==h) return; PHN.ptr=null; PHN.press=null; PHN.dirty=true; h.lp(); },550); } }   // tenere premuto: lp al posto di fn
 function phMove(id,x,y){ const p=PHN.ptr; if(!p) return;
   if(p.b){ if(id===p.b.id){ p.b.x=x; p.b.y=y; } else { p.x=x; p.y=y; } const d=Math.hypot(p.x-p.b.x,p.y-p.b.y); PHN.gps.view.z=phCl(p.z0*d/Math.max(20,p.d0),1.1,14); PHN.dirty=true; return; }
   if(id!==p.id) return; const dx=x-p.x, dy=y-p.y; if(!p.moved && Math.hypot(x-p.x0,y-p.y0)<9) return;
@@ -124994,7 +125002,7 @@ window.addEventListener("keydown",e=>{
     if(k==="Escape"||k==="Enter"){ if(k==="Enter"&&PHN.app==="chat") phChatSend(); else if(k==="Enter"&&PHN.app==="photo") phCapSend(); else if(k==="Enter"&&PHN.app==="flash") phFlashSend(); else PHN.kb=false; PHN.dirty=true; } else if(k==="Backspace") phType("\b"); else if(k.length===1) phType(k.toLowerCase()); else return;
     e.preventDefault(); e.stopImmediatePropagation(); return; }
   if(k.toLowerCase()===PH_KEY && !e.repeat){ if(phHide()) return; e.preventDefault(); phToggle(); return; }
-  if(k==="Escape" && PHN.on && !PHN.susp){ e.stopImmediatePropagation(); if(PHN.app==="call") phHang(); else if(PHN.app!=="home") phHome(); else phClose(); }
+  if(k==="Escape" && PHN.on && !PHN.susp){ e.stopImmediatePropagation(); if(PHN.ask){ PHN.ask=null; PHN.dirty=true; } else if(PHN.app==="call") phHang(); else if(PHN.app!=="home") phHome(); else phClose(); }
   if((k==="Enter"||k===" ") && PHN.on && !PHN.susp && PHN.app==="cam" && phCamOk()){ e.preventDefault(); e.stopImmediatePropagation(); PHN.cam.snap=true; } },true);
 /* ------------------------------ disegno: mattoncini ------------------------------ */
 function phRR(c,x,y,w,h,r){ c.beginPath(); if(c.roundRect) c.roundRect(x,y,w,h,r); else { r=Math.min(r,w/2,h/2); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r); c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); } }
@@ -125008,7 +125016,7 @@ function phHit(x,y,w,h,fn,o){ PHN.hits.push(Object.assign({ x, y, w, h, fn },o||
 function phBtn(x,y,w,h,r,fill,fn,o){ o=o||{}; phBox(x,y,w,h,r,fill,o.sh); const p=PHN.press; if(p && p.x===x && p.y===y && p.w===w){ phBox(x,y,w,h,r,"rgba(0,0,0,.14)"); } phHit(x,y,w,h,fn,o); }
 function phEmo(t,x,y,sz){ const c=PHN.c; c.font=sz+'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif'; c.textAlign="center"; c.textBaseline="middle"; c.fillStyle="#223"; c.fillText(t,x,y+sz*0.06); c.textBaseline="alphabetic"; }
 /* icone a tratto (24x24) */
-const PH_IC={ send:"M4 12l16-8-6 16-3-6.5zM11 13.5L20 4", call:"M6.500 3.5l3 .5 1.5 4-2 1.7a12 12 0 0 0 5.3 5.3l1.700-2 4 1.5.5 3c0 1.7-1.3 3-3 3C10.500 20.5 3.5 13.5 3.5 6.5c0-1.7 1.3-3 3-3z", back:"M15 5l-7 7 7 7", search:"M10.5 4.5a6 6 0 1 0 0 12a6 6 0 1 0 0-12M15.2 15.2L20 20", x:"M6 6l12 12M18 6L6 18", plus:"M12 5v14M5 12h14", minus:"M5 12h14", walk:"M13 4.6a1.4 1.4 0 1 0 .01 0M12.5 9l-2.6 4 3 2.6V20M9.9 13l-1 3.4L6 20M12.5 9l2.3 3 3 .6M12.5 9L9 9.8 7.6 12.6",
+const PH_IC={ trash:"M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.9 12.5h9.2L17.5 7M10.3 10.5v5.5M13.7 10.5v5.5", send:"M4 12l16-8-6 16-3-6.5zM11 13.5L20 4", call:"M6.500 3.5l3 .5 1.5 4-2 1.7a12 12 0 0 0 5.3 5.3l1.700-2 4 1.5.5 3c0 1.7-1.3 3-3 3C10.500 20.5 3.5 13.5 3.5 6.5c0-1.7 1.3-3 3-3z", back:"M15 5l-7 7 7 7", search:"M10.5 4.5a6 6 0 1 0 0 12a6 6 0 1 0 0-12M15.2 15.2L20 20", x:"M6 6l12 12M18 6L6 18", plus:"M12 5v14M5 12h14", minus:"M5 12h14", walk:"M13 4.6a1.4 1.4 0 1 0 .01 0M12.5 9l-2.6 4 3 2.6V20M9.9 13l-1 3.4L6 20M12.5 9l2.3 3 3 .6M12.5 9L9 9.8 7.6 12.6",
   spk:"M4 9.5v5h3.4L12 18.5v-13L7.4 9.5zM15.3 9a4.2 4.2 0 0 1 0 6M17.8 6.6a7.6 7.6 0 0 1 0 10.8", mute:"M4 9.5v5h3.4L12 18.5v-13L7.4 9.5zM16 9.5l5 5M21 9.5l-5 5", star:"M12 4l2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z",
   dir:"M12 3l9 9-9 9-9-9zM9.5 14v-2.5H14M12.6 9.6l2 1.9-2 1.9", straight:"M12 20V5M6.5 10.5L12 5l5.5 5.5", left:"M17 20v-7a3 3 0 0 0-3-3H5M10 5l-5 5 5 5", right:"M7 20v-7a3 3 0 0 1 3-3h9M14 5l5 5-5 5", sleft:"M15 20v-6L7 6M7 12V6h6", sright:"M9 20v-6l8-8M17 12V6h-6", back2:"M17 20V9a4.5 4.5 0 0 0-9 0v7M4.5 12.5L8 16l3.5-3.5",
   flag:"M6 21V4M6 5h11l-2.5 4L17 13H6", loc:"M12 3v4M12 17v4M3 12h4M17 12h4M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10", book:"M12 6c-2-1.6-5-2-8-1.6V18c3-.4 6 0 8 1.6 2-1.6 5-2 8-1.6V4.400c-3-.4-6 0-8 1.6zM12 6v13.500", list:"M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01", next:"M9 5l7 7-7 7", flip:"M4 9.5a8.500 8.5 0 0 1 15.2-2.5M20 14.5a8.500 8.5 0 0 1-15.2 2.5M19.500 3v4.500H15M4.500 21v-4.5H9", eye:"M2.500 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6", bs:"M9 5h11v14H9l-6-7zM12 9.5l5 5M17 9.5l-5 5" };
@@ -125025,10 +125033,10 @@ function phStatus(col){ const d=new Date(), c=PHN.c; phT(("0"+d.getHours()).slic
 function phBar(col){ phBox(PHN.W/2-68,PHN.H-13,136,5,2.5,col); phHit(PHN.W/2-90,PHN.H-24,180,24,phHome); }
 /* ------------------------------ schermate ------------------------------ */
 function phDraw(){
-  const c=PHN.c, S=PHN.S; c.setTransform(S,0,0,S,0,0); PHN.hits=[]; PHN.sk=null; c.clearRect(0,0,PHN.W,PHN.H);
+  const c=PHN.c, S=PHN.S; c.setTransform(S,0,0,S,0,0); PHN.hits=[]; PHN.sk=null; c.clearRect(0,0,PHN.W,PHN.H); if(PHN.ed&&PHN.ed!==PHN.app) PHN.ed=null; if(PHN.ask&&PHN.ask.app!==PHN.app) PHN.ask=null;
   const A=PHN.anim; if(A){ const u=Math.min(1,(performance.now()-A.t)/260), e=1-Math.pow(1-u,3);
     phScrHome(); PHN.hits=[]; PHN.sk=null; c.save(); const x=A.x*(1-e), y=A.y*(1-e), w=62+(PHN.W-62)*e, h=62+(PHN.H-62)*e; phRR(c,x,y,w,h,16+36*e); c.clip(); c.translate(x,y); c.scale(w/PHN.W,h/PHN.H); phScreen(); c.restore(); if(u>=1) PHN.anim=null; }
-  else phScreen(); }
+  else { phScreen(); if(PHN.ask) phAskDraw(); } }
 function phScreen(){ if(PHN.app==="maps") phScrMaps(); else if(PHN.app==="dict") phScrDict(); else if(PHN.app==="word") phScrWord(); else if(PHN.app==="msgs") phScrMsgs(); else if(PHN.app==="chat") phScrChat(); else if(PHN.app==="calls") phScrCalls(); else if(PHN.app==="call") phScrCall(); else if(PHN.app==="cam") phScrCam(); else if(PHN.app==="photo") phScrPhoto(); else if(PHN.app==="album") phScrAlbum(); else if(PHN.app==="cls") phScrClass(); else if(PHN.app==="cal") phScrCal(); else if(PHN.app==="plan") phScrPlan(); else if(PHN.app==="newplan") phScrNew(); else if(PHN.app==="diary") phScrDiary(); else if(PHN.app==="cards") phScrCards(); else if(PHN.app==="flash") phScrFlash(); else phScrHome(); }
 /* sfondo: il cielo sopra lo skyline della citta' */
 function phWall(){ if(PHN.wall && PHN.wallN===phNight()) return PHN.wall; const n=PHN.wallN=phNight(), v=PHN.wall=document.createElement("canvas"), W=PHN.W, H=PHN.H; v.width=W*PHN.S; v.height=H*PHN.S; const c=v.getContext("2d"); c.scale(PHN.S,PHN.S);
@@ -125423,23 +125431,33 @@ const PH_CALL=[
 ];
 /* ------------------------------ MESSAGES e PHONE: il motore ------------------------------ */
 /* salvataggio in et_progress.__phone: n[m_u1]=1 arrivato, 2 letto · c[u1]=passi fatti (0-3, 4 = sei andato all'appuntamento) · t[u1]=1 telefonata capita.
-   Solo numeri che crescono: la fusione col massimo del cloud non perde niente. */
+   Solo numeri che crescono: la fusione col massimo del cloud non perde niente.
+   26 dic (Giacomo: «Metti la possibilità di cancellare messaggi e chiamate»): cancellare = far crescere n ancora.
+   Messaggi, n%3: 1 arrivato, 2 letto, 0 cancellato (3 = cancellato, 4 = tornato, ...). Telefonate, n dispari = in elenco, pari = cancellata.
+   d[u1n0] = giro in cui e' stato cancellato quel singolo messaggio. Quello che si cancella senza averlo finito torna solo se lo si chiede
+   («Chat with a friend» / «Call a friend»), da dove si era rimasti: cosi' non si perdono stelle. */
 function phGet(k,id){ try{ return +((((Sync.get("et_progress",{})||{}).__phone||{})[k]||{})[id])||0; }catch(e){ return 0; } }
 function phPut(k,id,v){ if(phGet(k,id)>=v) return; try{ const a=Sync.get("et_progress",{})||{}, p=Object.assign({},a.__phone||{}); p[k]=Object.assign({},p[k]||{}); p[k][id]=v; a.__phone=p; Sync.set("et_progress",a); }catch(e){ console.warn("[phone] salva",e); } }
+function phSt(k,u){ const n=phGet("n",k+"_"+u); return k==="m"?n%3:n%2; }                     // 0 = non c'e' (mai arrivato o cancellato)
+function phArr(k,u){ if(!phSt(k,u)) phPut("n",k+"_"+u,phGet("n",k+"_"+u)+1); }
+function phDel(k,u){ const n=phGet("n",k+"_"+u), s=phSt(k,u); if(!s) return; phPut("n",k+"_"+u,k==="m"?n+3-s:n+1); if(k==="t"&&PHN.ring&&PHN.ring.c.u===u) PHN.ring=null; }
+function phGen(u){ return Math.ceil(phGet("n","m_"+u)/3); }
+function phGone(u,id){ return phGet("d",id)>=phGen(u); }
 function phOpenU(u){ try{ return gemUnitOpen(u); }catch(e){ return true; } }
 function phStars(n,why){ let g=0; try{ g=vehStars(n,why,"ph"); if(g) refreshStarHud(true); }catch(e){} return g; }
 function phNorm2(t){ return String(t).toLowerCase().replace(/[.,!?;:]/g," ").replace(/[’'`]/g,"").replace(/-/g," ").replace(/\s+/g," ").trim(); }
 function phMix(L,seed){ let s=1; for(const c of seed) s=(s*31+c.charCodeAt(0))%2147483647; return L.map((x,i)=>{ s=(s*16807)%2147483647; return [s,i,x]; }).sort((a,b)=>a[0]-b[0]||a[1]-b[1]).map(r=>r[2]); }
 function phUnitT(u){ const s=SYLLABUS.find(z=>z.id===u); return s?s.t.replace("Casa \u00b7 ","")+" \u00b7 Year "+s.yr:u; }
 const phChat=u=>PH_CHAT.find(c=>c.u===u), phCallOf=u=>PH_CALL.find(c=>c.u===u);
-function phUnread(){ let n=0; PH_CHAT.forEach(c=>{ if(phGet("n","m_"+c.u)===1) n++; }); return n+phCmUn(); }
-function phMissed(){ let n=0; PH_CALL.forEach(c=>{ if(phGet("n","t_"+c.u)===1 && !phGet("t",c.u)) n++; }); return n; }
+function phUnread(){ let n=0; PH_CHAT.forEach(c=>{ if(phSt("m",c.u)===1) n++; }); return n+phCmUn(); }
+function phMissed(){ let n=0; PH_CALL.forEach(c=>{ if(phSt("t",c.u) && !phGet("t",c.u)) n++; }); return n; }
 /* il prossimo messaggio (k="m") o la prossima telefonata (k="t"): prima l'unit della classe, poi le altre gia' aperte dalla piu' recente */
-function phNext(k){ const L=(k==="m"?PH_CHAT:PH_CALL).filter(c=>phOpenU(c.u) && !phGet("n",k+"_"+c.u)); if(!L.length) return null; let u=null; try{ u=lessonUnitId(); }catch(e){} return L.find(c=>c.u===u)||L[L.length-1]; }
+/* ask = lo chiede il giocatore col bottone: finite le novita', tornano quelli cancellati prima di finirli, e le telefonate gia' fatte da riascoltare */
+function phNext(k,ask){ const A=(k==="m"?PH_CHAT:PH_CALL).filter(c=>phOpenU(c.u)); let L=A.filter(c=>!phGet("n",k+"_"+c.u)); if(!L.length&&ask){ const G=A.filter(c=>!phSt(k,c.u)); L=G.filter(c=>k==="m"?phGet("c",c.u)<3:!phGet("t",c.u)); if(!L.length&&k==="t") L=G; } if(!L.length) return null; let u=null; try{ u=lessonUnitId(); }catch(e){} return L.find(c=>c.u===u)||L[L.length-1]; }
 function phTone(L){ try{ const C=PHN.ac||(PHN.ac=new (window.AudioContext||window.webkitAudioContext)()), t=C.currentTime+0.02; if(C.state==="suspended") C.resume(); L.forEach(([f,a,d])=>{ const o=C.createOscillator(), g=C.createGain(); o.type="sine"; o.frequency.value=f; g.gain.setValueAtTime(0,t+a); g.gain.linearRampToValueAtTime(0.07,t+a+0.015); g.gain.exponentialRampToValueAtTime(0.0008,t+a+d); o.connect(g); g.connect(C.destination); o.start(t+a); o.stop(t+a+d+0.05); }); }catch(e){} }
-function phDeliver(c,quiet){ phPut("n","m_"+c.u,1); PHN.dirty=true; phBadge(); if(quiet) return; phTone([[880,0,0.18],[1175,0.13,0.3]]);
+function phDeliver(c,quiet){ phArr("m",c.u); PHN.dirty=true; phBadge(); if(quiet) return; phTone([[880,0,0.18],[1175,0.13,0.3]]);
   if(!(PHN.on && PHN.app==="chat")) toast("\u{1F4AC} "+c.who+": \u201c"+c.s[0][0]+"\u201d \u00b7 "+(IS_TOUCH?"\u{1F4F1}":"U"),5200); }
-function phRingUp(c){ phPut("n","t_"+c.u,1); PHN.ring={ c, end:performance.now()+24000, at:0 }; if(PHN.on && !PHN.kb && PHN.app!=="chat" && PHN.gps.mode!=="nav") phCallOpen(); else toast("\u{1F4DE} "+c.who+" is calling! \u00b7 "+(IS_TOUCH?"Tocca \u{1F4F1} per rispondere":"Premi U per rispondere"),6000); phBadge(); }
+function phRingUp(c){ phArr("t",c.u); PHN.ring={ c, end:performance.now()+24000, at:0 }; if(PHN.on && !PHN.kb && PHN.app!=="chat" && PHN.gps.mode!=="nav") phCallOpen(); else toast("\u{1F4DE} "+c.who+" is calling! \u00b7 "+(IS_TOUCH?"Tocca \u{1F4F1} per rispondere":"Premi U per rispondere"),6000); phBadge(); }
 function phCallOpen(c){ const R=PHN.ring; c=c||(R&&R.c); if(!c) return; PHN.call={ c, st:R&&R.c===c?"ring":"dial", t0:performance.now(), qi:0, bad:{}, tries:0, show:false, said:"" }; phGo("call"); if(PHN.call.st==="dial") setTimeout(()=>{ if(PHN.call&&PHN.call.c===c&&PHN.call.st==="dial") phCallTalk(); },2200); }
 function phCallTalk(slow){ const K=PHN.call; if(!K) return; PHN.ring=null; if(K.st==="ring"||K.st==="dial"){ K.t0=performance.now(); } K.st="talk"; K.spk=true; const id=K.sid=(K.sid||0)+1; PHN.dirty=true; phBadge();
   const o={ gender:PH_WHO[K.c.who][0] }; if(slow) o.rate=0.72; const t0=performance.now();
@@ -125466,12 +125484,33 @@ function phNews(){
 function phFace(who,x,y,r){ const c=PHN.c, w=PH_WHO[who], g=c.createLinearGradient(x-r,y-r,x+r,y+r); g.addColorStop(0,w[3]); g.addColorStop(1,w[4]); c.fillStyle=g; c.beginPath(); c.arc(x,y,r,0,7); c.fill(); phEmo(w[1],x,y,r*1.15); }
 function phDot(x,y,n){ const t=String(n); phBox(x-10,y-10,20,20,10,"#e5393b"); phT(t,x,y+4.5,12.5,"#fff",{ a:"center", b:750 }); }
 function phFoot(txt,fn,col){ const W=PHN.W, y=PHN.H-86; phBtn(24,y,W-48,50,25,col,fn,{ sh:true }); phT(txt,W/2,y+31.5,17,"#fff",{ a:"center", b:720 }); }
-function phLastU(who){ const L=PH_CHAT.filter(c=>c.who===who && phGet("n","m_"+c.u)); return L; }
-function phScrMsgs(){ const c=PHN.c, W=PHN.W, H=PHN.H; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); phHead("Messages"); phCmTabs(); if(PHN.cm.tab){ phCmList(); phStatus("#101828"); phBar("#101828"); return; } const L=Object.keys(PH_WHO).map(w=>({ w, L:phLastU(w) })).filter(e=>e.L.length).map(e=>{ e.un=e.L.filter(q=>phGet("n","m_"+q.u)===1).length; e.act=e.L.find(q=>phGet("c",q.u)<3); return e; }).sort((a,b)=>b.un-a.un||(b.act?1:0)-(a.act?1:0));
-  if(!L.length){ phEmo("\u{1F4AC}",W/2,300,64); phT("No messages yet",W/2,372,21,"#101828",{ a:"center", b:700 }); phT("Your friends in town will write to you.",W/2,400,15,"#667085",{ a:"center" }); }
-  const o=phScroll("msgs",158,H-100,L.length*82+10); phClip(158,H-100,()=>L.forEach((e,i)=>{ const y=162+i*82-o, m=e.act||e.L[e.L.length-1], st=phGet("c",m.u), last=st>=3?m.end[0]:m.s[st][0]; if(PHN.press&&PHN.press.row===e.w) phBox(10,y+2,W-20,76,14,"#e6eaf1"); phFace(e.w,50,y+40,27); phT(e.w,92,y+33,18,"#101828",{ b:e.un?780:650 }); phT(last,92,y+56,14.5,e.un?"#101828":"#667085",{ w:W-150, b:e.un?600:400 }); if(e.un) phDot(W-34,y+41,e.un); else if(e.act) phT("Reply",W-22,y+45,13.5,"#1f9a4d",{ a:"right", b:700 }); phHit(10,y,W-20,80,()=>phChatOpen(e.w),{ row:e.w }); c.fillStyle="#e8ebf0"; c.fillRect(92,y+81,W-112,1); }));
-  const n=phNext("m"); if(n) phFoot("Chat with a friend",()=>{ phDeliver(n,true); phChatOpen(n.who); },"#1f9a4d"); phStatus("#101828"); phBar("#101828"); }
-function phChatOpen(who){ PHN.who=who; phLastU(who).forEach(c=>{ if(phGet("n","m_"+c.u)<2) phPut("n","m_"+c.u,2); }); phChatStep(); PHN.itOn={}; PHN.scroll.chat=1e9; phGo("chat"); phBadge(); }
+function phLastU(who){ const L=PH_CHAT.filter(c=>c.who===who && phSt("m",c.u)); return L; }
+/* ------------------------------ CANCELLARE (26 dic) ------------------------------ */
+/* il foglietto «Delete?» sopra la schermata: finche' c'e' si tocca solo lui */
+function phAsk(t,s,fn,b){ PHN.kb=false; PHN.ask={ app:PHN.app, t, s, fn, b:b||"Delete" }; PHN.dirty=true; }
+function phAskDraw(){ const c=PHN.c, W=PHN.W, H=PHN.H, A=PHN.ask, no=()=>{ PHN.ask=null; }; PHN.hits=[]; PHN.sk=null; c.fillStyle="rgba(10,16,34,.45)"; c.fillRect(0,0,W,H); phHit(0,0,W,H,no,{ quiet:true });
+  const T=phWrap(A.t,W-80,20,720), L=phWrap(A.s,W-80,14.5,450), h=34+T.length*25+L.length*20+136, y=H-h-26; phBox(14,y,W-28,h,26,"#fff",true); phHit(14,y,W-28,h,()=>{},{ quiet:true });
+  T.forEach((r,i)=>phT(r,W/2,y+36+i*25,20,"#101828",{ a:"center", b:720 })); L.forEach((r,i)=>phT(r,W/2,y+38+T.length*25+i*20,14.5,"#667085",{ a:"center" }));
+  phBtn(30,y+h-122,W-60,50,25,"#e5393b",()=>{ PHN.ask=null; A.fn(); phBadge(); PHN.dirty=true; }); phT(A.b,W/2,y+h-90.5,17,"#fff",{ a:"center", b:720 }); phBtn(30,y+h-64,W-60,50,25,"#eef1f6",no); phT("Cancel",W/2,y+h-32.5,17,"#101828",{ a:"center", b:650 }); }
+/* «Edit» in alto a destra negli elenchi, e il bottone rosso su ogni riga */
+function phEdBtn(n){ if(!n){ PHN.ed=null; return false; } const e=PHN.ed===PHN.app, W=PHN.W; phT(e?"Done":"Edit",W-24,97,17,"#1f9a4d",{ a:"right", b:e?750:620 }); phHit(W-92,64,92,44,()=>{ PHN.ed=e?null:PHN.app; }); return e; }
+function phTrash(x,y){ phBox(x-18,y-18,36,36,18,"#ffe1df"); phIco("trash",x,y,20,"#d92b2b",2); }
+/* i messaggi di una conversazione, come si vedono: [tipo,testo,italiano,id,ancora senza risposta] */
+function phLines(q){ const n=phGet("c",q.u), O=PHN.said||{}, B=[]; for(let i=0;i<Math.min(3,n+1);i++){ B.push(["n",q.s[i][0],q.s[i][1],q.u+i,i===n]); if(i<n) B.push(["m",O[q.u+i]||(q.s[i][2]==="w"?q.s[i][4]:q.s[i][3]),"",q.u+"m"+i]); }
+  if(n>=3){ B.push(["n",q.end[0],q.end[1],q.u+"e"]); if(q.go){ if(n===3) B.push(["g",q,"",q.u+"g"]); else B.push(["n","You're here! Great to see you!","Sei arrivato! Che bello vederti!",q.u+"h"]); } } return B.filter(b=>b[4]||!phGone(q.u,b[3])); }
+const PH_BACK=" Quelli a cui non hai ancora risposto li ritrovi con \u00abChat with a friend\u00bb.";
+function phAskChat(who){ const L=phLastU(who); phAsk("Delete the chat with "+who+"?","Cancelli tutti i messaggi di "+who+"."+(L.some(q=>phGet("c",q.u)<3)?PH_BACK:""),()=>{ L.forEach(q=>phDel("m",q.u)); if(PHN.app==="chat"){ PHN.app="msgs"; PHN.stack=["home"]; } }); }
+function phAskMsg(q,b){ if(b[4]){ PHN.ans.tip="Prima rispondi, poi puoi cancellare questo messaggio."; PHN.scroll.chat=1e9; PHN.dirty=true; return; }
+  phAsk("Delete this message?","\u201c"+(b[0]==="g"?q.go:b[1])+"\u201d",()=>{ phPut("d",b[3],phGen(q.u)); if(!phLines(q).length) phDel("m",q.u); if(!phLastU(q.who).length){ PHN.app="msgs"; PHN.stack=["home"]; } }); }
+function phAskCall(q){ phAsk("Delete this call?",q.who+" \u00b7 "+phUnitT(q.u)+(phGet("t",q.u)?"":". Non hai ancora risposto: la ritrovi con \u00abCall a friend\u00bb."),()=>phDel("t",q.u)); }
+/* compagni: sparisce solo dal mio telefono. I messaggi cancellati da meno di un minuto contano ancora per il limite dei tre di fila */
+function phCmDel(k,L){ const M=PHN.cm, t=phCmTh(k), now=Date.now(); M.gone=(M.gone||[]).filter(e=>now-e[1].t<60000).concat(L.map(m=>[k,m])); t.L=t.L.filter(m=>L.indexOf(m)<0); M.q=M.q.filter(e=>L.indexOf(e[1])<0); if(!t.L.length) delete M.un[k]; PHN.itOn={}; PHN.cp=null; phCmSave(); }
+function phAskCm(k){ phAsk("Delete the chat with "+phCmName(k)+"?","Sparisce solo dal tuo cellulare.",()=>phCmDel(k,phCmTh(k).L.slice())); }
+function phScrMsgs(){ const c=PHN.c, W=PHN.W, H=PHN.H; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); phHead("Messages"); phCmTabs(); if(PHN.cm.tab){ phCmList(); phStatus("#101828"); phBar("#101828"); return; } const L=Object.keys(PH_WHO).map(w=>({ w, L:phLastU(w) })).filter(e=>e.L.length).map(e=>{ e.un=e.L.filter(q=>phSt("m",q.u)===1).length; e.act=e.L.find(q=>phGet("c",q.u)<3); return e; }).sort((a,b)=>b.un-a.un||(b.act?1:0)-(a.act?1:0)), ed=phEdBtn(L.length);
+  if(!L.length){ phEmo("\u{1F4AC}",W/2,300,64); phT("No messages",W/2,372,21,"#101828",{ a:"center", b:700 }); phT("Your friends in town will write to you.",W/2,400,15,"#667085",{ a:"center" }); }
+  const o=phScroll("msgs",158,H-100,L.length*82+10); phClip(158,H-100,()=>L.forEach((e,i)=>{ const y=162+i*82-o, m=e.act||e.L[e.L.length-1], B=phLines(m), b=B[B.length-1], last=b?(b[0]==="m"?"You: "+b[1]:b[0]==="g"?m.go:b[1]):""; if(PHN.press&&PHN.press.row===e.w) phBox(10,y+2,W-20,76,14,"#e6eaf1"); phFace(e.w,50,y+40,27); phT(e.w,92,y+33,18,"#101828",{ b:e.un?780:650 }); phT(last,92,y+56,14.5,e.un?"#101828":"#667085",{ w:W-150, b:e.un?600:400 }); if(ed) phTrash(W-38,y+41); else if(e.un) phDot(W-34,y+41,e.un); else if(e.act) phT("Reply",W-22,y+45,13.5,"#1f9a4d",{ a:"right", b:700 }); phHit(10,y,W-20,80,()=>ed?phAskChat(e.w):phChatOpen(e.w),{ row:e.w, lp:()=>phAskChat(e.w) }); c.fillStyle="#e8ebf0"; c.fillRect(92,y+81,W-112,1); }));
+  const n=phNext("m",true); if(ed) phFoot("Delete all",()=>phAsk("Delete all the messages?","Cancelli le conversazioni con tutti gli amici della citt\u00e0."+(L.some(e=>e.act)?PH_BACK:""),()=>L.forEach(e=>e.L.forEach(q=>phDel("m",q.u))),"Delete all"),"#e5393b"); else if(n) phFoot("Chat with a friend",()=>{ phDeliver(n,true); phChatOpen(n.who); },"#1f9a4d"); phStatus("#101828"); phBar("#101828"); }
+function phChatOpen(who){ PHN.who=who; phLastU(who).forEach(c=>{ if(phSt("m",c.u)===1) phPut("n","m_"+c.u,phGet("n","m_"+c.u)+1); }); phChatStep(); PHN.itOn={}; PHN.scroll.chat=1e9; phGo("chat"); phBadge(); }
 function phChatStep(){ PHN.ans={ tries:0, bad:{}, tip:null, tiles:[], draft:"" }; PHN.kb=false; }
 /* modalita' facile: il messaggio da scrivere si compone con le parole gia' pronte */
 function phStep(m,st){ const s=m.s[st]; return ezL() && s && s[2]==="w"?[s[0],s[1],"t",s[4]]:s; }
@@ -125482,22 +125521,21 @@ function phChatSend(){ const m=phChatNow(); if(!m) return; const st=phGet("c",m.
   else phChatBad(A.tries>=1?"Per esempio: "+s[4]:s[5]); }
 function phBub(t,y,me,o){ o=o||{}; const c=PHN.c, W=PHN.W, L=phWrap(t,232,16.5,450), w=Math.max(46,Math.min(262,Math.max(...L.map(r=>c.measureText(r).width))+28)), it=o.it?phWrap(o.it,232,13.5,400):[], iw=it.length?Math.min(262,Math.max(...it.map(r=>c.measureText(r).width))+28):0, ww=Math.max(w,iw), h=L.length*21+17+(it.length?it.length*17+7:0), x=me?W-16-ww:16; let f="#e9ecf2";
   if(me){ f=c.createLinearGradient(x,y,x,y+h); f.addColorStop(0,"#34b86a"); f.addColorStop(1,"#1f9a4d"); } if(o.f) f=o.f; phBox(x,y,ww,h,18,f); c.fillStyle=f; c.beginPath(); if(me){ c.moveTo(x+ww-18,y+h); c.lineTo(x+ww+4,y+h); c.lineTo(x+ww,y+h-16); } else { c.moveTo(x+18,y+h); c.lineTo(x-4,y+h); c.lineTo(x,y+h-16); } c.fill();
-  L.forEach((r,i)=>phT(r,x+14,y+24+i*21,16.5,me?"#fff":(o.k||"#101828"),{ b:450 })); it.forEach((r,i)=>phT(r,x+14,y+26+L.length*21+i*17,13.5,"#667085")); if(o.fn) phHit(x,y,ww,h,o.fn,{ quiet:true }); return h+8; }
+  L.forEach((r,i)=>phT(r,x+14,y+24+i*21,16.5,me?"#fff":(o.k||"#101828"),{ b:450 })); it.forEach((r,i)=>phT(r,x+14,y+26+L.length*21+i*17,13.5,"#667085")); if(o.fn||o.lp) phHit(x,y,ww,h,o.fn||(()=>{}),{ quiet:true, lp:o.lp }); return h+8; }
 function phScrChat(){
   const c=PHN.c, W=PHN.W, H=PHN.H, who=PHN.who, now=performance.now(), G=PH_WHO[who][0]; c.fillStyle="#ffffff"; c.fillRect(0,0,W,H); const m=phChatNow(), st=m?phGet("c",m.u):0, s=m&&phStep(m,st), typ=PHN.typ&&now<PHN.typ; if(typ) PHN.dirty=true; else if(PHN.typ){ PHN.typ=0; PHN.scroll.chat=1e9; }
   if(!PHN.ans) phChatStep(); const A=PHN.ans; if(s && s[2]!=="w") PHN.kb=false;
   /* in basso: scegli, componi o scrivi */
   let top=H-30; const tipL=A.tip?phWrap(A.tip,W-84,14.5,550):[], tipH=tipL.length?tipL.length*19+18:0;
   if(s && !typ){ if(s[2]==="c") top=H-30-3*54-26-tipH; else if(s[2]==="t") top=H-30-218-tipH; else top=(PHN.kb?H-262:H-30)-66-tipH; } if(m && typ) top=H-30;
-  const O=(PHN.said||{}), y0=112, B=[]; phLastU(who).forEach(q=>{ const n=phGet("c",q.u); B.push(["d",phUnitT(q.u)]); for(let i=0;i<Math.min(3,n+1);i++){ if(!(typ && PHN.typU===q.u+i)) B.push(["n",q.s[i][0],q.s[i][1],q.u+i]); else B.push(["y"]); if(i<n) B.push(["m",O[q.u+i]||(q.s[i][2]==="w"?q.s[i][4]:q.s[i][3])]); }
-    if(n>=3){ if(typ && PHN.typU===q.u+"3") B.push(["y"]); else { B.push(["n",q.end[0],q.end[1],q.u+"e"]); if(q.go){ if(n===3) B.push(["g",q]); else B.push(["n","You're here! Great to see you!","Sei arrivato! Che bello vederti!",q.u+"h"]); } } } });
+  const y0=112, B=[]; phLastU(who).forEach(q=>{ const L=phLines(q); if(L.length) B.push(["d",phUnitT(q.u)]); for(const b of L){ if(typ && (PHN.typU===b[3] || (PHN.typU===q.u+"3" && b[3]===q.u+"e"))){ B.push(["y"]); break; } b.q=q; B.push(b); } });
   let tot=PHN.chatH||0; const o=phScroll("chat",y0,top,tot);
   phClip(y0,top,()=>{ let y=y0+10-o; B.forEach(b=>{ if(b[0]==="d"){ phT(b[1],W/2,y+14,12,"#98a2b3",{ a:"center", b:600 }); y+=26; } else if(b[0]==="y"){ phBox(16,y,66,38,18,"#e9ecf2"); for(let i=0;i<3;i++){ c.fillStyle="rgba(102,112,133,"+(0.35+0.6*Math.max(0,Math.sin(now/160-i*0.9)))+")"; c.beginPath(); c.arc(35+i*14,y+19,4.5,0,7); c.fill(); } y+=46; }
-      else if(b[0]==="n"){ const on=PHN.itOn&&PHN.itOn[b[3]]; y+=phBub(b[1],y,false,{ it:on?b[2]:null, fn:()=>{ PHN.itOn=PHN.itOn||{}; if(PHN.itOn[b[3]]) delete PHN.itOn[b[3]]; else PHN.itOn[b[3]]=1; phSay(b[1],{ gender:G }); } }); }
-      else if(b[0]==="m") y+=phBub(b[1],y,true); else if(b[0]==="g"){ const q=b[1]; phBox(16,y,268,112,20,"#fff",true); c.save(); phRR(c,16,y,268,54,[20,20,0,0]); c.clip(); c.fillStyle="#d9efcf"; c.fillRect(16,y,268,54); c.strokeStyle="#fff"; c.lineWidth=11; c.beginPath(); c.moveTo(10,y+44); c.lineTo(290,y+12); c.moveTo(110,y-5); c.lineTo(150,y+60); c.stroke(); c.restore(); phEmo("\u{1F4CD}",190,y+20,26); phT(q.go,32,y+75,16.5,"#101828",{ b:720, w:230 }); phT("Show me the way",32,y+98,15,"#1f6fe5",{ b:700 }); phHit(16,y,268,112,()=>{ const p=phCtx().places().find(z=>z.name===q.go); PHN.app="maps"; PHN.stack=["home"]; if(p&&area==="town") phGuide(p); }); y+=124; } }); tot=y+o-y0+6; });
+      else if(b[0]==="n"){ const on=PHN.itOn&&PHN.itOn[b[3]]; y+=phBub(b[1],y,false,{ it:on?b[2]:null, fn:()=>{ PHN.itOn=PHN.itOn||{}; if(PHN.itOn[b[3]]) delete PHN.itOn[b[3]]; else PHN.itOn[b[3]]=1; phSay(b[1],{ gender:G }); }, lp:()=>phAskMsg(b.q,b) }); }
+      else if(b[0]==="m") y+=phBub(b[1],y,true,{ lp:()=>phAskMsg(b.q,b) }); else if(b[0]==="g"){ const q=b[1]; phBox(16,y,268,112,20,"#fff",true); c.save(); phRR(c,16,y,268,54,[20,20,0,0]); c.clip(); c.fillStyle="#d9efcf"; c.fillRect(16,y,268,54); c.strokeStyle="#fff"; c.lineWidth=11; c.beginPath(); c.moveTo(10,y+44); c.lineTo(290,y+12); c.moveTo(110,y-5); c.lineTo(150,y+60); c.stroke(); c.restore(); phEmo("\u{1F4CD}",190,y+20,26); phT(q.go,32,y+75,16.5,"#101828",{ b:720, w:230 }); phT("Show me the way",32,y+98,15,"#1f6fe5",{ b:700 }); phHit(16,y,268,112,()=>{ const p=phCtx().places().find(z=>z.name===q.go); PHN.app="maps"; PHN.stack=["home"]; if(p&&area==="town") phGuide(p); },{ lp:()=>phAskMsg(b.q,b) }); y+=124; } }); tot=y+o-y0+6; });
   if(Math.abs((PHN.chatH||0)-tot)>1){ const end=(PHN.scroll.chat||0)>=Math.max(0,(PHN.chatH||0)-(top-y0))-4; PHN.chatH=tot; if(end) PHN.scroll.chat=1e9; PHN.dirty=true; }
   /* testata */
-  phBox(0,0,W,108,0,"rgba(249,250,252,.97)"); c.fillStyle="#e4e7ec"; c.fillRect(0,108,W,1); phIco("back",26,82,25,"#1f9a4d",2.6); phHit(4,58,46,50,()=>{ PHN.app="msgs"; PHN.stack=["home"]; PHN.kb=false; }); phFace(who,72,81,20); phT(who,102,80,17.5,"#101828",{ b:750 }); phT(typ?"typing\u2026":PH_WHO[who][2],102,98,13,typ?"#1f9a4d":"#667085"); if(PHN.won && now-PHN.won.t<2600){ phBox(W-84,66,68,30,15,"#fff3cf"); phT("+"+PHN.won.g+" \u2B50",W-50,86,15,"#8a6100",{ a:"center", b:750 }); PHN.dirty=true; }
+  phBox(0,0,W,108,0,"rgba(249,250,252,.97)"); c.fillStyle="#e4e7ec"; c.fillRect(0,108,W,1); phIco("back",26,82,25,"#1f9a4d",2.6); phHit(4,58,46,50,()=>{ PHN.app="msgs"; PHN.stack=["home"]; PHN.kb=false; }); phFace(who,72,81,20); phT(who,102,80,17.5,"#101828",{ b:750 }); phT(typ?"typing\u2026":PH_WHO[who][2],102,98,13,typ?"#1f9a4d":"#667085"); if(PHN.won && now-PHN.won.t<2600){ phBox(W-84,66,68,30,15,"#fff3cf"); phT("+"+PHN.won.g+" \u2B50",W-50,86,15,"#8a6100",{ a:"center", b:750 }); PHN.dirty=true; } else { phBtn(W-54,61,40,40,20,"#eef1f6",()=>phAskChat(who)); phIco("trash",W-34,81,20,"#475467",2); }
   phStatus("#101828");
   if(s && !typ){ c.fillStyle="#f4f6f9"; c.fillRect(0,top,W,H-top); c.fillStyle="#e4e7ec"; c.fillRect(0,top,W,1); let y=top+8; if(tipL.length){ phBox(14,y,W-28,tipH-6,14,"#fff1d6"); phEmo("\u{1F4A1}",34,y+tipH/2-3,18); tipL.forEach((r,i)=>phT(r,54,y+21+i*19,14.5,"#7a4a00",{ b:550 })); y+=tipH; }
     if(s[2]==="c"){ phT("Choose the best reply",W/2,y+10,12.5,"#667085",{ a:"center", b:600 }); y+=18; phMix([[s[3],0],[s[4],1],[s[6],2]],m.u+st).forEach(([t,k])=>{ const no=A.bad[k]; phBtn(14,y,W-28,47,16,no?"#eceff3":"#fff",()=>{ if(no) return; if(k===0) phChatGood(m,st,t); else { A.bad[k]=1; phChatBad(k===1?s[5].charAt(0).toUpperCase()+s[5].slice(1)+".":"Non risponde alla domanda: rileggi il messaggio."); } }); c.strokeStyle=no?"#e4e7ec":"#cfe9d8"; c.lineWidth=1.5; phRR(c,14,y,W-28,47,16); c.stroke(); phT(t,W/2,y+29.5,16,no?"#a4acb9":"#136c36",{ a:"center", b:600, w:W-52, fit:12 }); y+=54; }); }
@@ -125511,10 +125549,10 @@ function phScrChat(){
       phBtn(W-60,y+4,46,46,23,t?"#1f9a4d":"#c3cad6",phChatSend); phIco("send",W-37,y+27,22,"#fff",2.1); if(PHN.kb) phKeys(); } }
   if(!(s&&!typ&&PHN.kb)) phBar("#101828"); }
 /* --- telefonate --- */
-function phScrCalls(){ const c=PHN.c, W=PHN.W, H=PHN.H; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); phHead("Phone"); const L=PH_CALL.filter(q=>phGet("n","t_"+q.u)).map(q=>({ q, ok:phGet("t",q.u) })).sort((a,b)=>a.ok-b.ok);
-  if(!L.length){ phEmo("\u{1F4DE}",W/2,300,60); phT("No calls yet",W/2,372,21,"#101828",{ a:"center", b:700 }); phT("Call a friend and listen carefully!",W/2,400,15,"#667085",{ a:"center" }); }
-  const o=phScroll("calls",116,H-100,L.length*76+10); phClip(116,H-100,()=>L.forEach((e,i)=>{ const y=120+i*76-o, q=e.q; if(PHN.press&&PHN.press.row===q.u) phBox(10,y+2,W-20,70,14,"#e6eaf1"); phFace(q.who,48,y+37,25); phT(q.who,88,y+32,18,e.ok?"#101828":"#d92b2b",{ b:680 }); phT((e.ok?"Answered":"Missed call")+" \u00b7 "+phUnitT(q.u),88,y+54,13.5,"#667085",{ w:W-160 }); phHit(10,y,W-20,74,()=>phCallOpen(q),{ row:q.u }); phBox(W-62,y+17,40,40,20,"#e3f5ea"); phIco("call",W-42,y+37,21,"#1f9a4d",2); c.fillStyle="#e8ebf0"; c.fillRect(88,y+75,W-108,1); }));
-  const n=phNext("t"); if(n) phFoot("Call a friend",()=>{ phPut("n","t_"+n.u,1); phCallOpen(n); },"#1f9a4d"); phStatus("#101828"); phBar("#101828"); }
+function phScrCalls(){ const c=PHN.c, W=PHN.W, H=PHN.H; c.fillStyle="#fbfcfe"; c.fillRect(0,0,W,H); phHead("Phone"); const L=PH_CALL.filter(q=>phSt("t",q.u)).map(q=>({ q, ok:phGet("t",q.u) })).sort((a,b)=>a.ok-b.ok), ed=phEdBtn(L.length);
+  if(!L.length){ phEmo("\u{1F4DE}",W/2,300,60); phT("No calls",W/2,372,21,"#101828",{ a:"center", b:700 }); phT("Call a friend and listen carefully!",W/2,400,15,"#667085",{ a:"center" }); }
+  const o=phScroll("calls",116,H-100,L.length*76+10); phClip(116,H-100,()=>L.forEach((e,i)=>{ const y=120+i*76-o, q=e.q; if(PHN.press&&PHN.press.row===q.u) phBox(10,y+2,W-20,70,14,"#e6eaf1"); phFace(q.who,48,y+37,25); phT(q.who,88,y+32,18,e.ok?"#101828":"#d92b2b",{ b:680 }); phT((e.ok?"Answered":"Missed call")+" \u00b7 "+phUnitT(q.u),88,y+54,13.5,"#667085",{ w:W-160 }); phHit(10,y,W-20,74,()=>ed?phAskCall(q):phCallOpen(q),{ row:q.u, lp:()=>phAskCall(q) }); if(ed) phTrash(W-42,y+37); else { phBox(W-62,y+17,40,40,20,"#e3f5ea"); phIco("call",W-42,y+37,21,"#1f9a4d",2); } c.fillStyle="#e8ebf0"; c.fillRect(88,y+75,W-108,1); }));
+  const n=phNext("t",true); if(ed) phFoot("Delete all",()=>phAsk("Delete all the calls?","Cancelli tutto l'elenco delle chiamate."+(L.some(e=>!e.ok)?" Quelle perse le ritrovi con \u00abCall a friend\u00bb.":""),()=>L.forEach(e=>phDel("t",e.q.u)),"Delete all"),"#e5393b"); else if(n) phFoot("Call a friend",()=>{ phArr("t",n.u); phCallOpen(n); },"#1f9a4d"); phStatus("#101828"); phBar("#101828"); }
 function phScrCall(){ const c=PHN.c, W=PHN.W, H=PHN.H, K=PHN.call; if(!K){ PHN.app="calls"; return phScrCalls(); } const w=PH_WHO[K.c.who], now=performance.now(); let g=c.createLinearGradient(0,0,W,H); g.addColorStop(0,"#17233f"); g.addColorStop(0.55,w[4]); g.addColorStop(1,"#121a30"); c.fillStyle=g; c.fillRect(0,0,W,H); c.fillStyle="rgba(10,16,34,.35)"; c.fillRect(0,0,W,H); phStatus("#fff"); if(K.st!=="end") PHN.dirty=true;
   const big=K.st==="ring"||K.st==="dial", fy=big?270:146, fr=big?74:42; if(K.spk||big) for(let i=0;i<3;i++){ const u=((now/1700)+i/3)%1; c.strokeStyle="rgba(255,255,255,"+(0.32*(1-u))+")"; c.lineWidth=2; c.beginPath(); c.arc(W/2,fy,fr+u*46,0,7); c.stroke(); } phFace(K.c.who,W/2,fy,fr);
   phT(K.c.who,W/2,big?404:218,big?36:25,"#fff",{ a:"center", b:750 }); const sec=Math.floor(((K.dur!=null?K.dur:now-K.t0))/1000), tm=("0"+Math.floor(sec/60)).slice(-2)+":"+("0"+sec%60).slice(-2); phT(K.st==="ring"?"is calling you\u2026":K.st==="dial"?"calling\u2026":tm,W/2,big?434:241,16,"rgba(255,255,255,.85)",{ a:"center" });
@@ -125756,8 +125794,8 @@ function phCmOpen(k){ PHN.ck=k; delete PHN.cm.un[k]; phCmTh(k); PHN.cp=null; PHN
 function phCmHere(){ if(phInRiver()) return ["imriver",""]; if(area!=="town") return null; let b=null, d=1e9; mapPlaces().forEach(p=>{ const q=Math.hypot(p.x-player.position.x,p.z-player.position.z); if(q<d){ d=q; b=p; } }); if(!b) return null; if(b.qid==="u3") return d<14?["imhome",""]:null; if(!b.qid || b.qid==="u2_7") return null; return [d<15?"imat":"imnear",siglaLuogo(b.name)]; }
 /* le risposte pronte a una frase: «I'm at\u2026» dice il vero, da solo */
 function phCmRep(id){ const h=phCmHere(), R=[]; risposteA(id).forEach(f=>{ if(/^(imat|imnear|imhome|imriver)$/.test(f.id)){ if(h && h[0]===f.id) R.unshift([f.id,h[1]]); return; } if(f.id==="gotst"){ let n=0; try{ n=+Stars.total()||0; }catch(e){} R.push(["gotst",""+Math.round(n)]); return; } if(/^(walk)$/.test(f.id) && area!=="town") return; R.push([f.id,f.place?null:""]); }); return R; }
-function phCmSend(k,f,s){ const M=PHN.cm, t=phCmTh(k), L=t.L, now=Date.now(); let par=true; try{ par=Presenza.parla; }catch(e){}
-  if(!phCmOn()){ M.tip="Non sei collegato alla classe."; } else if(!par) M.tip="I messaggi sono spenti dall'insegnante."; else if(!phCmLive().some(e=>e.key===k)) M.tip=phCmName(k)+" non \u00e8 in gioco adesso."; else if(!phCmTel(k)) M.tip=phCmName(k)+" non ha il cellulare."; else if(L.length>2 && L.slice(-3).every(m=>m.me && now-m.t<60000)) M.tip="Aspetta la risposta."; else if(L.length && L[L.length-1].me && L[L.length-1].f===f && L[L.length-1].s===(s||"") && now-L[L.length-1].t<60000) M.tip="L'hai gi\u00e0 scritto."; else { M.tip=null; const m={ me:1, f, s:s||"", t:now, st:0 }; L.push(m); t.t=now; M.q.push([k,m]); if(!M.iv) M.iv=setInterval(phCmFlush,400); phCmFlush(); phCmSave(); }
+function phCmSend(k,f,s){ const M=PHN.cm, t=phCmTh(k), now=Date.now(), G=(M.gone||[]).filter(e=>e[0]===k&&now-e[1].t<60000).map(e=>e[1]), L=G.length?t.L.concat(G).sort((a,b)=>a.t-b.t):t.L; let par=true; try{ par=Presenza.parla; }catch(e){}
+  if(!phCmOn()){ M.tip="Non sei collegato alla classe."; } else if(!par) M.tip="I messaggi sono spenti dall'insegnante."; else if(!phCmLive().some(e=>e.key===k)) M.tip=phCmName(k)+" non \u00e8 in gioco adesso."; else if(!phCmTel(k)) M.tip=phCmName(k)+" non ha il cellulare."; else if(L.length>2 && L.slice(-3).every(m=>m.me && now-m.t<60000)) M.tip="Aspetta la risposta."; else if(L.length && L[L.length-1].me && L[L.length-1].f===f && L[L.length-1].s===(s||"") && now-L[L.length-1].t<60000) M.tip="L'hai gi\u00e0 scritto."; else { M.tip=null; const m={ me:1, f, s:s||"", t:now, st:0 }; t.L.push(m); t.t=now; M.q.push([k,m]); if(!M.iv) M.iv=setInterval(phCmFlush,400); phCmFlush(); phCmSave(); }
   M.tipT=performance.now(); PHN.cp=null; PHN.scroll.cls=1e9; PHN.dirty=true; return !M.tip; }
 /* uno ogni 4 secondi, e mai sopra un ordine al diner o in un negozio (stesso campo) */
 function phCmFlush(){ const M=PHN.cm, e=M.q[0], now=Date.now(); if(!e){ clearInterval(M.iv); M.iv=null; return; } if(now-e[1].t>90000){ e[1].st=2; M.q.shift(); PHN.dirty=true; return; } if(now-M.at<TALK_ATTESA || (typeof SVC!=="undefined" && SVC.out)) return; let ok=false; M.n=(M.n+1)%1000; try{ ok=phCmLive().some(q=>q.key===e[0]) && Presenza.servizio.invia("M"+e[0]+":"+e[1].f+":"+e[1].s+"#"+M.n,TALK_VITA); }catch(x){} if(!ok) return; M.at=now; e[1].st=1; M.q.shift(); phTone([[1200,0,0.05]]); phCmSave(); PHN.dirty=true; }
@@ -125775,14 +125813,15 @@ try{ Presenza.servizio.su(phCmGet); }catch(e){ console.warn("[phone] compagni",e
 function phCmTabs(){ const W=PHN.W, n=phCmUn(), f=phUnread()-n, t=PHN.cm.tab; phBox(16,112,W-32,40,20,"#e9ecf2"); phBox(t?W/2:18,114,W/2-18,36,18,"#fff",true); [["Friends",f],["Classmates",n]].forEach(([l,u],i)=>{ const x=16+(W-32)*(0.25+i*0.5); phT(l,x-(u?8:0),137.5,15.5,t===i?"#101828":"#667085",{ a:"center", b:t===i?720:600 }); if(u) phDot(x+48,132,u); phHit(16+i*(W-32)/2,108,(W-32)/2,48,()=>{ PHN.cm.tab=i; PHN.scroll.cmate=0; }); }); }
 function phCmList(){ const c=PHN.c, W=PHN.W, H=PHN.H, T=phCmT(), V=phCmLive(), on=new Set(V.map(e=>e.key)), tl=new Set(V.filter(e=>e.tel).map(e=>e.key)), K=[...new Set(V.map(e=>e.key).concat(Object.keys(T).filter(k=>T[k].L.length)))].sort((a,b)=>(PHN.cm.un[b]||0)-(PHN.cm.un[a]||0)||tl.has(b)-tl.has(a)||on.has(b)-on.has(a)||((T[b]||{}).t||0)-((T[a]||{}).t||0)||phCmName(a).localeCompare(phCmName(b)));
   if(!K.length){ phEmo(phCmOn()?"\u{1F465}":"\u{1F4F6}",W/2,300,60); phT(phCmOn()?"Nobody is online now":"You're not connected",W/2,370,21,"#101828",{ a:"center", b:700 }); phWrap(phCmOn()?"When a classmate is in town, you can write to them here.":"Your class can chat when your teacher turns it on.",W-90,15,400).forEach((r,i)=>phT(r,W/2,398+i*21,15,"#667085",{ a:"center" })); }
-  const o=phScroll("cmate",160,H-24,K.length*76+20); phClip(160,H-24,()=>K.forEach((k,i)=>{ const y=164+i*76-o; if(y>H||y<70) return; const L=(T[k]||{ L:[] }).L, m=L[L.length-1], u=PHN.cm.un[k]; if(PHN.press&&PHN.press.row===k) phBox(10,y+2,W-20,70,14,"#e6eaf1"); c.globalAlpha=on.has(k)&&!tl.has(k)?0.55:1; phCmFace(k,48,y+37,25,on.has(k)); c.globalAlpha=1; phT(phCmName(k),88,y+31,18,"#101828",{ b:u?780:660, w:W-150 }); phT(m?(m.me?"You: ":"")+phCmTxt(m):!on.has(k)?"Not online":tl.has(k)?"Say hi!":"No phone yet",88,y+54,14.5,u?"#101828":"#667085",{ w:W-140, b:u?600:400 }); if(u) phDot(W-34,y+38,u); phHit(10,y,W-20,74,()=>phCmOpen(k),{ row:k }); c.fillStyle="#e8ebf0"; c.fillRect(88,y+75,W-108,1); })); PHN.lv=(PHN.lv||0); }
+  const D=K.filter(k=>T[k]&&T[k].L.length), ed=phEdBtn(D.length), yb=ed?H-100:H-24;
+  const o=phScroll("cmate",160,yb,K.length*76+20); phClip(160,yb,()=>K.forEach((k,i)=>{ const y=164+i*76-o; if(y>H||y<70) return; const L=(T[k]||{ L:[] }).L, m=L[L.length-1], u=PHN.cm.un[k]; if(PHN.press&&PHN.press.row===k) phBox(10,y+2,W-20,70,14,"#e6eaf1"); c.globalAlpha=on.has(k)&&!tl.has(k)?0.55:1; phCmFace(k,48,y+37,25,on.has(k)); c.globalAlpha=1; phT(phCmName(k),88,y+31,18,"#101828",{ b:u?780:660, w:W-150 }); phT(m?(m.me?"You: ":"")+phCmTxt(m):!on.has(k)?"Not online":tl.has(k)?"Say hi!":"No phone yet",88,y+54,14.5,u?"#101828":"#667085",{ w:W-140, b:u?600:400 }); if(ed){ if(m) phTrash(W-38,y+38); } else if(u) phDot(W-34,y+38,u); phHit(10,y,W-20,74,()=>{ if(!ed) phCmOpen(k); else if(m) phAskCm(k); },{ row:k, lp:m?()=>phAskCm(k):null }); c.fillStyle="#e8ebf0"; c.fillRect(88,y+75,W-108,1); })); if(ed) phFoot("Delete all",()=>phAsk("Delete all the chats?","Le conversazioni con i compagni spariscono solo dal tuo cellulare.",()=>D.forEach(k=>phCmDel(k,phCmTh(k).L.slice())),"Delete all"),"#e5393b"); PHN.lv=(PHN.lv||0); }
 function phScrClass(){ const c=PHN.c, W=PHN.W, H=PHN.H, k=PHN.ck, M=PHN.cm; if(!k){ PHN.app="msgs"; return phScrMsgs(); } const t=phCmTh(k), L=t.L, il=phCmLive().some(e=>e.key===k), on=phCmTel(k), top=H-322, y0=112, last=L[L.length-1], now=performance.now(); c.fillStyle="#fff"; c.fillRect(0,0,W,H);
-  const o=phScroll("cls",y0,top,PHN.clsH||0); let tot=0; phClip(y0,top,()=>{ let y=y0+10-o; if(!L.length){ phT(on?"Choose a sentence and say hello!":il?"You can write when they buy a phone.":"You can write when they are online.",W/2,y+30,15,"#98a2b3",{ a:"center", b:550 }); y+=50; } let dp=0; L.forEach((m,i)=>{ if(m.t-dp>6e5){ const d=new Date(m.t); phT((phDayId(d)===phDayId(phDay())?"":PH_DAYS[d.getDay()]+" ")+ph2(d.getHours())+":"+ph2(d.getMinutes()),W/2,y+14,12,"#98a2b3",{ a:"center", b:600 }); y+=24; } dp=m.t; const s=phCmTxt(m), id="k"+i, v=!m.me; y+=phBub(s,y,!v,{ it:PHN.itOn&&PHN.itOn[id]?phCmTxt(m,"it"):null, fn:()=>{ PHN.itOn=PHN.itOn||{}; if(PHN.itOn[id]) delete PHN.itOn[id]; else PHN.itOn[id]=1; phSay(s,v?(_talkVoce(k)||{}):{}); } });
+  const o=phScroll("cls",y0,top,PHN.clsH||0); let tot=0; phClip(y0,top,()=>{ let y=y0+10-o; if(!L.length){ phT(on?"Choose a sentence and say hello!":il?"You can write when they buy a phone.":"You can write when they are online.",W/2,y+30,15,"#98a2b3",{ a:"center", b:550 }); y+=50; } let dp=0; L.forEach((m,i)=>{ if(m.t-dp>6e5){ const d=new Date(m.t); phT((phDayId(d)===phDayId(phDay())?"":PH_DAYS[d.getDay()]+" ")+ph2(d.getHours())+":"+ph2(d.getMinutes()),W/2,y+14,12,"#98a2b3",{ a:"center", b:600 }); y+=24; } dp=m.t; const s=phCmTxt(m), id="k"+i, v=!m.me; y+=phBub(s,y,!v,{ it:PHN.itOn&&PHN.itOn[id]?phCmTxt(m,"it"):null, fn:()=>{ PHN.itOn=PHN.itOn||{}; if(PHN.itOn[id]) delete PHN.itOn[id]; else PHN.itOn[id]=1; phSay(s,v?(_talkVoce(k)||{}):{}); }, lp:()=>phAsk("Delete this message?","\u201c"+s+"\u201d Sparisce solo dal tuo cellulare.",()=>phCmDel(k,[m])) });
       if(v && m.s && !/^\d/.test(m.s)){ phBtn(16,y-2,158,32,16,"#e7f0ff",()=>{ const n=titoloLuogo(m.s), p=phCtxTown().places().find(z=>siglaLuogo(z.name)===m.s); if(p && area==="town" && !phInRiver()){ PHN.app="maps"; PHN.stack=["home"]; phGuide(p); } else toast("\u{1F4CD} "+n,2200); }); phIco("dir",34,y+14,17,"#1f6fe5",2); phT("Show me the way",48,y+19,14,"#1f6fe5",{ b:700 }); y+=40; } if(m.me && (i===L.length-1 || m.st!==1)){ const q=m.st===1?"Sent":m.st===2?"Not sent":"Sending\u2026"; phT(q,W-22,y+7,11.5,m.st===2?"#b3261e":"#98a2b3",{ a:"right", b:600 }); y+=16; } }); tot=y+o-y0+8; });
   if(Math.abs((PHN.clsH||0)-tot)>1){ const end=(PHN.scroll.cls||0)>=Math.max(0,(PHN.clsH||0)-(top-y0))-4; PHN.clsH=tot; if(end) PHN.scroll.cls=1e9; PHN.dirty=true; }
-  phBox(0,0,W,108,0,"rgba(249,250,252,.97)"); c.fillStyle="#e4e7ec"; c.fillRect(0,108,W,1); phIco("back",26,82,25,"#1f9a4d",2.6); phHit(4,58,46,50,()=>{ PHN.app="msgs"; PHN.stack=["home"]; }); phCmFace(k,72,81,20,il); phT(phCmName(k),102,80,17.5,"#101828",{ b:750, w:W-210 }); phT(M.mute[k]?"Muted":on?"Online":il?"No phone yet":"Not online",102,98,13,on&&!M.mute[k]?"#1f9a4d":"#667085");
+  phBox(0,0,W,108,0,"rgba(249,250,252,.97)"); c.fillStyle="#e4e7ec"; c.fillRect(0,108,W,1); phIco("back",26,82,25,"#1f9a4d",2.6); phHit(4,58,46,50,()=>{ PHN.app="msgs"; PHN.stack=["home"]; }); const dir=il&&!!phCmPos(k), xd=W-54-46*((dir?1:0)+(L.length?1:0)); if(L.length){ phBtn(xd,61,40,40,20,"#eef1f6",()=>phAskCm(k)); phIco("trash",xd+20,81,20,"#475467",2); } phCmFace(k,72,81,20,il); phT(phCmName(k),102,80,17.5,"#101828",{ b:750, w:xd-108 }); phT(M.mute[k]?"Muted":on?"Online":il?"No phone yet":"Not online",102,98,13,on&&!M.mute[k]?"#1f9a4d":"#667085");
   phBtn(W-54,61,40,40,20,M.mute[k]?"#ffe1df":"#eef1f6",()=>{ if(M.mute[k]) delete M.mute[k]; else M.mute[k]=1; }); phIco(M.mute[k]?"mute":"spk",W-34,81,20,M.mute[k]?"#b3261e":"#475467",2);
-  if(il && phCmPos(k)){ phBtn(W-100,61,40,40,20,"#e7f0ff",()=>{ const p=phCmPos(k); PHN.app="maps"; PHN.stack=["home"]; phGuide(p); }); phIco("dir",W-80,81,20,"#1f6fe5",2); }
+  if(dir){ phBtn(W-100,61,40,40,20,"#e7f0ff",()=>{ const p=phCmPos(k); PHN.app="maps"; PHN.stack=["home"]; phGuide(p); }); phIco("dir",W-80,81,20,"#1f6fe5",2); }
   /* in basso: le risposte giuste, poi le frasi per argomento */
   c.fillStyle="#f4f6f9"; c.fillRect(0,top,W,H-top); c.fillStyle="#e4e7ec"; c.fillRect(0,top,W,1); const G=TALK_GRUPPI.concat([{ g:"tel", ic:"\u{1F4F1}", it:"On the phone" }]), rep=last&&!last.me?phCmRep(last.f):[], P=PHN.cp||(rep.length?{ g:"rep" }:{ g:"social" }), tabs=(rep.length?[{ g:"rep", ic:"\u21A9\uFE0F", it:"Reply" }]:[]).concat(G), tw=(W-24)/tabs.length;
   tabs.forEach((g,i)=>{ const x=12+i*tw, s=(P.b||P.g)===g.g; if(s) phBox(x+3,top+7,tw-6,38,14,"#fff",true); phEmo(g.ic,x+tw/2,top+26,21); phHit(x,top,tw,50,()=>{ PHN.cp={ g:g.g }; PHN.scroll.cpl=0; M.tip=null; }); });
@@ -126101,6 +126140,10 @@ const FAQ_LIST=[
     q:["How do I send a message to a classmate?","Come mando un messaggio a un compagno?"],
     a:()=>["Open Messages on your phone, choose “Classmates” and pick a sentence. You both need a mobile phone, and your classmate must be online.",
       "Sul cellulare apri Messages, scegli «Classmates» e una frase pronta. Il cellulare dovete averlo tutti e due, e il compagno dev'essere collegato."] },
+  { c:"mates", k:"delete cancellare eliminare messaggi messages chat conversazione chiamate calls telefonate cestino trash edit cellulare phone",
+    q:["How do I delete messages and calls on my phone?","Come cancello messaggi e chiamate dal cellulare?"],
+    a:()=>["Open Messages or Phone and press “Edit” at the top: you can delete one line or everything. To delete one message, press and hold it. If you delete something before you answer, you can get it back with “Chat with a friend” or “Call a friend”.",
+      "Apri Messages o Phone e premi «Edit» in alto: puoi cancellare una riga o tutto. Per cancellare un solo messaggio, tienilo premuto. Se cancelli qualcosa prima di rispondere, lo ritrovi con «Chat with a friend» o «Call a friend»."] },
   /* ---- problemi ---- */
   { c:"tech", k:"slow lento lag scatti grafica quality qualità fps si blocca",
     q:["The game is slow. What can I do?","Il gioco è lento: cosa faccio?"],
