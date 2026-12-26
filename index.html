@@ -72914,12 +72914,20 @@ function fkmPose(K,t,w){
   for(const [s,f] of [["L","FtL"],["R","FtR"]]){ const y=a[s][1]*k, low=Math.min(y,y+_qV(a[f],[0,0,X.toe])[1],y+_qV(a[f],[0,0,X.heel])[1]); if(low<0) a[s][1]-=low/k; }
   const hx=a.hip[0], hz=a.hip[2]; K.loc=q=>[(q[0]-hx)*k,q[1]*k+X.y0,(q[2]-hz)*k];
   carmSolve(K,a,null,0); _fkmPut(K.out,w); }
-function _fkmPut(L,w){ if(w<=0) return; const Q=BABYLON.Quaternion, V=BABYLON.Vector3;
-  for(const k of L){ const n=k.tn; if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation);
-    if(w>=1){ n.position.copyFrom(k.p); n.rotationQuaternion.copyFrom(k.q); } else { V.LerpToRef(n.position,k.p,w,n.position); Q.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } } }
+function _fkmPut(L,w){ if(w<=0) return; for(const k of L) bodyPut(k.tn,k.p,k.q,w); }
+/* 26 dic: certe ossa (Abdomen) non le muove nessuna camminata: quello che ci si scrive sopra RESTA, e il busto rimaneva piegato dopo le punizioni.
+   Ogni osso ricorda com'era (b) e l'ultima cosa scritta da noi (w): se la ritrova uguale vuol dire che nessun altro lo muove, e si riparte da com'era.
+   Chi usa bodyPut a fine gesto chiama bodyFree */
+function _bodyBack(n){ const M=n.__bp; if(M && n.rotationQuaternion && n.position.equals(M.wp) && n.rotationQuaternion.equals(M.wq)){ n.position.copyFrom(M.bp); n.rotationQuaternion.copyFrom(M.bq); return true; } return false; }
+function bodyPut(n,p,q,w){ const Q=BABYLON.Quaternion, V=BABYLON.Vector3; if(!n.rotationQuaternion) n.rotationQuaternion=Q.FromEulerVector(n.rotation);
+  const M=n.__bp||(n.__bp={ bp:n.position.clone(), bq:n.rotationQuaternion.clone(), wp:new V(NaN,0,0), wq:new Q() });
+  if(!_bodyBack(n)){ M.bp.copyFrom(n.position); M.bq.copyFrom(n.rotationQuaternion); }
+  if(w>=1){ n.position.copyFrom(p); n.rotationQuaternion.copyFrom(q); } else { V.LerpToRef(n.position,p,w,n.position); Q.SlerpToRef(n.rotationQuaternion,q,w,n.rotationQuaternion); }
+  M.wp.copyFrom(n.position); M.wq.copyFrom(n.rotationQuaternion); }
+function bodyFree(L){ if(L) for(const k of L) _bodyBack(k.tn); }
 /* finito il gesto si sfuma dall'ultima posa nella camminata, senza scatti (T = tail: ossa + inizio) */
 function fkmTail(K){ return { L:K.out.map(k=>({ tn:k.tn, p:k.p.clone(), q:k.q.clone() })), n0:performance.now() }; }
-function fkmTailTick(T){ const u=(performance.now()-T.n0)/300; if(u>=1) return false; _fkmPut(T.L,1-_fkSm(u)); return true; }
+function fkmTailTick(T){ const u=(performance.now()-T.n0)/300; if(u>=1){ bodyFree(T.L); return false; } _fkmPut(T.L,1-_fkSm(u)); return true; }
 /* girarsi verso a, non di colpo */
 function _fkTurn(y,a,m){ let d=a-y; while(d>Math.PI) d-=2*Math.PI; while(d<-Math.PI) d+=2*Math.PI; return Math.abs(d)<=m?a:y+Math.sign(d)*m; }
 function _fkSfx(kind,v){ try{ SFX.ball(kind,v); }catch(e){} }
@@ -72974,7 +72982,7 @@ function _fkCrewTick(){
     A.forEach((n,i)=>{
       if(on){ C.home[i]={ x:n.carrier.position.x, z:n.carrier.position.z, r:n.carrier.rotation.y }; C.st[i]="go";
         const q=_fkQueue(i); npcWalkSeq(n,[()=>q],0.3,()=>{ C.st[i]="q"; },"town",()=>{ C.st[i]="q"; },{ detour:true, speed:1.5, onStuck:()=>{ n.carrier.position.x=q.x; n.carrier.position.z=q.z; C.st[i]="q"; } }); }
-      else { C.st[i]="back"; const h=C.home[i]; n.__noPin=false; n.__fkK=n.__fkTail=null;
+      else { C.st[i]="back"; const h=C.home[i]; n.__noPin=false; bodyFree((n.__fkK&&n.__fkK.out)||(n.__fkTail&&n.__fkTail.L)); n.__fkK=n.__fkTail=null;
         npcWalkSeq(n,[()=>({ x:h.x, z:h.z })],0.3,()=>{ C.st[i]="home"; n.carrier.rotation.y=h.r; n.watch=true; },"town",()=>{ C.st[i]="home"; },{ detour:true, speed:1.35 }); }
     });
     if(!on) _fkReset(S);
@@ -95105,11 +95113,11 @@ function carmSolve(M,a,hand,hw){
 /* un fotogramma: dopo le animazioni e le pose di sempre (gancio in buildAvatar), cosi' si sfuma con quelle */
 function carmFrame(){ const M=CARM.on; if(!M) return;
   try{ const now=performance.now(), t=Math.min(M.t1,M.t0+(now-M.n0)/1000*M.rate); M.t=t;
-    M.ev.forEach(e=>{ if(!e.d && t>=e.t){ e.d=true; e.f(); } }); if(CARM.on!==M) return;
+    M.ev.forEach(e=>{ if(!e.d && t>=e.t){ e.d=true; bodyFree(M.out); e.f(); } }); if(CARM.on!==M) return;     // sedersi e alzarsi si ricordano il corpo di adesso: che sia quello vero
     const a=carmFit(M,t), w=Math.min(_dS((t-M.t0)/M.fi),M.fo>0?_dS((M.t1-t)/M.fo):1);
     if(!M.fix){ const f=_qV(a.Hips,[0,0,1]), p=tlAutoL2W(a.hip[0],0,a.hip[2]); player.position.x=p.x; player.position.z=p.z; player.position.y=M.gy; player.rotation.y=tlAutoH()+Math.atan2(f[0],f[2]); }
     const h=M.hand(t); carmSolve(M,a,h[0],h[1]);
-    for(const k of M.out){ const n=k.tn; if(!n.rotationQuaternion) n.rotationQuaternion=BABYLON.Quaternion.FromEulerVector(n.rotation); if(w>=1){ n.position.copyFrom(k.p); n.rotationQuaternion.copyFrom(k.q); } else { BABYLON.Vector3.LerpToRef(n.position,k.p,w,n.position); BABYLON.Quaternion.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } }
+    _fkmPut(M.out,w);
     if(t>=M.t1){ CARM.on=null; M.done(); }
   }catch(e){ console.warn("[salita auto]",e); CARM.on=null; M.done(); } }
 /* le misure del corpo si prendono da IN PIEDI (da seduti il corpo intero e' abbassato) */
@@ -95157,8 +95165,7 @@ function carmExit(C,done){
 /* la posa di adesso, da cui sfumare in quella che comincia (camminata, fermo) */
 function carmHold(){ const X=carmRig(); if(X) CARM.tail={ q:X.pins.filter(k=>k.tn.rotationQuaternion).map(k=>({ tn:k.tn, p:k.tn.position.clone(), q:k.tn.rotationQuaternion.clone() })), n0:performance.now() }; }
 /* appena in piedi la camminata riprende da dove stava il corpo */
-function carmTail(){ const T=CARM.tail; if(!T) return; const u=(performance.now()-T.n0)/280; if(u>=1){ CARM.tail=null; return; } const w=1-_dS(u);
-  for(const k of T.q){ const n=k.tn; if(!n.rotationQuaternion) continue; BABYLON.Vector3.LerpToRef(n.position,k.p,w,n.position); BABYLON.Quaternion.SlerpToRef(n.rotationQuaternion,k.q,w,n.rotationQuaternion); } }
+function carmTail(){ const T=CARM.tail; if(!T) return; const u=(performance.now()-T.n0)/280; if(u>=1){ CARM.tail=null; bodyFree(T.q); return; } _fkmPut(T.q,1-_dS(u)); }
 /* ===== salita in auto: fine ===== */
 /* v517 — SALIRE: davanti alla portiera, la portiera si alza, si entra, ci si
    siede (e ci si inclina: tlAutoRecline), la portiera si abbassa */
