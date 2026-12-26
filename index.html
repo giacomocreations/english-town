@@ -96539,7 +96539,7 @@ const AUTO_PTR={ on:false, x:0, y:0, pts:{}, pinch:0 };
       AUTO.look.y+=dx*0.006; AUTO.look.p-=dy*0.004;   // trascina giu' = guarda giu'
       AUTO.look.y=Math.max(-POV_SEAT_TURN,Math.min(POV_SEAT_TURN,AUTO.look.y)); AUTO.look.p=Math.max(-0.7,Math.min(0.6,AUTO.look.p));
     } else if(tlAutoCamOwn()){ camera.alpha-=dx*0.007; camera.beta=Math.max(0.35,Math.min(1.52,camera.beta-dy*0.005)); if(AUTO.phase==="enter") AUTO.turned=true;
-    } else { const O=tlAutoOrbit(); O.a-=dx*0.007; O.b=Math.max(0.35,Math.min(1.52,O.b-dy*0.005)); O.t=performance.now(); }
+    } else { const O=tlAutoGrab(tlAutoOrbit()); O.a-=dx*0.007; O.b=Math.max(0.35,Math.min(1.52,O.b-dy*0.005)); O.t=performance.now(); }
     AUTO_PTR.x=e.clientX; AUTO_PTR.y=e.clientY; });
   const up=e=>{ delete AUTO_PTR.pts[e.pointerId]; if(!Object.keys(AUTO_PTR.pts).length) AUTO_PTR.on=false; AUTO_PTR.pinch=0; };
   window.addEventListener("pointerup",up); window.addEventListener("pointercancel",up);
@@ -96549,15 +96549,37 @@ const AUTO_PTR={ on:false, x:0, y:0, pts:{}, pinch:0 };
    distacco che dipende dalla durata del fotogramma: a 300 all'ora, fra un fotogramma da 16 ms e uno da 33, l'auto saltava di 2-4 pixel. Questa e' la soluzione esatta:
    L = distacco prima che la meta si muovesse di D in dt secondi, k = prontezza; a velocita' costante il distacco resta D/dt/k, qualunque siano i fotogrammi. */
 function lagStep(L,D,k,dt){ if(!(dt>1e-5)) return L; const e=Math.exp(-k*dt); return (L-D)*e+D*(1-e)/(k*dt); }
-/* 26 dic (Giacomo: «quando entro nelle macchine devi poter girare prospettiva, e quella base e' quella quando premi V»): si parte
-   dietro all'auto con l'inclinazione e la distanza di VIEW, le stesse del tasto V a piedi, e da li' si gira. V ci torna. */
-function tlAutoOrbit(){ return AUTO.orbit=AUTO.orbit||{ a:0, b:Math.max(0.35,Math.min(1.52,VIEW.beta)), r:Math.max(6,Math.min(22,VIEW.radius)), t:0 }; }
+/* 26 dic (Giacomo: «quando entro nelle macchine devi poter girare prospettiva, e quella base e' quella quando premi V»; poi, su scelta sua, si parte
+   DI LATO): di fianco all'auto, dalla parte del guidatore, con l'inclinazione e la distanza di VIEW (tasto V a piedi), e da li' si gira. V ci torna.
+   side = nessuno l'ha ancora girata: allora (e solo allora) la visuale evita da sola gli ostacoli, vedi tlAutoSide. */
+function tlAutoOrbit(){ return AUTO.orbit=AUTO.orbit||{ a:-Math.PI/2, b:Math.max(0.35,Math.min(1.52,VIEW.beta)), r:Math.max(6,Math.min(22,VIEW.radius)), t:0, side:true, k:1, hi:false, tK:0, n:0 }; }
+/* un'altra auto ferma da quel lato (-1 sinistra, 1 destra)? 0 = no, 2 = accanto, 1 = due stalli piu' in la', proprio sotto la camera */
+function tlAutoNextTo(sd){ let v=0; const C=AUTO.car, h=tlAutoH(), c=Math.cos(h), s=Math.sin(h), P=C.root.position;
+  for(const m of scene.meshes){ if(!m.isVisible || m.skeleton || m.__ground===true || !(m.getTotalVertices && m.getTotalVertices()>60)) continue;
+    const b=m.getBoundingInfo().boundingSphere, w=b.centerWorld, dx=w.x-P.x, dz=w.z-P.z; if(b.radiusWorld<0.9 || b.radiusWorld>3.6 || dx*dx+dz*dz>70 || w.y-P.y<0.2 || w.y-P.y>1.8) continue;
+    const x=(dx*c-dz*s)*sd, z=dx*s+dz*c; if(x<1.7 || x>8.2 || (v && x>4.9) || Math.abs(z)>2.4 || !m.isEnabled() || m.isDescendantOf(C.root) || m.isDescendantOf(player)) continue; if(x<=4.9) return 2; v=1; }
+  return v; }
+/* in galleria, o a due secondi dall'entrarci (il tempo di scivolare dietro) */
+function tlAutoTunSoon(){ if(!RIVER.on) return false; const v=Math.max(0,(AUTO.car.tc&&AUTO.car.tc.cv||0)*TRAFFIC_SPEED);
+  if(RIVER.stage==="ramp") return AUTO.car.root.position.x<RAMP.x1+(RIVER.dir>0?14+2*v:14);
+  const s=RIVER.dir>0?RIVER.p:RIVER.TOT-RIVER.p; return s<RIVER.TUN+(RIVER.dir>0?10:16+2*v); }
+/* la visuale di lato, finche' nessuno la gira: accanto a un'auto parcheggiata passa dall'altro fianco (o si alza, se ce n'e' una per parte);
+   dove di lato c'e' un muro, e in galleria, scivola dietro l'auto; poi torna di lato */
+function tlAutoSide(O,T,h){ const now=performance.now(), dr=AUTO.phase==="drive";
+  if(!O.n){ O.n=1; if(!dr){ const l=tlAutoNextTo(-1), d=l===2?tlAutoNextTo(1):0; if(l===2 && d<2) O.a=Math.PI/2; O.hi=(l===2?d:l)>0; } }
+  if(dr) O.hi=false;
+  if(now-O.tK<250) return; O.tK=now; let k=1;
+  if(tlAutoTunSoon()) k=0; else if(area==="town" && !RIVER.on){ const A=tlSkyCamAlpha(h), ok=q=>cgWall(T,A+O.a*q,O.b,O.r)>O.r-0.8; k=ok(1)?1:ok(0.6)?0.6:ok(0.3)?0.3:0; }
+  if(k<O.k){ O.k=k; O.tU=0; } else if(k>O.k){ if(!O.tU) O.tU=now; if(now-O.tU>1200){ O.k=k; O.tU=0; } } else O.tU=0; }
+function tlAutoB(O){ return O.side && O.hi?Math.min(O.b,1.2):O.b; }
+/* chi la gira (dito, mouse, frecce) la prende da dov'e' */
+function tlAutoGrab(O){ if(O.side){ O.a*=O.k; O.b=tlAutoB(O); O.side=false; } return O; }
 function tlAutoViewBase(){ if(AUTO.pov) tlAutoPov(false,true); AUTO.orbit=null; AUTO.turned=false; }
 function tlAutoViewSave(){ const O=tlAutoOrbit(); VIEW.beta=O.b; VIEW.radius=O.r; try{ localStorage.setItem("et_view",JSON.stringify(VIEW)); }catch(e){}
   toast("🎥 Default view saved ("+VIEW.radius.toFixed(1)+" m)"); }
 /* mentre si sale o si scende tlAutoTick non guida la camera: chi trascina la gira direttamente, e la visuale scelta resta anche da seduti */
 function tlAutoCamOwn(){ return AUTO.phase==="enter"||AUTO.phase==="exit"; }
-function tlAutoTurned(){ if(!AUTO.turned) return; AUTO.turned=false; const O=tlAutoOrbit(); O.a=tlAngTo(0,camera.alpha-tlSkyCamAlpha(tlAutoH())); O.b=Math.max(0.35,Math.min(1.52,camera.beta)); }
+function tlAutoTurned(){ if(!AUTO.turned) return; AUTO.turned=false; const O=tlAutoOrbit(); O.side=false; O.a=tlAngTo(0,camera.alpha-tlSkyCamAlpha(tlAutoH())); O.b=Math.max(0.35,Math.min(1.52,camera.beta)); }
 function tlAutoTick(){
   if(!AUTO.on || !AUTO.car) return;
   if(AUTO.phase==="enter" || AUTO.phase==="exit") return;   // v517/v521: si sta salendo o scendendo
@@ -96581,12 +96603,14 @@ function tlAutoTick(){
       camera.setTarget(new BABYLON.Vector3(e.x-dx*K,e.y-dy*K,e.z-dz*K),false,false,true); camera.alpha=al; camera.beta=be; camera.radius=0.05+K; }
   } else {
     const O=tlAutoOrbit();
+    if(keys["arrowleft"]||keys["arrowright"]||keys["arrowup"]||keys["arrowdown"]) tlAutoGrab(O);
     if(keys["arrowleft"]){ O.a+=1.4*dt; O.t=performance.now(); } if(keys["arrowright"]){ O.a-=1.4*dt; O.t=performance.now(); }
     if(keys["arrowup"]) O.b=Math.min(1.52,O.b+0.9*dt); if(keys["arrowdown"]) O.b=Math.max(0.35,O.b-0.9*dt);     // come a piedi
-    const wa=tlSkyCamAlpha(h)+O.a, f=1-Math.exp(-dt*2.4);
+    if(O.side) tlAutoSide(O,root.position.add(new BABYLON.Vector3(0,1.2,0)),h);
+    const wa=tlSkyCamAlpha(h)+(O.side?O.a*O.k:O.a), f=1-Math.exp(-dt*2.4);
     const ka=AUTO_PTR.on?14:2.4, fa=1-Math.exp(-dt*ka), F0=(AUTO.camF&&AUTO.camF.C===AUTO.car)?AUTO.camF:null, T=root.position.add(new BABYLON.Vector3(0,1.2,0));   // mentre trascini la camera ti segue subito
     const wa2=tlAngTo(camera.alpha,wa); let dA=F0?tlAngTo(0,wa-F0.wa):0; if(Math.abs(dA)>0.4) dA=0; camera.alpha=wa2-lagStep(wa2-camera.alpha,dA,ka,dt);
-    camera.beta+=(O.b-camera.beta)*fa;
+    camera.beta+=(tlAutoB(O)-camera.beta)*fa;
     /* un muro fra l'auto e la camera (stallo, strada stretta, visuale girata di lato): ci si avvicina, in fretta; poi si torna piano */
     const cap=(area==="town" && !RIVER.on)?Math.max(4.2,cgWall(T,camera.alpha,camera.beta,O.r)):O.r;
     camera.radius+=(cap-camera.radius)*(cap<camera.radius-0.1 && cap<O.r-0.1?1-Math.exp(-dt*14):f);
