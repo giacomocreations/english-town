@@ -70555,6 +70555,7 @@ window.addEventListener("keydown",e=>{ if(__typingNow(e)) return;   // non rubar
   /* V = torna alla VISUALE BASE · SHIFT+V = salva quella corrente come base.
      ⚠️ In prima persona si esce PRIMA: salvare come «base» un raggio di 5 cm
      vorrebbe dire ritrovarsi dentro la testa a ogni V. */
+  if(k==="v" && AUTO.on){ if(e.shiftKey) tlAutoViewSave(); else { tlAutoViewBase(); toast("🎥 Default view"); } return; }   // 26 dic: in auto V vale per l'auto
   if(k==="v"){ if(POV.on) povSet(false,true);
     if(e.shiftKey) saveView(); else { applyView(); toast("🎥 Default view"); } }
   });
@@ -95276,7 +95277,7 @@ function tlAutoStart(mode,id){
   AUTO.on=true; AUTO.mode=mode||"book"; AUTO.phase="ask"; AUTO.pov=false; AUTO.said={}; AUTO.idle=0; AUTO.wantDest=null;
   document.body.classList.add("veh","auto");               // v500: schermo pulito in auto (vedi CSS body.veh)
   AUTO.micOn=false; AUTO.micEnd=0;
-  AUTO.look={ y:0, p:0 }; AUTO.orbit=null; AUTO.kmh=40; AUTO.pend=0; AUTO.wild=0; AUTO.lastSay=""; AUTO.tour=null; AUTO.offer=null; AUTO.qT=0; AUTO.q=null; AUTO.place=null; AUTO.route=null;
+  AUTO.look={ y:0, p:0 }; AUTO.orbit=null; AUTO.turned=false; AUTO.kmh=40; AUTO.pend=0; AUTO.wild=0; AUTO.lastSay=""; AUTO.tour=null; AUTO.offer=null; AUTO.qT=0; AUTO.q=null; AUTO.place=null; AUTO.route=null;
   try{ if(!odOn()) autoErrCarica(); }catch(e){}     // 1 dic: gli errori dei test, pronti per la prima domanda
   /* v517: in citta', con l'auto ferma nel suo stallo, si sale DAVVERO: la
      portiera si alza, l'avatar entra e si siede, la portiera si chiude
@@ -95305,7 +95306,8 @@ function tlAutoStart(mode,id){
       if(!show){ camera.setTarget(C.root.position.add(new BABYLON.Vector3(0,1.2,0)),false,false,true);
         camera.alpha=tlSkyCamAlpha(tlAutoH())+0.7; camera.beta=1.15; camera.radius=8.5; }
       tlAutoUi(true); tlAutoNavDraw();          // il pannello della velocita' compare alla partenza (tlAutoGo)
-      AUTO.phase="ask";
+      AUTO.phase="ask"; tlAutoTurned();
+      if(!AUTO.hint){ AUTO.hint=true; toast(IS_TOUCH?"\u{1F446} Drag with your finger to look around the car \u00b7 Trascina col dito per girare la visuale":"\u{1F5B1}️ Drag to look around the car, V = normal view \u00b7 Trascina per girare la visuale, V = visuale normale",5000); }
       AUTO.obs=scene.onBeforeRenderObservable.add(tlAutoTick);
       if(show) tlAutoAsk(); else finFade(0,800,()=>tlAutoAsk()); };
     if(show) tlAutoEnterShow(C,go); else { tlAutoSeat(); try{ tlDoorPeek(C,true); }catch(e){} go(); }
@@ -96474,7 +96476,7 @@ function tlAutoEyeRel(){ let e=1.05; if(AUTO.car && AUTO.car.own) return AUTO.ca
   try{ const C=AUTO.car, standing=(typeof POV!=="undefined"&&POV.eye)||1.55, drop=(SIT.on&&SIT.drop)||0;
     e=(player.position.y-C.root.position.y)+standing-drop; }catch(e2){}
   return Math.max(0.85,Math.min(1.35,e)); }
-function tlAutoPov(on){
+function tlAutoPov(on,quiet){
   AUTO.pov=!!on; AUTO.look={ y:0, p:0 };
   const C=AUTO.car;
   if(C){
@@ -96503,7 +96505,8 @@ function tlAutoPov(on){
       setTimeout(hideEye,300); } }
   try{ _povHead(AUTO.pov?1:0); }catch(e){}
   camera.minZ=AUTO.pov?0.03:(AUTO.cam?AUTO.cam.minZ:camera.minZ);
-  toast(AUTO.pov?"\u{1F441}️ Inside "+tlAutoName()+" — drag the mouse (or ← →) to look around, O to go out":"\u{1F697} Outside view — drag to turn around the car, wheel to zoom, O to look inside");
+  if(!quiet) toast(IS_TOUCH?(AUTO.pov?"\u{1F441}️ Inside "+tlAutoName()+" — drag with your finger to look around, \u{1F441}️ to go out":"\u{1F697} Outside view — drag with your finger to turn around the car, pinch to zoom, \u{1F441}️ to look inside")
+    :AUTO.pov?"\u{1F441}️ Inside "+tlAutoName()+" — drag the mouse (or the arrows) to look around, O to go out":"\u{1F697} Outside view — drag to turn around the car, wheel to zoom, V for the normal view, O to look inside");
 }
 /* v507 (Giacomo: «anche quando vedo la macchina da fuori devo poter cambiare
    la prospettiva come con l'avatar: vederla di lato eccetera»). Da fuori:
@@ -96524,6 +96527,7 @@ const AUTO_PTR={ on:false, x:0, y:0, pts:{}, pinch:0 };
     if(AUTO.pov){
       AUTO.look.y+=dx*0.006; AUTO.look.p-=dy*0.004;   // trascina giu' = guarda giu'
       AUTO.look.y=Math.max(-POV_SEAT_TURN,Math.min(POV_SEAT_TURN,AUTO.look.y)); AUTO.look.p=Math.max(-0.7,Math.min(0.6,AUTO.look.p));
+    } else if(tlAutoCamOwn()){ camera.alpha-=dx*0.007; camera.beta=Math.max(0.35,Math.min(1.52,camera.beta-dy*0.005)); if(AUTO.phase==="enter") AUTO.turned=true;
     } else { const O=tlAutoOrbit(); O.a-=dx*0.007; O.b=Math.max(0.35,Math.min(1.52,O.b-dy*0.005)); O.t=performance.now(); }
     AUTO_PTR.x=e.clientX; AUTO_PTR.y=e.clientY; });
   const up=e=>{ delete AUTO_PTR.pts[e.pointerId]; if(!Object.keys(AUTO_PTR.pts).length) AUTO_PTR.on=false; AUTO_PTR.pinch=0; };
@@ -96534,7 +96538,15 @@ const AUTO_PTR={ on:false, x:0, y:0, pts:{}, pinch:0 };
    distacco che dipende dalla durata del fotogramma: a 300 all'ora, fra un fotogramma da 16 ms e uno da 33, l'auto saltava di 2-4 pixel. Questa e' la soluzione esatta:
    L = distacco prima che la meta si muovesse di D in dt secondi, k = prontezza; a velocita' costante il distacco resta D/dt/k, qualunque siano i fotogrammi. */
 function lagStep(L,D,k,dt){ if(!(dt>1e-5)) return L; const e=Math.exp(-k*dt); return (L-D)*e+D*(1-e)/(k*dt); }
-function tlAutoOrbit(){ return AUTO.orbit=AUTO.orbit||{ a:0, b:1.2, r:8.5, t:0 }; }
+/* 26 dic (Giacomo: «quando entro nelle macchine devi poter girare prospettiva, e quella base e' quella quando premi V»): si parte
+   dietro all'auto con l'inclinazione e la distanza di VIEW, le stesse del tasto V a piedi, e da li' si gira. V ci torna. */
+function tlAutoOrbit(){ return AUTO.orbit=AUTO.orbit||{ a:0, b:Math.max(0.35,Math.min(1.52,VIEW.beta)), r:Math.max(6,Math.min(22,VIEW.radius)), t:0 }; }
+function tlAutoViewBase(){ if(AUTO.pov) tlAutoPov(false,true); AUTO.orbit=null; AUTO.turned=false; }
+function tlAutoViewSave(){ const O=tlAutoOrbit(); VIEW.beta=O.b; VIEW.radius=O.r; try{ localStorage.setItem("et_view",JSON.stringify(VIEW)); }catch(e){}
+  toast("🎥 Default view saved ("+VIEW.radius.toFixed(1)+" m)"); }
+/* mentre si sale o si scende tlAutoTick non guida la camera: chi trascina la gira direttamente, e la visuale scelta resta anche da seduti */
+function tlAutoCamOwn(){ return AUTO.phase==="enter"||AUTO.phase==="exit"; }
+function tlAutoTurned(){ if(!AUTO.turned) return; AUTO.turned=false; const O=tlAutoOrbit(); O.a=tlAngTo(0,camera.alpha-tlSkyCamAlpha(tlAutoH())); O.b=Math.max(0.35,Math.min(1.52,camera.beta)); }
 function tlAutoTick(){
   if(!AUTO.on || !AUTO.car) return;
   if(AUTO.phase==="enter" || AUTO.phase==="exit") return;   // v517/v521: si sta salendo o scendendo
@@ -96546,6 +96558,7 @@ function tlAutoTick(){
   if(AUTO.pov){
     if(keys["arrowleft"]) AUTO.look.y=Math.max(-POV_SEAT_TURN,AUTO.look.y-1.6*dt);
     if(keys["arrowright"]) AUTO.look.y=Math.min(POV_SEAT_TURN,AUTO.look.y+1.6*dt);
+    if(keys["arrowup"]) AUTO.look.p=Math.min(0.6,AUTO.look.p+0.9*dt); if(keys["arrowdown"]) AUTO.look.p=Math.max(-0.7,AUTO.look.p-0.9*dt);
     const C=AUTO.car, PS=(C.povC&&C.povC.seat)||C.seat, e=C.own?tlAutoL2W(C.eye.x,C.eye.y,C.eye.z):tlAutoL2W(PS.x,tlAutoEyeRel(),PS.z+0.06);   // v519: gli occhi al posto di prima
     camera.setTarget(e,false,false,true);
     camera.radius=0.05; camera.alpha=tlSkyCamAlpha(h+AUTO.look.y); camera.beta=Math.PI/2-0.08+AUTO.look.p;
@@ -96558,10 +96571,14 @@ function tlAutoTick(){
   } else {
     const O=tlAutoOrbit();
     if(keys["arrowleft"]){ O.a+=1.4*dt; O.t=performance.now(); } if(keys["arrowright"]){ O.a-=1.4*dt; O.t=performance.now(); }
-    const wa=tlSkyCamAlpha(h)+((AUTO.phase==="drive"||AUTO.rvPark)?0:0.7)+O.a, f=1-Math.exp(-dt*2.4);
+    if(keys["arrowup"]) O.b=Math.min(1.52,O.b+0.9*dt); if(keys["arrowdown"]) O.b=Math.max(0.35,O.b-0.9*dt);     // come a piedi
+    const wa=tlSkyCamAlpha(h)+O.a, f=1-Math.exp(-dt*2.4);
     const ka=AUTO_PTR.on?14:2.4, fa=1-Math.exp(-dt*ka), F0=(AUTO.camF&&AUTO.camF.C===AUTO.car)?AUTO.camF:null, T=root.position.add(new BABYLON.Vector3(0,1.2,0));   // mentre trascini la camera ti segue subito
     const wa2=tlAngTo(camera.alpha,wa); let dA=F0?tlAngTo(0,wa-F0.wa):0; if(Math.abs(dA)>0.4) dA=0; camera.alpha=wa2-lagStep(wa2-camera.alpha,dA,ka,dt);
-    camera.beta+=(O.b-camera.beta)*fa; camera.radius+=(O.r-camera.radius)*f;
+    camera.beta+=(O.b-camera.beta)*fa;
+    /* un muro fra l'auto e la camera (stallo, strada stretta, visuale girata di lato): ci si avvicina, in fretta; poi si torna piano */
+    const cap=(area==="town" && !RIVER.on)?Math.max(4.2,cgWall(T,camera.alpha,camera.beta,O.r)):O.r;
+    camera.radius+=(cap-camera.radius)*(cap<camera.radius-0.1 && cap<O.r-0.1?1-Math.exp(-dt*14):f);
     const q=camera.target, D=F0?T.subtract(F0.T):null, ok=D && Math.abs(D.x)+Math.abs(D.z)<20, L=c=>lagStep(T[c]-q[c],ok?D[c]:0,7.2,dt);
     camera.setTarget(new BABYLON.Vector3(T.x-L("x"),T.y-L("y"),T.z-L("z")),false,false,true); AUTO.camF={ C:AUTO.car, T, wa };
   }
@@ -126626,8 +126643,8 @@ const FAQ_LIST=[
       "Segui la bussola in basso a destra: la freccia indica la strada e il numero la distanza. Puoi anche aprire la mappa con "+_fqK("M")+" o chiedere al Town Ranger: «Where should I go?»."] },
   { c:"start", k:"occhi first person prima persona visuale camera zoom view o v",
     q:["How do I change the view?","Come cambio la visuale?"],
-    a:()=>["Press "+_fqK("O")+" (or \u{1F441}️) to see through your character's eyes, and again to go back. Drag with the mouse to look around, use the wheel to zoom. The "+_fqK("↑")+" and "+_fqK("↓")+" arrows move the camera down (to look up at things) or up (to see yourself from above). "+_fqK("V")+" = the normal view.",
-      "Premi "+_fqK("O")+" (o \u{1F441}️) per vedere con gli occhi del personaggio, e di nuovo per tornare. Trascina col mouse per girare la visuale, usa la rotella per avvicinarti. Con le frecce "+_fqK("↑")+" e "+_fqK("↓")+" la telecamera scende (per guardare verso l'alto) o sale (per vederti dall'alto). "+_fqK("V")+" = visuale normale."] },
+    a:()=>["Press "+_fqK("O")+" (or \u{1F441}️) to see through your character's eyes, and again to go back. Drag with the mouse to look around, use the wheel to zoom. The "+_fqK("↑")+" and "+_fqK("↓")+" arrows move the camera down (to look up at things) or up (to see yourself from above). "+_fqK("V")+" = the normal view. It works in the car too: drag with the mouse or your finger to look around it, while you get in and while it's moving.",
+      "Premi "+_fqK("O")+" (o \u{1F441}️) per vedere con gli occhi del personaggio, e di nuovo per tornare. Trascina col mouse per girare la visuale, usa la rotella per avvicinarti. Con le frecce "+_fqK("↑")+" e "+_fqK("↓")+" la telecamera scende (per guardare verso l'alto) o sale (per vederti dall'alto). "+_fqK("V")+" = visuale normale. Vale anche in auto: trascina col mouse o col dito per girare la visuale, mentre sali e mentre viaggi."] },
   { c:"start", k:"orari open closed chiuso notte night 22 orario apertura negozi vuota",
     q:["When is the town open?","Quando è aperta la città?"],
     a:()=>["The town follows the real time. Shops close at 10 p.m. and people go home. They come back in the morning. At night you can still walk around and go home.",
