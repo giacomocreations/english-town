@@ -8439,7 +8439,7 @@ let _probeSig=-1, _probeSH=0;      // _probeSH: frame di attesa prima di ricalco
    (il contatore di Babylon rimane a -1) finche' non e' passato SONDA.ogni() dall'ultimo disegno. Al fiume la sonda, che sta in citta', cambia ancora meno.
    L'irradianza si ricalcola dopo il disegno vero, non dopo la richiesta. */
 const SONDA={ t:-1e9, n:0, chieste:0, chi:"", subito:false,
-  ogni:()=>performance.now()<60000 ? 3000 : qLevel==="basso" ? 600000 : ((alFiume()||RIVER.on) ? 60000 : 20000) };
+  ogni:()=>performance.now()<60000 ? (SONDA.n<2?3000:12000) : qLevel==="basso" ? 600000 : ((alFiume()||RIVER.on) ? 60000 : 20000) };
 { const ct=probe.cubeTexture, f=ct._shouldRender; ct._shouldRender=function(){ let q=3000; try{ q=SONDA.ogni(); }catch(e){}
     const t=performance.now(); if(!SONDA.subito && t-SONDA.t<q) return false;
     const r=f.call(this); if(r){ SONDA.t=t; SONDA.n++; SONDA.subito=false; _probeSH=3; } return r; }; }
@@ -9108,8 +9108,14 @@ const OFE={ on:true, modo:0, fb:null, tex:null, fb2:null, tex2:null, ok2:false, 
         O.modo=2; f.apply(this,arguments); poi(); }
       catch(e){ O.modo=0; O.pieno=false; O.ok2=false; O.on=false; console.warn("ombre ferme: spente",e); f.apply(this,arguments); } }; } };
 try{ OFE.aggancia(); engine.onContextRestoredObservable.add(()=>{ OFE.fb=OFE.tex=OFE.fb2=OFE.tex2=null; OFE.ok2=false; OFE.k=""; }); }catch(e){ OFE.on=false; }
+/* 26 dic (tornati dal fiume la citta' costava il 10-15% in piu'): nella lista delle ombre restano le ~1.000 cose del fiume, a un chilometro, riguardate a ogni giro.
+   Le ferme oltre 450 m si saltano in blocco; la scelta si rifa' ogni 2 s, se cambia la lista o se ci si sposta di 40 m */
+const OMB_Q={ L:[], n:-1, t:0, x:1e9, z:1e9, src:null };
+function _ombraQui(list,n){ const O=OMB_Q, p=player.position, now=performance.now(); if(!_visOn) return list;
+  if(O.src!==list || O.n!==n || now-O.t>2000 || Math.abs(p.x-O.x)+Math.abs(p.z-O.z)>40){ O.src=list; O.n=n; O.t=now; O.x=p.x; O.z=p.z; const L=O.L; L.length=0;
+    for(let i=0;i<n;i++){ const m=list[i]; if(!m) continue; if(m.__oS===true && m.__oR<60){ const dx=m.__oX-p.x, dz=m.__oZ-p.z; if(dx*dx+dz*dz>202500) continue; } L.push(m); } } return O.L; }
 try{ shadowGen.getShadowMap().getCustomRenderList=_ombraLista=function(layer,list,n){
-  if(!_oOn) return null;
+  if(!_oOn) return null; list=_ombraQui(list,n); n=list.length;
   const out=_oList; out.length=0; const S=OMBRA_S;
   const cp=camera.globalPosition, k=_cullOn?(OMBRA_K[qLevel]||0):0;
   const uni=UNI.vale(), modo=OFE.modo, NV=OFE.NV, pp=player.position; if(modo===3){ for(let i=0;i<NV.length;i++){ const m=NV[i]; if(m.layerMask!==0 && !m.isDisposed() && !(_visOn && m.__npS===true) && !(uni && m.__uS===true)) out.push(m); } return out; } if(modo===2 || modo===4) NV.length=0;
@@ -34272,7 +34278,7 @@ function spawnNPC(cfg){
       if(typeof refreshShadowCasters==="function") refreshShadowCasters(); },
   };
   // pin per-frame (dopo la valutazione delle anim)
-  npc._obs=scene.onBeforeRenderObservable.add(()=>{ if(npc.__noPin) return;
+  npc._obs=scene.onBeforeRenderObservable.add(()=>{ if(npc.__noPin || (npc.__hid && _visOn)) return;
     for(const k of npc.pins){
     k.tn.position.copyFrom(k.p);
     if(!k.tn.rotationQuaternion) k.tn.rotationQuaternion=new BABYLON.Quaternion();
@@ -98158,7 +98164,7 @@ function rvLifeTick(){
   try{ _rvBuyStep(dt); }catch(e){ console.warn("[river] cliente",e); }
   /* i bagnanti si muovono qui (prima delle ombre: lo scheletro si calcola una volta per fotogramma, alla prima passata;
      in onBeforeCameraRender la passata delle ombre l'aveva gia' fatto e la testa girata non si vedeva) */
-  try{ _rvLieAnim(); }catch(e){ console.warn("[river] bagnanti vivi",e); }
+  if(RIVER.zone_ && RIVER.zone(player.position.x,player.position.z)) try{ _rvLieAnim(); }catch(e){ console.warn("[river] bagnanti vivi",e); }
   if(now-RV_LIFE.t<1000) return; RV_LIFE.t=now;
   const P=player.position; let inZ=false; try{ inZ=!!(RIVER.zone_ && RIVER.zone(P.x,P.z)); }catch(e){}
   if(!inZ) return;
@@ -119917,12 +119923,21 @@ let _sartoT=0, _sartoN=0, _sartoP=0; const SARTO_D=()=>FRE.bello()?FRE.vede()+15
 function _sartoVicino(){ if(++_sartoN%3) return false; const j0=_npcDressQ[0]; if(j0.step>0) return true; const now=performance.now(); if(now-_sartoT<300) return false; const p=player.position; const sd=SARTO_D(); let b=sd*sd, k=-1;
   for(let i=0;i<_npcDressQ.length;i++){ const c=_npcDressQ[i].npc.carrier; if(!c || c.isDisposed()){ k=i; break; } if(!c.isEnabled()) continue; const q=c.getAbsolutePosition(), dx=q.x-p.x, dz=q.z-p.z, d=dx*dx+dz*dz; if(d<b){ b=d; k=i; } }
   if(k<0){ _sartoT=now; return false; } if(k>0) _npcDressQ.unshift(_npcDressQ.splice(k,1)[0]); return true; }
+/* 26 dic (Giacomo, PC: «la citta' sembrava piu' lenta appena aperto il gioco»): sui PC il sarto prendeva fino a 8 ms a ogni fotogramma, in ordine di nascita: per i primi 25 s
+   ogni fotogramma costava il doppio, con decine di scatti. Ora (a) finche' c'e' da scrivere il codice lavora a pieno ritmo: li' nessuno se ne accorge; (b) mentre si gioca un
+   passo per fotogramma, prima i vicini, e finita una persona riposa in proporzione al costo: otto volte per chi e' entro 60 m, sedici per i lontani. */
+function _attesaCodice(){ return !started || (typeof loginPending!=="undefined" && loginPending); }
+function _sartoPC(){ const now=performance.now(); if(now<_sartoP) return false; if(_npcDressQ[0].step>0) return true; const p=player.position; let b=1e18, k=0;
+  for(let i=0;i<_npcDressQ.length;i++){ const c=_npcDressQ[i].npc.carrier; if(!c || c.isDisposed()){ k=i; b=0; break; } const q=c.getAbsolutePosition(), d=(q.x-p.x)*(q.x-p.x)+(q.z-p.z)*(q.z-p.z)+(c.isEnabled()?0:1e5); if(d<b){ b=d; k=i; } }
+  _sartoLon=b>3600; if(k>0) _npcDressQ.unshift(_npcDressQ.splice(k,1)[0]); return true; }
+let _sartoLon=false, _sartoC=0;
 scene.onBeforeRenderObservable.add(()=>{
-  if(!_npcDressQ.length) return;
-  if(started && FRE.lv && (AUTO.on || performance.now()<_sartoP || !_sartoVicino())) return;      /* 26 dic: mai in auto. Un passo costa 20-170 ms ed erano gli scatti mentre si sale e si guida */
-  if(started && !FRE.lv && _npcFaceQ.length && (scene.getFrameId()&1)) return;      // 23 dic: sarto e viso a fotogrammi alterni, mai tutti e due nello stesso
+  if(!_npcDressQ.length) return; const att=_attesaCodice();
+  if(!att && !FRE.lv && !_sartoPC()) return;
+  if(!att && FRE.lv && (AUTO.on || performance.now()<_sartoP || !_sartoVicino())) return;      /* 26 dic: mai in auto. Un passo costa 20-170 ms ed erano gli scatti mentre si sale e si guida */
+  if(!att && !FRE.lv && _npcFaceQ.length && (scene.getFrameId()&1)) return;      // 23 dic: sarto e viso a fotogrammi alterni, mai tutti e due nello stesso
   const t0=performance.now();
-  while(_npcDressQ.length && performance.now()-t0<(started && FRE.lv?0.5:8)){
+  while(_npcDressQ.length && performance.now()-t0<(att?(started?30:8):0.5)){
     const j=_npcDressQ[0], n=j.npc;
     if(!n.carrier || n.carrier.isDisposed() || NPCS.indexOf(n)<0){ _npcDressQ.shift(); continue; }
     const ST=j.steps||_NPC_DRESS_STEPS;
@@ -119930,7 +119945,7 @@ scene.onBeforeRenderObservable.add(()=>{
     if(++j.step>=ST.length){ _npcDressQ.shift(); _npcDressDone(n); n.__sarto=false; }
     _pgMesh.delete(n);      /* i pezzi nuovi seguono subito il taglio di chi li porta: per quasi un secondo si vedevano vestiti senza nessuno dentro */
   }
-  if(started && FRE.lv) _sartoP=performance.now()+Math.min(4000,(performance.now()-t0)*12);      /* 25 dic (tablet TCL): un passo solo puo' costare 100 ms e piu'. Dopo un passo caro si riposa dodici volte tanto: mai piu' di un decimo del tempo */
+  if(!att && !FRE.lv) { _sartoC+=performance.now()-t0; if(!_npcDressQ.length || !_npcDressQ[0].step){ _sartoP=performance.now()+Math.min(2500,_sartoC*(_sartoLon?16:8)); _sartoC=0; } } else if(!att) _sartoP=performance.now()+Math.min(4000,(performance.now()-t0)*12);      /* 25 dic (tablet TCL): un passo solo puo' costare 100 ms e piu'. Dopo un passo caro si riposa dodici volte tanto: mai piu' di un decimo del tempo */
 });
 /* ⚠️ I MATERIALI DEL GUARDAROBA SONO CONDIVISI (cache _accM/_coatM/_cutM:
    uno per colore, per tutti). Un corpo si butta con dispose(false,true),
