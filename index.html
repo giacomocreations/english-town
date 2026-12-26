@@ -28116,6 +28116,7 @@ function spkOpen(){
   if(SPK.day!==spkDay()) spkSignDraw();
   SPK.cur=spkTopic(); SPK.tries=0; SPK.noMic=false;
   spkRender();
+  try{ spaOpen(); }catch(e){ console.warn("[spk] pubblico",e); }
 }
 function spkRender(){
   const T=SPK.cur, y1=_spkYr1(), u=Gate.info(T.unit)||{ yr:1, n:0, ic:"", t:T.unit };
@@ -28204,13 +28205,88 @@ function spkResult(raw){
     +"<div style=\"margin-top:3px;font-size:12.5px;color:#475569\">"+(all?(y1?"\u{1F389} Ottimo!":"\u{1F389} Excellent!"):(y1?"Premi \u{1F3A4} Riprova quante volte vuoi: per le stelle conta il punteggio migliore di oggi.":"Press \u{1F3A4} Try again as many times as you like: your best score today counts for the stars."))
     +(best>=STAR_RULES.spkDailyCap?(y1?" Oggi hai già preso tutte le ⭐ dello Speakers' Corner.":" You've already got all today's Speakers' Corner ⭐."):"")+"</div></div>";
   const mb=document.getElementById("spk-model-box"); if(mb) mb.style.display="";
-  if(all) try{ SFX.correct(); }catch(err){}
+  if(all){ try{ SFX.correct(); }catch(err){} try{ spaClap(); }catch(err){} }
 }
+/* ===== pubblico: inizio ===== */
+/* 26 dic 2026 (Giacomo: «si radunano 5, 6, 7 a caso NPC diversi tra loro che ascoltano il tuo discorso. Se e' fatto bene, quindi
+   sono stati rispettati i criteri del discorso, fanno anche un applauso finale, col rumore, e si vedono che applaudono»).
+   · Sali sulla cassetta: 5, 6 o 7 persone sorteggiate da SPA_CAST arrivano a piedi da sud e da est (dietro la visuale) e si mettono
+     a semicerchio davanti a te. Il vestito lo decide nvPlan (id nuovo ogni volta) e i sette modelli
+     non si ripetono mai: due sulla stessa sagoma si somigliavano.
+   · Discorso con TUTTI i criteri (frac 1 in spkResult): applaudono 5-7 secondi, ognuno col suo ritmo; lo schiocco (SFX.clap) parte
+     quando le SUE mani si toccano. Se manca un criterio ascoltano e basta. Chi arriva ad applauso cominciato si unisce.
+   · Chiusa la finestra (finito l'applauso) se ne vanno e spariscono lontano da te.
+   La posa dell'applauso e' la clip «cl» delle mosse (MV): va bene per tutti i modelli, tre non hanno la loro. */
+const SPA={ L:[], n:0, clapT:0, off:0, next:0, cam:0 };
+const SPA_CAST=[ ["Harriet","npcWoman",1.66],["Owen","npcMan",1.79],["Leila","avatarW",1.63],["Stan","npcMan2",1.72],["Beth","npcWomanB",1.60],["Callum","avatar",1.74],
+  ["Mrs. Doyle","npcWoman",1.58],["Mr. Webb","npcSuit",1.80],["Zuri","avatarW",1.70],["Felix","npcMan",1.70],["Joan","npcWomanB",1.67],["Alfie","avatar",1.64] ];
+/* i posti a semicerchio (dalla cassetta), dal migliore: con 5 persone restano vuoti gli ultimi */
+const SPA_SPOTS=[[-2.45,-0.55],[-2.3,0.85],[-3.45,0.1],[-1.75,-1.85],[-3.3,-1.45],[-3.25,1.6],[-4.3,-0.75]];
+const SPA_FROM=[{ x:126.4,z:-10.5,v:[124.4,-3.2] },{ x:135.5,z:-1.0,v:[126.0,-2.4] },{ x:125.0,z:-12.5,v:[124.0,-3.4] },{ x:137,z:1.2,v:[126.0,2.3] }];
+const SPA_TO=[{ x:126.4,z:-19,v:[125.6,-3.4] },{ x:145.5,z:1.2,v:[126.2,2.4] },{ x:126.4,z:20,v:[125.8,3.4] },{ x:145.5,z:-1.4,v:[126.2,-2.6] }];
+const spaOn=()=>!!document.getElementById("spk-out");
+function spaKill(e){ const i=SPA.L.indexOf(e); if(i>=0) SPA.L.splice(i,1); e.dead=true; try{ scene.onBeforeRenderObservable.remove(e.obs); }catch(x){} try{ _mvUndo(e.A); _mvPeers.delete(e.A); }catch(x){} try{ e.n.dispose(); }catch(x){} }
+/* un percorso alla volta: per cambiare idea a meta' strada (e.go nuovo) il vecchio si chiude da solo e parte l'altro */
+function spaWalk(e,pts,st){
+  if(e.walk){ e.go=[pts,st]; return; } e.walk=true; e.st=st; e.go=null; const p=e.n.carrier.position;
+  npcWalkSeq(e.n,pts.map(q=>()=>(e.go||e.dead)?p:q),0.15,()=>{ e.walk=false; if(e.dead) return; if(e.go){ const g=e.go; spaWalk(e,g[0],g[1]); return; }
+    e.st=st==="in"?"there":"bye"; const g=e.n.anims.Idle; if(g&&st==="in") try{ g.goToFrame(g.from+Math.random()*(g.to-g.from)); }catch(x){} },
+    "town",()=>{ e.walk=false; spaKill(e); },{ speed:e.sp, people:true, detour:true, unstick:true }); }
+function spaTalk(e){ const n=e.n, g=npcGreet(n); npcTouch(n); n.metPlayer=true;
+  DialogueBox.open({ npc:n, icon:"\u{1F442}", sub:"In the audience", text:greetJoin(g.en,"I'm "+n.name+". I love listening to people at Speakers' Corner!"), italian:greetJoin(g.it,"Sono "+n.name+". Mi piace ascoltare chi parla allo Speakers' Corner!"),
+    buttons:[ { label:"❓ Ask me", cls:"primary", act:()=>openAskMenu(n,"\u{1F442}","In the audience",null) },{ label:"Leave", cls:"ghost", act:()=>{} } ] }); }
+function spaSpawn(){
+  const free=SPA_CAST.filter(c=>!SPA.L.some(e=>e.n.__model===c[1])), c=free[Math.floor(Math.random()*free.length)], k=[0,1,2,3,4,5,6].find(i=>!SPA.L.some(e=>e.k===i)); if(!c||k===undefined) return;
+  const F=SPA_FROM[SPA.off++%SPA_FROM.length], S=SPA_SPOTS[k], j=()=>(Math.random()-0.5)*0.24, e={ k, sp:1.6+Math.random()*0.3, x:SPK.x+S[0]+j(), z:SPK.z+S[1]+j(), w:0, u:Math.random(), snd:Math.floor(Math.random()*8), r:0.85+Math.random()*0.35, per:0.50+Math.random()*0.16, t0:0, t1:0 };
+  e.n=spawnNPC({ id:"spa_"+c[0].replace(/\W/g,"")+"_"+Math.floor(Math.random()*1e6), name:c[0], sub:"In the audience", area:"town", x:F.x, z:F.z, face:Math.atan2(F.v[0]-F.x,F.v[1]-F.z), model:c[1], keepModel:true, height:c[2], watch:false, radius:1.5, interact:()=>spaTalk(e) });
+  if(!e.n) return; const n=e.n; n.watch=false; n.__keepTTS=true; n.__vary=Math.floor(Math.random()*1000); _pkNoLabel(n);
+  e.A=_mvActor(); e.A.root=n.holder; _mvPeers.add(e.A);
+  SPA.L.push(e); e.obs=scene.onBeforeRenderObservable.add(()=>spaStep(e));      // dopo quello di spawnNPC, che tiene ferme le gambe
+  spaWalk(e,[{ x:F.v[0],z:F.v[1] },{ x:e.x,z:e.z }],"in"); }
+function spaStep(e){
+  const now=performance.now(), dt=Math.min(0.1,(now-(e.last||now))/1000); e.last=now; const A=e.A, c=e.n.carrier; A.L=null; if(e.dead) return;
+  if(e.st==="there"){ const y=Math.atan2(SPK.x-c.position.x,SPK.z-c.position.z); c.rotation.y+=_gymDa(c.rotation.y,y)*Math.min(1,dt*5); }
+  const on=e.st==="there" && now>=e.t0 && now<e.t1; if(!on && e.w<=0) return;
+  const R=_gymRig(e.n.holder), clip=R&&_mvClip(R,"cl"); if(!clip || !_mvBake(A,clip,6)) return;
+  e.w=Math.max(0,Math.min(1,e.w+(on?dt:-dt)/0.35)); const u0=e.u; e.u+=dt/e.per*(e.t1-now<1200?0.8:1);
+  A.L=[[clip,e.u,_gS(e.w)]]; _mvPose(A,false);
+  if(on && e.w>0.7 && Math.floor(e.u*2)!==Math.floor(u0*2)) try{ SFX.clap(e.snd,e.r,Math.min(1,(e.t1-now)/900),c.position.x,c.position.z); }catch(x){} }      // u = 0 e 0,5: le mani si toccano
+const spaWarm=e=>{ const R=_gymRig(e.n.holder), c=R&&_mvClip(R,"cl"); return !c || c.bad || _mvBake(e.A,c,4); };
+function spaOpen(){
+  SPA.n=5+Math.floor(Math.random()*3); SPA.next=performance.now()+950; SPA.clapT=0; SPA.shut=0; SPA.due=false;
+  SPA.L.filter(e=>e.st==="out"||e.st==="bye").forEach(e=>{ e.n.watch=false; spaWalk(e,[{ x:e.x,z:e.z }],"in"); });      // riapri subito: tornano indietro
+  spaCam(); }
+/* la visuale: di tre quarti alle tue spalle, col pubblico a sinistra della finestra */
+function spaCam(){
+  if(typeof POV!=="undefined" && POV.on){ camera.alpha=-player.rotation.y-Math.PI/2; camera.inertialAlphaOffset=0; return; }
+  const V=window.innerWidth<window.innerHeight, a0=camera.alpha, b0=camera.beta, r0=camera.radius, da=_gymDa(a0,V?-0.3:-0.72), b1=V?1.0:1.2, r1=V?8.5:7; let t=0, L=a0; const T0=performance.now();
+  const o=scene.onBeforeRenderObservable.add(()=>{ t=Math.min(1,(performance.now()-T0)/900); const s=_gS(t);
+    if(!spaOn() || Math.abs(camera.alpha-L)>0.2 || t>=1) scene.onBeforeRenderObservable.remove(o); if(!spaOn() || Math.abs(camera.alpha-L)>0.2) return;      // se la giri tu, comandi tu
+    camera.alpha=L=a0+da*s; camera.beta=b0+(b1-b0)*s; camera.radius=r0+(r1-r0)*s; if(typeof camWish!=="undefined") camWish=camera.radius; }); }
+/* hai finito prima che arrivassero (discorso corto, tablet lento)? L'applauso aspetta che ce ne siano almeno tre */
+function spaClap(){ const now=performance.now(); SPA.due=SPA.L.filter(e=>e.st==="there").length<3; if(SPA.due) return; SPA.clapT=now+7600;
+  SPA.L.forEach(e=>{ e.t0=now+250+Math.random()*500; e.t1=now+5600+Math.random()*1500; });
+  /* sul telefono la finestra copre il pubblico: si abbassa per la durata dell'applauso */
+  const c=document.getElementById("qm-card"); if(c && c.getBoundingClientRect().width>window.innerWidth*0.7){ c.style.transition="translate .4s"; c.style.translate="0 72%"; clearTimeout(SPA.pk); SPA.pk=setTimeout(spaPeek,4200); } }
+function spaPeek(){ clearTimeout(SPA.pk); SPA.pk=0; const c=document.getElementById("qm-card"); if(c) c.style.translate=""; }
+function spaTick(){
+  const now=performance.now(), on=spaOn();
+  if(SPA.pk && !on) spaPeek();
+  if(!SPA.L.length && !on) return;
+  if(area!=="town" || Math.hypot(player.position.x-SPK.x,player.position.z-SPK.z)>70){ SPA.L.slice().forEach(spaKill); return; }
+  if(on){ SPA.shut=0; if(SPA.due) spaClap(); if(SPA.L.length<SPA.n && now>SPA.next){ SPA.next=now+450; spaSpawn(); }
+    else { const e=SPA.L.find(q=>q.st==="there" && !q.warm); if(e) e.warm=spaWarm(e); }      // la posa si prepara mentre ascoltano, un pezzetto per fotogramma
+    if(SPA.clapT>now) SPA.L.forEach(e=>{ if(e.st==="there" && !(e.t1>now) && !(e.t0>SPA.clapT-7600)){ e.t0=now+200; e.t1=SPA.clapT-Math.random()*900; } }); }      // arrivato adesso: si unisce
+  else { SPA.due=false; if(!SPA.shut) SPA.shut=now;
+    if(now-SPA.shut>500) SPA.L.forEach((e,i)=>{ if((e.st==="there"&&!(e.t1+400>now)||e.st==="in") && !e.go && now-SPA.shut>500+i*350){ const T=SPA_TO[(e.k+i)%SPA_TO.length]; e.w=0; spaWalk(e,[{ x:T.v[0],z:T.v[1] },{ x:T.x+Math.random()-0.5,z:T.z }],"out"); } }); }
+  SPA.L.filter(e=>e.st==="bye").forEach(e=>{ const p=e.n.carrier.position; if(Math.hypot(p.x-player.position.x,p.z-player.position.z)>14) spaKill(e); }); }
+/* ===== pubblico: fine ===== */
 /* ogni fotogramma: costruzione quando la citta' c'e', cartello nuovo a
    mezzanotte, microfono spento se la finestra si chiude (anche con Esc) */
 scene.onBeforeRenderObservable.add(()=>{
   if(!SPK.built){ try{ spkBuild(); }catch(e){ console.warn("[spk] costruzione",e); SPK.built=true; } return; }
   if(SPK.busy){ const el=document.getElementById("quest-modal"); if(!el || !el.classList.contains("show")) spkStop(); }
+  try{ spaTick(); }catch(e){ if(!SPA.err){ SPA.err=1; console.warn("[spk] pubblico",e); } }
   SPK.n=(SPK.n||0)+1;
   if(SPK.n%600===0 && SPK.day!==spkDay()) try{ spkSignDraw(); }catch(e){}
 });
@@ -34158,6 +34234,7 @@ function updateNPCs(){
    comportamenti restano simmetrici anche lì. */
 function updatePlayerFacing(stopped){
   if(!stopped) return;
+  if(spaOn()){ if(!POV.on) player.rotation.y+=_gymDa(player.rotation.y,-Math.PI/2)*0.08; return; }      // 26 dic: chi parla allo Speakers' Corner guarda il pubblico, non chi gli passa accanto
   if(typeof POV!=="undefined" && POV.on) return;          // v292: in prima persona il corpo guarda dove guardi tu
   if(MV.still) return;                                    // 🤸 24 dic: seduti per terra o in un esercizio non si ruota
   if(typeof DINER!=="undefined" && DINER.seat) return;   // seduti si guarda il tavolo, non il cameriere
@@ -57872,6 +57949,20 @@ const SFX=(function(){
     og.gain.exponentialRampToValueAtTime(0.14*g0,t1+0.012); og.gain.exponentialRampToValueAtTime(0.0001,t1+0.11);
     o.connect(og); og.connect(master); o.start(t1); o.stop(t1+0.13);
   }
+  /* 👏 26 dic: UN battito di mani. Otto schiocchi diversi preparati una volta sola (piu' colpetti di rumore in pochi millesimi,
+     poi il vuoto fra i palmi che risuona); ognuno del pubblico ha il suo (k), la sua altezza (r) e il suo posto (x,z). */
+  let clapB=null;
+  function clap(k,r,v,x,z){
+    const c=ready(); if(!c) return; const g0=lvl(); if(g0<=0) return;
+    if(!clapB){ const sr=c.sampleRate, n=Math.floor(sr*0.16); clapB=[];
+      for(let q=0;q<8;q++){ const b=c.createBuffer(1,n,sr), d=b.getChannelData(0), f=850+q*130, w=2*Math.PI*f/sr, R=Math.exp(-Math.PI*f/1.6/sr), h=[0,0.003+Math.random()*0.003,0.007+Math.random()*0.005]; let y1=0,y2=0,l=0,mx=0;
+        for(let i=0;i<n;i++){ const t=i/sr; let e=0; h.forEach((a,j)=>{ if(t>=a) e+=(1-j*0.25)*Math.exp(-(t-a)/0.0035); }); e+=0.16*Math.exp(-t/0.028);
+          const u=(Math.random()*2-1)*e, y=u+2*R*Math.cos(w)*y1-R*R*y2; y2=y1; y1=y; const hp=u-l; l=u; d[i]=y*0.22+hp*0.35; mx=Math.max(mx,Math.abs(d[i])); }
+        for(let i=0;i<n;i++) d[i]/=mx; clapB.push(b); } }
+    const s=c.createBufferSource(), g=c.createGain(); s.buffer=clapB[k%8]; s.playbackRate.value=r*(0.96+Math.random()*0.08); g.gain.value=0.36*v*g0*(0.7+Math.random()*0.3);
+    let out=g; s.connect(g); if(c.createStereoPanner){ const p=c.createStereoPanner(); p.pan.value=panOf(x,z)||0; g.connect(p); out=p; } out.connect(master);
+    s.start(c.currentTime+Math.random()*0.012);
+  }
   function chew(){
     const c=ready(); if(!c) return; const g0=lvl(); if(g0<=0) return;
     const n=3+(Math.random()<0.5?1:0); let t=c.currentTime+0.05;
@@ -58046,7 +58137,7 @@ const SFX=(function(){
     if(!fryS){ const s=c.createBufferSource(), f=c.createBiquadFilter(), g=c.createGain(); s.buffer=noise; s.loop=true; f.type="bandpass"; f.Q.value=0.6; g.gain.value=0; s.connect(f); f.connect(g); g.connect(master); s.start(t,Math.random()*0.5); fryS={ s, f, g }; }
     const F=fryS; F.f.frequency.setTargetAtTime(boil?420:5200,t,0.1); F.g.gain.setTargetAtTime((boil?0.10:0.028)*v*lvl(),t,0.25); if(!v){ fryS=null; setTimeout(()=>{ try{ F.s.stop(); F.g.disconnect(); }catch(e){} },1500); } }
   return { knock, fry, drop, blip, wake, step, walked, roll, splash, carHorn, carPass, setCarPass, correct, wrong, scan, pos, panOf, fly, screech, crash, gap, ev, carSplash, trainHorn, doorBeeps, stopChime, railClack, coaster, bump,
-           shout, voiceState, sip, chew, snap, tap, tvJingle, relax, relaxTick, relaxKind,
+           shout, voiceState, sip, chew, clap, snap, tap, tvJingle, relax, relaxTick, relaxKind,
            gemChime, gemFit, thunder,
            bell, bellHear, shutter, tick, waterLevel, fountLevel, clubLevel, cricketLevel, windLevel,
            rainLevel:rainAudioLevel,
@@ -125686,10 +125777,10 @@ const FAQ_LIST=[
     q:["When is there a concert?","Quando c'è un concerto?"], go:_fqU("u2_2"),
     a:()=>["At the Beat Club, every evening from 8 to 10 p.m. You can listen, dance and sing along for stars. From 5 to 7 p.m. the band does the sound check. The Beat Club quest stops during the concert.",
       "Al Beat Club, ogni sera dalle 20 alle 22: puoi ascoltare, ballare e cantare per prendere stelle. Dalle 17 alle 19 la band prova. Durante il concerto la quest del Beat Club si ferma."] },
-  { c:"fun", k:"park parco riddle indovinello story tree oakley speakers corner parlare storia watcher gazebo",
+  { c:"fun", k:"park parco riddle indovinello story tree oakley speakers corner parlare storia pubblico applauso audience clap watcher gazebo",
     q:["What can I do in the park?","Cosa si fa al parco?"], go:()=>({ x:84, z:0 }),
-    a:()=>["Solve the riddle of the day in the gazebo, listen to Mr. Oakley's story under the big pine, sit on a bench and say what people are doing, or speak at Speakers' Corner (up to "+STAR_RULES.spkDailyCap+" ⭐ a day). There's a café too.",
-      "Risolvi l'indovinello del giorno nel gazebo, ascolta la storia di Mr. Oakley sotto il grande pino, siediti su una panchina e di' cosa fanno le persone, o parla allo Speakers' Corner (fino a "+STAR_RULES.spkDailyCap+" ⭐ al giorno). C'è anche un café."] },
+    a:()=>["Solve the riddle of the day in the gazebo, listen to Mr. Oakley's story under the big pine, sit on a bench and say what people are doing, or speak at Speakers' Corner (up to "+STAR_RULES.spkDailyCap+" ⭐ a day): 5 to 7 people come and listen, and they clap if your speech has everything it needs. There's a café too.",
+      "Risolvi l'indovinello del giorno nel gazebo, ascolta la storia di Mr. Oakley sotto il grande pino, siediti su una panchina e di' cosa fanno le persone, o parla allo Speakers' Corner (fino a "+STAR_RULES.spkDailyCap+" ⭐ al giorno): arrivano da 5 a 7 persone ad ascoltarti e, se nel discorso c'è tutto quello che serve, applaudono. C'è anche un café."] },
   { c:"fun", k:"skatepark rampe parole words dance rap cypher trick skate ollie kickflip manual grab airwalk ballare hip hop break breakdance passi moves windmill headspin moonwalk robot",
     q:["What can I do at the skatepark?","Cosa si fa allo skatepark?"], go:()=>({ x:SKATE.C.x, z:SKATE.C.z-11.5 }),
     a:()=>["Ride your skateboard through the words with the right spelling (+1 ⭐) and avoid the wrong ones (−1 ⭐). On your skateboard press "+(IS_TOUCH?"\u{1F938}":_fqK("Space"))+" for a trick and "+(IS_TOUCH?"\u{1F6F9} (on the left)":_fqK("J"))+" to choose from 10 tricks. You can also dance with the crew and join the rap challenge. Ask them in English: “Can you dance?” While you dance, press "+(IS_TOUCH?"\u{1F57A}":_fqK("J"))+" to choose from 20 moves: more stars, more moves.",
