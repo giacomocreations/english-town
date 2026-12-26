@@ -7378,7 +7378,7 @@ function playerSit(fwd,seatY,groundY,arms){
 function playerStand(){
   if(!SIT.on) return; SIT.on=false; SIT.pins=null;
   try{ accBagUp(avatarMeshes); }catch(e){}                                           // v306
-  if(SIT.prev){ try{ _applyPins(SIT.prev); }catch(e){} SIT.prev=null; }
+  if(SIT.prev){ try{ _applyPins(SIT.prev); if(_avAnimCur && _avAnimCur===avatarAnims[IDLE_ANIM]) idleSettle(); }catch(e){} SIT.prev=null; }
   if(avatarRoot && SIT.baseY!==null) avatarRoot.position.y=SIT.baseY;
   SIT.baseY=null;
 }
@@ -7725,9 +7725,17 @@ function eatRun(steps,fwd,onDone){
 function playAvatarAnim(name){
   const g=avatarAnims[name]; if(!g || _avAnimCur===g) return;
   for(const k in avatarAnims) avatarAnims[k].stop();
-  g.start(true); _avAnimCur=g;
+  g.start(true); _avAnimCur=g; _idleGo=null; if(name===IDLE_ANIM) idleSettle();
   _pinLegs=!(name==="Walk"||name==="Run");   // tutto ciò che non è camminata/corsa = gambe alla bind
 }
+/* 26 dic: la clip Idle non muove busto, collo e spalle: fermandosi restavano com'erano nell'ultimo passo, e dopo una corsa il busto
+   stava in avanti finche' non si ripartiva. In 0,3 s tornano dritti. Un osso che nel frattempo scrive qualcun altro si lascia a lui */
+let _idleRest=[], _idleGo=null;
+function idleRestSnap(){ _idleGo=null; const T=n=>new Set(((avatarAnims[n]||{}).targetedAnimations||[]).map(t=>t.target)), I=T("Idle"), W=new Set([...T("Walk"),...T("Run")]);
+  _idleRest=[...W].filter(t=>!I.has(t) && t.rotationQuaternion && /^(Torso|Chest|Neck|Shoulder\.[LR])$/.test(_boneKey(t.name))).map(t=>({ tn:t, q:t.rotationQuaternion.clone() })); }
+function idleSettle(){ _idleGo=_idleRest.length?{ n0:performance.now(), L:_idleRest.map(k=>{ const M=k.tn.__bp, c=k.tn.rotationQuaternion, f=M && c.equals(M.wq) ? M.bq : c; return { tn:k.tn, q:k.q, a:f.clone(), w:f.clone() }; }) }:null; }     // sotto un gesto (bodyPut) si parte da com'e' l'osso sotto
+function idleTick(){ const G=_idleGo; if(!G) return; let u=Math.min(1,(performance.now()-G.n0)/300); const e=u*u*(3-2*u);
+  G.L=G.L.filter(k=>{ const c=k.tn.rotationQuaternion; _bodyBack(k.tn); if(!c.equals(k.w)) return false; BABYLON.Quaternion.SlerpToRef(k.a,k.q,e,c); k.w.copyFrom(c); return true; }); if(u>=1||!G.L.length) _idleGo=null; }
 function buildAvatar(){
   /* ⚠️ Il rig non è più fisso: lo sceglie chi gioca (Look.rig()). I due GLB
      erano GIÀ dentro il file — Animated_Woman lo usano da sempre gli NPC —
@@ -7795,6 +7803,7 @@ function buildAvatar(){
     for(const a of _ALIAS[k]){ if(avatarAnims[a]){ avatarAnims[k]=avatarAnims[a]; break; } } }
   IDLE_ANIM = avatarAnims["Idle"] ? "Idle" : Object.keys(avatarAnims)[0];
   snapshotLegBind();          // cattura la bind-pose delle gambe MENTRE i bone sono ancora fermi
+  idleRestSnap();
   playAvatarAnim(IDLE_ANIM);
   // pin DOPO la valutazione degli AnimationGroup (onBeforeRender gira dopo): nelle pose "in piedi"
   // le gambe tornano alla bind-pose -> piedi simmetrici e non deformati; in Walk/Run niente pin.
@@ -7803,7 +7812,7 @@ function buildAvatar(){
      osservatore in più, e dopo cinque prove davanti allo specchio le gambe
      sarebbero state "pinnate" cinque volte per fotogramma. */
   if(!_pinHooked){ _pinHooked=true;
-    scene.onBeforeRenderObservable.add(()=>{ if(SKDANCE.on && SKDANCE.cur) _applyPins(SKDANCE.cur); else if(SIT.on && SIT.pins) _applyPins(SIT.pins); else if(_pinLegs) pinLegsToBind();
+    scene.onBeforeRenderObservable.add(()=>{ if(SKDANCE.on && SKDANCE.cur) _applyPins(SKDANCE.cur); else if(SIT.on && SIT.pins) _applyPins(SIT.pins); else if(_pinLegs){ pinLegsToBind(); idleTick(); }
       if(CARM){ if(CARM.on) carmFrame(); else if(CARM.tail) carmTail(); }      // 🚗 25 dic: salire e scendere dall'auto
       if(KC.on) kcFrame();                                                        // 🍳 26 dic: in cucina
       try{ mvApply(); }catch(e){ if(!MV.err){ MV.err=1; console.warn("[mosse]",e); } try{ mvReset(); }catch(e2){} } }); }   // 🤸 24 dic: abbassarsi, saltare…
