@@ -15419,7 +15419,7 @@ const RANGER_NAV=[
 const RANGER_TOPICS=["u0","u1","u2","u3","u4","u5","u6","u7","u8","u2_5"];
 /* bussola GENERICA: sorgente alternativa a quella delle quest open-world,
    usata dal Ranger per indicare la prossima meta. Vedi updateQuestCompass. */
-const NAV={ target:null, label:"" };
+const NAV={ target:null, label:"", via:null };
 let RANGER=null;
 const RANGER_A={ delay:45000, eps:3.0, cooldown:180000,
   last:0, ax:1e9, az:1e9, cooldownUntil:0, active:false, post:null, vis:true,
@@ -15523,6 +15523,14 @@ function rangerExempt(){
   return false;
 }
 function rangerShowWay(npc,goal){
+  if(rangerInRiver() && !RIVER.zone(goal.x,goal.z)){              // 27 dic: dal fiume ci si va coi mezzi
+    const v=rangerRideBack(), m=Math.round(Math.hypot(v.x-player.position.x,v.z-player.position.z));
+    NAV.target=new BABYLON.Vector3(goal.x,0,goal.z); NAV.label=goal.it; NAV.via=new BABYLON.Vector3(v.x,0,v.z);
+    DialogueBox.open({ npc, icon:"\u{1F9E5}", sub:"Town Ranger",
+      text:"Go to "+goal.en+". It's in the town, not here at the river. "+v.en+". It's "+m+" metres from here. Follow the compass!",
+      italian:"Prossima tappa: "+goal.ic+" "+goal.it+", in citt\u00e0. "+v.it+" (~"+m+" m): la freccia in alto ti ci porta, e quando arrivi in citt\u00e0 ti guida fino alla tappa.",
+      buttons:[{label:"\u{1F44D} OK!", cls:"primary", act:()=>{}}] });
+    return; }
   NAV.target=new BABYLON.Vector3(goal.x,0,goal.z); NAV.label=goal.it;
   const d=Math.round(Math.hypot(goal.x-player.position.x, goal.z-player.position.z));
   DialogueBox.open({ npc, icon:"\u{1F9E5}", sub:"Town Ranger",
@@ -15531,12 +15539,12 @@ function rangerShowWay(npc,goal){
     buttons:[{label:"\u{1F44D} OK!", cls:"primary", act:()=>{}}] });
 }
 function rangerTakeBack(npc){
-  const p=nearestPOI(player.position.x,player.position.z);
-  if(p){ NAV.target=p; NAV.label="il confine di QuestTown"; }
+  const rv=rangerInRiver(), p=rv?(q=>new BABYLON.Vector3(q.x,0,q.z))(rangerHomeGoal()):nearestPOI(player.position.x,player.position.z);
+  if(p){ NAV.target=p; NAV.label=rv?"Riverside":"il confine di QuestTown"; }
   const d=p?Math.round(Math.hypot(p.x-player.position.x,p.z-player.position.z)):0;
   DialogueBox.open({ npc, icon:"\u{1F9E5}", sub:"Town Ranger",
-    text:"The town is about "+d+" metres this way. Just follow the compass!",
-    italian:"QuestTown \u00e8 a ~"+d+" m: segui la freccia in alto e ci torni.",
+    text:(rv?"Riverside":"The town")+" is about "+d+" metres this way. Just follow the compass!",
+    italian:(rv?"Riverside":"QuestTown")+" \u00e8 a ~"+d+" m: segui la freccia in alto e ci torni.",
     buttons:[{label:"\u{1F44D} OK!", cls:"primary", act:()=>{}}] });
 }
 /* ACCOMPAGNAMENTO — la risposta al "e se continua a girare a vuoto?".
@@ -15591,9 +15599,10 @@ function rangerEscort(goal,auto){
      PERCHE', altrimenti e' uno strattone: la battuta e' in inglese (una
      frase in piu' che si porta a casa), la spiegazione in italiano. */
   if(auto && typeof toast==="function")
-    toast("\u{1F9E5} \u00abCome with me!\u00bb \u2014 il Ranger ti riporta in citt\u00e0.");
+    toast("\u{1F9E5} \u00abCome with me!\u00bb \u2014 il Ranger ti riporta "+(goal.id==="__river"?"a Riverside.":"in citt\u00e0."));
   _fade(true);
   setTimeout(()=>{
+    if(rangerInRiver() && !RIVER.zone(spot.x,spot.z)) rangerCarsHome();
     player.position.copyFrom(spot); player.position.y=0;
     if(typeof moveTarget!=="undefined") moveTarget=null;
     if(typeof pendingInteract!=="undefined") pendingInteract=null;
@@ -15613,6 +15622,7 @@ function rangerEscort(goal,auto){
    senza scorta, che e' proprio il ragazzo che gira di piu'. Qui si rientra al
    confine piu' vicino: non e' una quest, ma e' la citta'. */
 function rangerHomeGoal(){
+  if(rangerInRiver() && RIVER.zone_){ const q=RIVER.zone_.W(0,50); return { id:"__river", ic:"\u{1F30A}", en:"the Riverside", it:"Riverside", x:q.x, z:q.z }; }
   const p=(typeof nearestPOI==="function")?nearestPOI(player.position.x,player.position.z):null;
   if(!p) return null;
   return { id:"__back", ic:"\u{1F6A7}", en:"the town", it:"la citt\u00e0", x:p.x, z:p.z };
@@ -15632,12 +15642,13 @@ function talkToRanger(npc,hailed){
   }
   const metB=npcMet(npc);
   const g=npcGreet(npc); npcTouch(npc); npc.metPlayer=true;
-  const oob=(RANGER_A.mode==="oob") || (typeof oobDist==="function" && oobDist(player.position.x,player.position.z)>0);
+  const rv=rangerInRiver() && !!RIVER.zone_;
+  const oob=(RANGER_A.mode==="oob") || (typeof oobDist==="function" && oobDist(player.position.x,player.position.z)>0) || (rv && rangerRvOob(player.position.x,player.position.z)>0);
   const goal=rangerNextGoal();
   /* SECONDO intervento fuori-perimetro: niente domande, accompagna.
      Solo se e' stato LUI a raggiungerti (hailed): se sei tu a premere E su
      di lui non e' giusto che il gioco decida al posto tuo. */
-  const dest=goal||rangerHomeGoal();
+  const dest=(rv?null:goal)||rangerHomeGoal();         // uscito da Riverside: si torna a Riverside
   if(oob && dest && hailed && (RANGER_ESCORT_AUTO || (RANGER_A.oobSeen||0)>=1)){
     RANGER_A.oobSeen=0; rangerEscort(dest,true); return;
   }
@@ -15694,12 +15705,12 @@ function talkToRanger(npc,hailed){
   ch.push({ label:"\u{1F642} No, thanks", act:()=>{} });
   /* SECONDO rifiuto: il Ranger non insiste con le stesse parole, offre il
      passaggio come prima scelta (o accompagna subito se AUTO). */
-  const en = oob ? "Hey! You're outside the town. It's easy to get lost out here!"
+  const en = oob ? rv ? "Hey! You're outside the Riverside. You can't walk along the road: it's dangerous!" : "Hey! You're outside the town. It's easy to get lost out here!"
            : goal ? (metB ? (hailed ? "Do you need some help?" : "How can I help you?")
                     : (hailed ? "Hello! Are you lost? I'm the Town Ranger."
                               : "Hello! I'm the Town Ranger. How can I help you?"))
                   : "Hello! You know this town better than me now \u2014 well done!";
-  const it = oob ? "Sei uscito dai confini di QuestTown: il Ranger \u00e8 venuto a riportarti dentro."
+  const it = oob ? rv ? "Sei uscito da Riverside e di l\u00ec c'\u00e8 l'autostrada: il Ranger \u00e8 venuto a riportarti indietro." : "Sei uscito dai confini di QuestTown: il Ranger \u00e8 venuto a riportarti dentro."
            : goal ? (metB ? "Il Ranger ti ha gi\u00e0 conosciuto: ti chiede solo se ti serve aiuto."
                     : (hailed ? "Sei fermo da un po': il Ranger \u00e8 venuto a darti una mano."
                               : "Il Ranger della citt\u00e0 pu\u00f2 indicarti la strada."))
@@ -15722,9 +15733,10 @@ function rangerTakeToQuest(goal){
     if(typeof moveTarget!=="undefined") moveTarget=null;
     if(typeof pendingInteract!=="undefined") pendingInteract=null;
     NAV.target=null; NAV.label="";
+    const wasRv=rangerInRiver();
     try{ tryEnterUnit(U); }catch(e){ console.warn("[ranger]",e); }
     setTimeout(()=>_fade(false),150);
-    if(area===U.area) toast("\u{1F9E5} The Ranger took you into "+goal.en+".");
+    if(area===U.area){ if(wasRv) rangerCarsHome(); toast("\u{1F9E5} The Ranger took you into "+goal.en+"."); }
     else rangerEscort(goal,false);                    // non si e' potuto entrare (gate, orario): almeno davanti alla porta
   },370);
 }
@@ -15878,10 +15890,18 @@ function startRangerAssist(){
   if(odOn()) return;                    // v646 (Giacomo: «disabilita il Town Ranger durante l'Open Day»)
   if(bbOn()) return;                    // in gara di break non interrompe
   if(!RANGER || RANGER_A.active) return;
-  RANGER_A.active=true;
   const d=Math.hypot(player.position.x-RANGER.carrier.position.x,
                      player.position.z-RANGER.carrier.position.z);
-  if(d>28){ const sp=rangerApproachSpot();
+  const rv=rangerInRiver(), oob=(RANGER_A.mode==="oob"); let run=oob;
+  /* 27 dic, al fiume: se lo stai gia' vedendo entro 80 m parte da dov'e' (di corsa se e' lontano), non sparisce per
+     ricomparire; se in questo momento si vedrebbe comparire dovunque, si riprova fra poco */
+  if(rv && d>28){
+    if(RANGER_A.vis && d<80 && _siVede(RANGER.carrier.position,80)) run=run||d>35;
+    else { const sp=rangerRiverSpot();
+      if(!sp){ const now=performance.now(); RANGER_A.mode="idle"; RANGER_A.last=now-RANGER_A.delay+5000; RANGER_A.oobUntil=Math.max(RANGER_A.oobUntil,now+5000); return; }
+      RANGER.carrier.position.copyFrom(sp); RANGER_A.post=null; } }
+  RANGER_A.active=true;
+  if(!rv && d>28){ const sp=rangerApproachSpot();
     if(sp){ RANGER.carrier.position.copyFrom(sp); RANGER_A.post=null; } }
   RANGER.holder.setEnabled(true); RANGER_A.vis=true;
   /* l'attesa diventa LEGGIBILE: senza avviso il giocatore resta 16 s senza
@@ -15891,9 +15911,10 @@ function startRangerAssist(){
      Bersaglio LIVE: se il giocatore si sposta, il Ranger lo insegue. */
   /* fuori citta' accorre DI CORSA: a passo di passeggio, a 22 m, sarebbero
      16 s di attesa in mezzo al nulla. Di corsa sono ~7 s. */
-  const oob=(RANGER_A.mode==="oob");
-  rangerWalk([()=>player.position],2.3,openRangerDialog,"town",rangerRelease,
-    oob?{speed:3.1,anim:"Run"}:null);
+  /* 27 dic: se intanto sali su un mezzo (o, al fiume, cominci a fare qualcosa) lascia perdere: prima ti rincorreva */
+  const stop=()=>rangerRiding() || rangerInRiver()!==rv || (rv && rangerRiverBusy());
+  rangerWalk([()=>player.position],2.3,openRangerDialog,"town",()=>{ rangerRelease(); if(stop()) RANGER_A.cooldownUntil=performance.now()+20000; },
+    run?{speed:3.1,anim:"Run",stop}:{stop});
 }
 /* =====================================================================
    IL SINDACO (MD sez. 4.2) — consegna la Citizen Card e introduce la
@@ -20937,19 +20958,98 @@ function nearestPOI(x,z){
     const q=Math.hypot(x-p[0],z-p[1]); if(q<bd){ bd=q; best=p; } }
   return best?new BABYLON.Vector3(best[0],0,best[1]):null;
 }
+/* =====================================================================
+   IL RANGER AL FIUME (27 dic 2026, Giacomo: «townranger non appare al fiume, deve arrivare con le stesse regole della
+   citta'»). Le regole sono quelle di sopra: fermo entro 3 m per 45 s senza far niente = arriva; la seconda volta ti porta
+   alla quest; fuori dai confini (la strada e i prati oltre il parcheggio) avvisa, poi arriva di corsa. Di diverso:
+   · chi e' in fila, in viaggio, in palestra, all'orto, su una sdraio, mangia, balla o usa il telefono sta giocando
+     (rangerRiverBusy): non viene, e se era gia' partito si ferma;
+   · non compare mai dove lo si vede comparire (rangerRiverSpot, _siVede);
+   · le quest sono in citta': la freccia porta all'auto, al treno o al bus (NAV.via) e in citta' prosegue da sola.
+   Misure nel riferimento del fiume: a = di lato, b = verso l'acqua. */
+const RANGER_RV={ POSTS:[["rv_mid",-4,60],["rv_west",-120,60],["rv_east",190,59.5]], posts:null, A0:-300, A1:264, B0:-60 };
+function rangerInRiver(){ try{ return area==="town" && RIVER.zone(player.position.x,player.position.z); }catch(e){ return false; } }
+function rangerPosts(rv){ if(!rv) return RANGER_POSTS; const Z=RIVER.zone_; if(!Z) return [];
+  return RANGER_RV.posts||(RANGER_RV.posts=RANGER_RV.POSTS.map(q=>{ const p=Z.W(q[1],q[2]); return { id:q[0], x:p.x, y:0, z:p.z, face:Z.hE+Math.PI }; })); }
+/* metri di lato e in avanti: l'inverso di Z.W */
+function rangerRvAB(x,z){ const Z=RIVER.zone_, dx=x-Z.E[0], dz=z-Z.E[1], c=Math.cos(Z.hE), s=Math.sin(Z.hE); return [dx*c-dz*s, dx*s+dz*c]; }
+/* quanto si e' fuori da Riverside, in celle da 10 m come oobDist (una di tolleranza). In viaggio non vale */
+function rangerRvOob(x,z){ if(!RIVER.zone_) return 0; const q=rangerRvAB(x,z), L=RANGER_RV;
+  return Math.max(0,Math.ceil(Math.max(L.B0-q[1],L.A0-q[0],q[0]-L.A1)/10)-1); }
+function rangerRiding(){ try{ return !!(AUTO.on || AUTO_CALL.phase || BUS.ride || TRN.ride || RVA.ride || RIVER.on); }catch(e){ return false; } }
+function rangerRiverBusy(){ const T=f=>{ try{ return !!f(); }catch(e){ return false; } }, P=player.position;
+  const at=(p,r)=>!!p && Math.hypot(P.x-p.x,P.z-p.z)<r, W=(a,b)=>RIVER.zone_.W(a,b);
+  return T(()=>fitBusy()) || T(()=>BSIT.b) || T(()=>ORT.run) || T(()=>QFI.me||VST.me||BM.next||RC.next) || T(()=>HF.on||EAT.busy)
+    || T(()=>PDANCE.on||SKDANCE.on||MV.me.want) || T(()=>(PHN.on&&PHN.st==="use")||PHN.ring||PHN.call) || T(()=>mapOpen||diaryOpen)
+    /* col biglietto in mano vicino alla sua giostra */
+    || T(()=>RVA.tk.wheel&&at(W(154,50),25)) || T(()=>RVA.tk.boat&&at(W(-102,94),25)) || T(()=>RVA.tk.coast&&at(W(119.5,54),25)) || T(()=>RVA.tk.bump&&at(W(182,50),25))
+    /* aspetta il bus sotto la pensilina o il treno sul binario */
+    || T(()=>at(W(17.5,39),9)) || T(()=>{ const q=rangerRvAB(P.x,P.z); return Math.abs(q[0]-(TRN.O+4.6))<4.5 && q[1]>0 && q[1]<61; }); }
+/* da dove arriva: 24 m circa, su un prato o un marciapiede che in quel momento non si sta guardando, con la strada libera fino a te */
+function rangerRiverSpot(){
+  const P=player.position, c=camera.globalPosition, back=Math.atan2(c.x-P.x,c.z-P.z), me=rangerRvAB(P.x,P.z), out=rangerRvOob(P.x,P.z)>0; let tries=0;
+  for(const dist of [24,28,20,34,42]) for(const off of [0,25,-25,50,-50,75,-75,100,-100,130,-130,160,-160]){
+    const a=back+off*Math.PI/180, x=P.x+Math.sin(a)*dist, z=P.z+Math.cos(a)*dist;
+    if(blocked(x,z)||blocked(x+0.7,z)||blocked(x-0.7,z)||blocked(x,z+0.7)||blocked(x,z-0.7)) continue;
+    const b=rangerRvAB(x,z)[1]; if(b<38 && me[1]>=38) continue;                          // non attraversa il parcheggio se non serve
+    let y=_rangerGroundY(x,z); if(y===null){ if(!out || b>=RANGER_RV.B0) continue; y=0; }   // oltre il prato di Riverside il suolo non e' segnato: e' a 0
+    if(_siVede({ x, y, z },150)) continue;
+    if(NPCS.some(n=>n!==RANGER && n.area==="town" && n.carrier && Math.hypot(n.carrier.position.x-x,n.carrier.position.z-z)<1)) continue;
+    if(++tries>4) return null; if(!rangerPlan({ x, z },P)) continue;
+    return new BABYLON.Vector3(x,y,z); }
+  return null; }
+/* chi torna in citta' col Ranger non lascia la sua auto al fiume: la ritrova al suo posto */
+function rangerCarsHome(){ for(const id in AUTO_FLEET){ try{ const F=AUTO_FLEET[id]; if(!F.spot || !RIVER.zone(F.spot.x,F.spot.z)) continue;
+    F.spot=null; const r=F.car&&F.car.root; if(r){ r.position.set(F.home.x,RIVER.y0,F.home.z); r.rotation.y=Math.PI+TRAFFIC_YAW; } }catch(e){ console.warn("[ranger] auto",e); } } }
+/* come si torna in citta' da qui: la propria auto se e' al fiume, se no il piu' vicino fra treno e bus */
+function rangerRideBack(){ const P=player.position, W=RIVER.zone_.W, L=[];
+  try{ if(_rvAtRiver()){ const s=tlAutoSpot(), n=tlAutoName(); return { x:s.x, z:s.z, en:"Take "+n+" back to town", it:"Riprendi "+n }; } }catch(e){}
+  const add=(p,en,it)=>L.push({ x:p.x, z:p.z, en, it, d:Math.hypot(p.x-P.x,p.z-P.z) });
+  add(W(17.5,38.6),"Take the bus back to town","Prendi il bus R1"); add(W(TRN.O+4.65,14.5),"Take the train back to town","Prendi il treno");
+  return L.sort((a,b)=>a.d-b.d)[0]; }
+/* PERIMETRO DINAMICO — solo mentre e' fuori vista (in citta' e, coi suoi presidi, al fiume) */
+function rangerPlace(rv,d){
+  const px=player.position.x, pz=player.position.z, R=rv?RV_GENTE(PED_CULL):PED_CULL;
+  if(RANGER_A.active || d<=R) return;
+  let best=null, bd=Infinity;
+  for(const p of rangerPosts(rv)){
+    const q=Math.hypot(px-p.x,pz-p.z); if(q>=bd) continue;
+    /* NIENTE POP-IN. Che il Ranger sia invisibile PRIMA di spostarsi non
+       basta: il presidio di DESTINAZIONE puo' essere a due passi dal
+       giocatore (uscendo di casa, il presidio Old Town dista ~10 m) e lui
+       si materializzerebbe sotto il naso. Il presidio scelto dev'essere
+       quindi o oltre il culling (ci compare gia' invisibile) o comunque
+       lontano E fuori dal cono visivo frontale. */
+    let ok=(q>R);
+    if(!ok && q>22){
+      if(rv) ok=!_siVede(p,R);
+      else { let rel=Math.atan2(p.x-px,p.z-pz)-player.rotation.y;
+        while(rel>Math.PI) rel-=2*Math.PI; while(rel<-Math.PI) rel+=2*Math.PI;
+        ok=(Math.abs(rel)>1.31); }          // ~75 gradi: il giocatore non guarda li'
+    }
+    if(ok){ bd=q; best=p; }
+  }
+  if(best && best!==RANGER_A.post){ RANGER_A.post=best;
+    RANGER.carrier.position.set(best.x,_pedGroundY(best.x,best.z),best.z);
+    RANGER.carrier.rotation.y=RANGER.baseYaw=(best.face!=null?best.face:Math.PI); }
+}
 function updateRanger(){
   if(!RANGER || !RANGER.carrier) return;
   const now=performance.now(), px=player.position.x, pz=player.position.z;
   const d=Math.hypot(px-RANGER.carrier.position.x, pz-RANGER.carrier.position.z);
-  const vis=(area==="town") && d<PED_CULL;
+  const rv=rangerInRiver();
+  const vis=(area==="town") && d<(rv?RV_GENTE(PED_CULL):PED_CULL);
   if(vis!==RANGER_A.vis){ RANGER_A.vis=vis; RANGER.holder.setEnabled(vis); }
   if(!RANGER_A.active){          // anim/pin solo fuori dall'intervento
     if(vis && !RANGER.cur){ RANGER.__noPin=false; RANGER.play("Idle"); }
     else if(!vis && RANGER.cur){ RANGER.cur.stop(); RANGER.cur=null; RANGER.__noPin=true; }
   }
   if(area!=="town"){ RANGER_A.last=now; return; }
-  if(typeof RIVER!=="undefined" && RIVER.zone(px,pz)){ RANGER_A.last=now; RANGER_A.outSince=0;   // v660: al fiume niente richiami
-    if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; } return; }      // 19 dic: e niente bussola «Ranger» rimasta dalla citta'
+  /* 27 dic: al fiume vale tutto il resto (vedi IL RANGER AL FIUME); la bussola «confine» rimasta dalla citta' si spegne */
+  if(rv){ if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; }
+    if(!RIVER.zone_){ RANGER_A.last=now; return; }
+    rangerPlace(true,d); }                               // anche in viaggio: quando si arriva e' gia' al suo posto
+  else NAV.via=null;
   if(RVA.ride || (typeof TRN!=="undefined" && TRN.ride)){ RANGER_A.last=now; return; }                // v663: in treno si passa fuori dal confine (la galleria)
   /* 19 dic (Giacomo: «sul cellulare nel Riverside mi appariva il segnale ranger con la bussola, non aveva senso,
      non stavo bighellonando»). In auto e in bus verso il fiume si passa la galleria fuori dal confine: il richiamo
@@ -20957,29 +21057,7 @@ function updateRanger(){
      del fiume, la freccia puntava alla citta' a un chilometro. Chi viaggia (o aspetta l'auto chiamata) non bighellona. */
   try{ if(AUTO.on || (typeof BUS!=="undefined" && BUS.ride) || AUTO_CALL.phase){ RANGER_A.last=now; RANGER_A.outSince=0;
     if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; } return; } }catch(e){}
-  // PERIMETRO DINAMICO — solo mentre e' fuori vista
-  if(!RANGER_A.active && d>PED_CULL){
-    let best=null, bd=Infinity;
-    for(const p of RANGER_POSTS){
-      const q=Math.hypot(px-p.x,pz-p.z); if(q>=bd) continue;
-      /* NIENTE POP-IN. Che il Ranger sia invisibile PRIMA di spostarsi non
-         basta: il presidio di DESTINAZIONE puo' essere a due passi dal
-         giocatore (uscendo di casa, il presidio Old Town dista ~10 m) e lui
-         si materializzerebbe sotto il naso. Il presidio scelto dev'essere
-         quindi o oltre il culling (ci compare gia' invisibile) o comunque
-         lontano E fuori dal cono visivo frontale. */
-      let ok=(q>PED_CULL);
-      if(!ok && q>22){
-        let rel=Math.atan2(p.x-px,p.z-pz)-player.rotation.y;
-        while(rel>Math.PI) rel-=2*Math.PI; while(rel<-Math.PI) rel+=2*Math.PI;
-        ok=(Math.abs(rel)>1.31);          // ~75 gradi: il giocatore non guarda li'
-      }
-      if(ok){ bd=q; best=p; }
-    }
-    if(best && best!==RANGER_A.post){ RANGER_A.post=best;
-      RANGER.carrier.position.set(best.x,_pedGroundY(best.x,best.z),best.z);
-      RANGER.carrier.rotation.y=Math.PI; }
-  }
+  if(!rv) rangerPlace(false,d);
   if(RANGER_A.active) return;
   const qm=document.getElementById("quest-modal");
   if(qm && qm.classList.contains("show")){ RANGER_A.last=now; return; }
@@ -20988,7 +21066,7 @@ function updateRanger(){
      il problema non e' l'immobilita' ma l'essersi allontanati. Due anelli:
      avviso morbido (toast + bussola verso casa) e, se insisti, il Ranger.
      Chi vuole davvero esplorare lo dice e non viene piu' disturbato. */
-  const od=oobDist(px,pz);
+  const od=rv?rangerRvOob(px,pz):oobDist(px,pz);
   /* ⚠️ RIENTRO: si azzera l'ATTESA, non il CONTATORE degli interventi.
      Il 28 ago oobSeen era passato da «rifiuti» a «interventi» proprio perche'
      bastava rientrare un attimo per azzerare tutto e l'accompagnamento non
@@ -21003,7 +21081,7 @@ function updateRanger(){
   if(od<=0){
     RANGER_A.outSince=0;
     /* 19 dic: rientrato nei confini, la freccia «torna in citta'» non serve piu' */
-    if(NAV.label==="il confine di QuestTown"){ NAV.target=null; NAV.label=""; }
+    if(NAV.label==="il confine di QuestTown" || NAV.label==="Riverside"){ NAV.target=null; NAV.label=""; }
     if(!RANGER_A.inSince) RANGER_A.inSince=now;
     if(now-RANGER_A.inSince>RANGER_OOB_FORGET) RANGER_A.oobSeen=0;
   } else {
@@ -21012,9 +21090,9 @@ function updateRanger(){
       if(!RANGER_A.outSince) RANGER_A.outSince=now;
       if(now-RANGER_A.oobWarn>45000){
         RANGER_A.oobWarn=now;
-        const p=nearestPOI(px,pz);
-        if(p){ NAV.target=p; NAV.label="il confine di QuestTown"; }
-        if(typeof toast==="function") toast("\u{1F6A7} Stai uscendo da QuestTown \u2014 segui la bussola per tornare. Il fiume \u00e8 troppo lontano a piedi: prendi Nelson 1 (\u201cTake me to the river, please\u201d), il bus o il treno.");
+        const p=rv?rangerHomeGoal():nearestPOI(px,pz);
+        if(p){ NAV.target=rv?new BABYLON.Vector3(p.x,0,p.z):p; NAV.label=rv?"Riverside":"il confine di QuestTown"; }
+        if(typeof toast==="function") toast(rv?"\u{1F6A7} Stai uscendo da Riverside: di l\u00ec c'\u00e8 solo l'autostrada. Segui la bussola per tornare al fiume.":"\u{1F6A7} Stai uscendo da QuestTown \u2014 segui la bussola per tornare. Il fiume \u00e8 troppo lontano a piedi: prendi Nelson 1 (\u201cTake me to the river, please\u201d), il bus o il treno.");
       }
       if((now-RANGER_A.outSince>15000 || od>=4) && now>RANGER_A.oobUntil){
         RANGER_A.mode="oob"; startRangerAssist(); return; }
@@ -21023,7 +21101,7 @@ function updateRanger(){
   if(Math.hypot(px-RANGER_A.ax, pz-RANGER_A.az)>RANGER_A.eps){
     RANGER_A.ax=px; RANGER_A.az=pz; RANGER_A.last=now; return; }
   if(now<RANGER_A.cooldownUntil) return;
-  if(rangerExempt()){ RANGER_A.last=now; return; }
+  if(rangerExempt() || (rv && rangerRiverBusy())){ RANGER_A.last=now; return; }
   if(now-RANGER_A.last>RANGER_A.delay) startRangerAssist();
 }
 
@@ -38165,9 +38243,9 @@ function updateQuestCompass(){
   let t=null, nav=false;
   /* v405: la meta del Ranger e' in citta': dentro un edificio non vale
      (copriva la quest dell'interno con una freccia verso la strada) */
-  let ranger=(typeof NAV!=="undefined" && NAV.target && area==="town") ? NAV.target : null;
+  let ranger=(typeof NAV!=="undefined" && NAV.target && area==="town") ? NAV.target : null, via=null;      // via (27 dic): al fiume, l'auto o la fermata per tornare
   /* 19 dic: al fiume una meta della citta' (a ~1 km) non ha senso: la bussola «Ranger» non compare */
-  try{ if(ranger && RIVER.zone(player.position.x,player.position.z) && !RIVER.zone(ranger.x,ranger.z)) ranger=null; }catch(e){}
+  try{ if(ranger && RIVER.zone(player.position.x,player.position.z) && !RIVER.zone(ranger.x,ranger.z)) ranger=via=NAV.via||null; }catch(e){}
   if(QC.get && !(ranger && (QC.get.kind==="search" || QC.get.kind==="exit"))){ try{ t=QC.get(); }catch(e){ t=null; } }
   if(!t && ranger){ t=ranger; nav=true; }
   /* v590 🍔 affamati, fuori dalle quest: la bussola porta al café/diner piu' vicino (Needs) */
@@ -38211,7 +38289,7 @@ function updateQuestCompass(){
      sono larghi e il bersaglio e' il loro centro). Quella delle quest no:
      resta finche' lo step non cambia. */
   const coda=nav && /queue/i.test(NAV.label||"");                      // 23 dic: in fondo alla fila si arriva davvero, e senza avviso
-  if(nav && dist<(coda?1:6)){ const lab=coda?"":NAV.label; NAV.target=null; NAV.label="";
+  if(nav && !(via && t===via) && dist<(coda?1:6)){ const lab=coda?"":NAV.label; NAV.target=null; NAV.label="";
     qcompass.box.classList.remove("show");
     if(!coda && typeof toast==="function") toast("\u{1F9ED} Sei arrivato" + (lab?": "+lab:"") + "!"); }
 }
@@ -43406,7 +43484,7 @@ function npcWalkSeq(npc,targets,arrive,onDone,areaName,onAbort,opts){
   const outdoor=((areaName||"shop")==="town");
   const speed=(typeof NPC_WALK_SPEED!=="undefined"&&NPC_WALK_SPEED)||opts.speed||1.35;  // override nei test headless (1 fps)
   const obs=scene.onBeforeRenderObservable.add(()=>{
-    if(area!==(areaName||"shop")){ scene.onBeforeRenderObservable.remove(obs); (onAbort||assistAbort)(); return; }
+    if(area!==(areaName||"shop") || (opts.stop && opts.stop())){ scene.onBeforeRenderObservable.remove(obs); (onAbort||assistAbort)(); return; }
     const t=targets[i](); const p=npc.carrier.position;
     let dx=t.x-p.x, dz=t.z-p.z, d=Math.hypot(dx,dz);
     const goal=(i===targets.length-1)?arrive:0.35;
@@ -127208,6 +127286,10 @@ const FAQ_LIST=[
     q:["I'm lost! Where do I go?","Mi sono perso: dove devo andare?"],
     a:()=>["Follow the compass at the bottom right: the arrow shows the way and the number is the distance. You can also open the map with "+_fqK("M")+" or ask the Town Ranger: “Where should I go?”",
       "Segui la bussola in basso a destra: la freccia indica la strada e il numero la distanza. Puoi anche aprire la mappa con "+_fqK("M")+" o chiedere al Town Ranger: «Where should I go?»."] },
+  { c:"start", k:"ranger poole town ranger fermo arriva perche why come idle confine lost fiume river",
+    q:["Why does the Town Ranger come to me?","Perché arriva il Town Ranger?"],
+    a:()=>["He comes when you stand still for a while and you aren't doing anything, or when you walk out of the town or out of Riverside. He asks if you need help. The second time, he takes you to your quest. He never comes when you are working, waiting in a queue or on a ride.",
+      "Arriva se resti fermo per un po' senza fare niente, oppure se esci a piedi dalla città o da Riverside. Ti chiede se ti serve aiuto; la seconda volta ti porta alla tua quest. Non viene mai mentre lavori, sei in fila o sei su una giostra."] },
   { c:"start", k:"occhi first person prima persona visuale camera zoom view o v",
     q:["How do I change the view?","Come cambio la visuale?"],
     a:()=>["Press "+_fqK("O")+" (or \u{1F441}️) to see through your character's eyes, and again to go back. Drag with the mouse to look around, use the wheel to zoom. The "+_fqK("↑")+" and "+_fqK("↓")+" arrows move the camera down (to look up at things) or up (to see yourself from above). "+_fqK("V")+" = the normal view. It works in the car too: drag with the mouse or your finger to look around it, while you get in and while it's moving.",
