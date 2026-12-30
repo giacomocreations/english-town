@@ -23206,13 +23206,18 @@ function apfStep(q,dt){
     if(!q.path) apfPlay(q,false); }
   let e=q.tf-q.f; while(e>APF_PI) e-=2*APF_PI; while(e<-APF_PI) e+=2*APF_PI; q.f+=e*Math.min(1,dt*7);
   if(!q.vis) return; apfPlace(q); apfTween(q,dt);
-  if(q.hold && q.bag){ const w=q.wk?1:0; q.bk+=(w-q.bk)*Math.min(1,dt*5); const P=apfBagPose(q.bag,q.bk); q.bag.position.set(P[0],P[1],P[2]); q.bag.rotation.x=P[3]; }
+  if(q.hold && q.bag){ const w=q.wk?1:0; q.bk+=(w-q.bk)*Math.min(1,dt*5); if(!q.pugno){ const P=apfBagPose(q.bag,q.bk); q.bag.position.set(P[0],P[1],P[2]); q.bag.rotation.x=P[3]; q.bag.__h.scaling.y=1; } }
   if(q.n.inter) q.n.inter.enabled=!Quest.unit && !q.tw && !q.sit; }
-/* la mano sul manico, dopo le animazioni (solo da vicino) */
-function apfHand(q){ if(!q.vis || !q.hold || !q.bag || !q.near) return; if(!q.arm){ if(q.arm===false) return; q.arm=_npcArm(q.n.holder,"R")||false; if(!q.arm) return; }
-  const c=q.n.carrier; c.computeWorldMatrix(true); q.bag.computeWorldMatrix(true); const A=q.arm, H=BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(0,q.bag.__top+0.03,q.bag.__hz),q.bag.getWorldMatrix());
-  /* sul manico ci sta il palmo, non il polso: la mano prosegue l'avambraccio, quindi il polso resta 9 cm indietro */
-  _npcArmIK(A,H); for(let i=0;i<2;i++){ const d=A.H.getAbsolutePosition().subtract(A.L.getAbsolutePosition()).normalize(); _npcArmIK(A,H.subtract(d.scale(0.09))); } }
+/* il manico nel pugno (solo da vicino), con la presa del cestino di chi gioca (basketGripPins, cornerCarry): il braccio sta giu' di fianco, o un po' indietro se la tira, e la
+   valigia si mette sotto la mano: il manico si allunga e si inclina quanto serve. Prima il braccio inseguiva il manico a mano aperta */
+function apfHand(q){ const go=q.vis&&q.hold&&q.bag&&q.near&&q.n.holder.isEnabled(); if(!go){ if(q.pugno){ q.pugno=false; if(q.pin) try{ q.pin.orig.forEach(k=>k.t.rotationQuaternion.copyFrom(k.q)); }catch(e){} } return; }
+  const V=BABYLON.Vector3, Q=BABYLON.Quaternion, root=q.n.holder, c=q.n.carrier;
+  if(q.pin===undefined){ q.pin=null; try{ const ry=c.rotation.y-NPC_FACE_OFFSET, f=new V(Math.sin(ry),0,Math.cos(ry)), a=basketGripPins(root,f,0), b=basketGripPins(root,f,0.42); if(a&&b&&a.length===b.length){ q.pin=a; q.pinT=b; const H=_polsoConDita(root,"R"), ds=H.getDescendants(false); q.fal=[]; ["Index","Middle","Ring","Pinky"].forEach(n=>[2,3].forEach(k=>{ const t=ds.find(d=>new RegExp("(^|_)"+n+k+"\\.R$").test(d.name)); if(t) q.fal.push(t); })); q.pol=H; if(q.fal.length<4) q.pin=null; } }catch(e){ console.warn("[aeroporto] presa",e); } }
+  if(!q.pin) return; q.pugno=true;
+  const k=q.bk*q.bk*(3-2*q.bk); q.pin.forEach((p,i)=>Q.SlerpToRef(p.q,q.pinT[i].q,k,p.tn.rotationQuaternion));
+  _eatChain(q.pol); const g=new V(0,0,0); q.fal.forEach(t=>g.addInPlace(_eatChain(t))); g.scaleInPlace(1/q.fal.length); c.computeWorldMatrix(true); const G=V.TransformCoordinates(g,c.getWorldMatrix().clone().invert());
+  const b=q.bag, hz=-b.__hz, T1=b.__top, R=Math.hypot(T1,hz), th=k*(Math.atan2(hz,T1)+Math.acos(Math.min(1,G.y/R))), T=(G.y-hz*Math.sin(th))/Math.cos(th), y0=b.__h.position.y;
+  b.__h.scaling.y=Math.max(0.12,(T-y0)/(T1-y0)); b.rotation.x=th; b.position.set(G.x,0,G.z-(T*Math.sin(th)-hz*Math.cos(th))); }
 
 function apfMake(){ const now=performance.now(); if(now<APF.nT || (FRE.lv && AUTO.on && AUTO.kmh>25)) return; APF.nT=now+220; const S=APF_STAFF.find(s=>!APF.S[s.k]);
   if(S){ const n=apfNpc("staff_"+S.k,S,{ x:S.x, z:S.z, y:0.078, watch:true, interact:()=>DialogueBox.open({ npc:n, icon:"\u2708\uFE0F", sub:S.s, text:S.l[0], italian:S.l[1], buttons:[{ label:"Thank you!", cls:"primary", act:()=>{} }] }) }); APF.S[S.k]=n||{ carrier:{ position:{ x:9000,z:9000 } }, play(){}, none:true }; return; }
@@ -31080,6 +31085,38 @@ function sbagFingers(on,hand){
   if(!avatarRoot || !hand) return;
   if(!SBAG.fing) SBAG.fing=_eatFingList(avatarRoot,"R",{ "2":1.15, "3":1.0 },{ "2":0.45, "3":0.35 });
   _eatCurl(SBAG.fing,hand,1); SBAG.fingOn=true; }
+/* =====================================================================
+   30 dic 2026 — GLI NPC TENGONO LE COSE COME L'AVATAR (Giacomo: «devi riprodurre esattamente quello che hai fatto
+   nell'avatar, perche' sono uguali»). Adesso il corpo e' lo stesso, quindi le prese sono le stesse funzioni e le stesse misure:
+   · busta e sacchetto: npcPresa(n) = handGripR sulla mano dell'NPC (dita chiuse sui manici, busta che pende dal pugno);
+   · carrello: pushPoseFor con i numeri di shopPushOn (vedi npcPushPose);
+   · valigia: basketGripPins, la presa del cestino (manico dentro il pugno), vedi apfHand.
+   Un oggetto nuovo in mano a un NPC va fatto cosi', mai appeso al polso.
+   ===================================================================== */
+function npcPresa(n){ const root=n.holder, G=n.__pr||(n.__pr={}), ry=n.carrier.rotation.y-NPC_FACE_OFFSET;
+  if(G.of!==root){ G.of=root; G.H=_eatHandOf(root); G.F=G.H?_eatFingList(root,"R",{ "2":1.15, "3":1.0 },{ "2":0.45, "3":0.35 }):null; const ds=G.H?G.H.getDescendants(false):[]; G.I2=ds.find(d=>/(^|_)Index2\.R$/.test(d.name))||null; G.P2=ds.find(d=>/(^|_)Pinky2\.R$/.test(d.name))||null; }
+  let yaw=ry+Math.PI/2, B=null; const p=n.carrier.getAbsolutePosition();
+  if(G.H){ _eatChain(G.H); const c=(scene.activeCamera||camera).globalPosition; if((c.x-p.x)*(c.x-p.x)+(c.z-p.z)*(c.z-p.z)<400) _eatCurl(G.F,G.H,1); B=_handBasis(G.H); }
+  if(!B) return { g:G.H?G.H.getAbsolutePosition().clone():new BABYLON.Vector3(p.x+Math.cos(ry)*0.25,p.y+0.8,p.z-Math.sin(ry)*0.25), yaw };
+  if(G.I2&&G.P2){ const a=G.I2.getAbsolutePosition().subtract(G.P2.getAbsolutePosition()); a.y=0; if(a.length()>1e-4){ if(a.x*Math.sin(ry)+a.z*Math.cos(ry)<0) a.scaleInPlace(-1); yaw=Math.atan2(a.x,a.z)+Math.PI/2; } }
+  return { g:B.c.add(B.n.scale(0.021*_palmSign(G.H))).add(B.d.scale(0.030)), yaw }; }
+/* tiene il nodo g (origine = il punto di presa) nel pugno di n; ritorna l'osservatore */
+function npcTiene(n,g,quando){ return scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed() || g.isDisposed() || (quando&&!quando())) return;
+    const on=n.holder.isEnabled(); if(g.isEnabled(false)!==on) g.setEnabled(on); if(!on) return;
+    try{ const q=npcPresa(n); g.position.copyFrom(q.g); g.rotation.set(-0.12,q.yaw,0); }catch(e){} }); }
+/* le buste, con i manici che si uniscono nel pugno: le stesse di chi gioca (sbagBuild, Needs.bagBuild, hshHands).
+   o = { W,H,D } corpo, y = bordo, z = quanto sta in fuori, mz = mezza distanza dei manici, col, cord, band/rim, spesa */
+function npcBusta(nome,o){ const V=BABYLON.Vector3, n=new BABYLON.TransformNode(nome,scene), HY=o.y, zt0=0.004, ms=[], box=(w,h,d,y,m)=>{ const b=BABYLON.MeshBuilder.CreateBox(nome+"B",{ width:w, height:h, depth:d },scene); b.material=m; b.parent=n; b.position.set(0,y,o.z); ms.push(b); };
+  box(o.W,o.H,o.D,HY-o.H/2,_accMat(o.col,0.06,o.em)); if(o.band) box(o.W+0.002,0.035,o.D+0.002,HY-o.H*0.55,_accMat(o.band,0.06)); if(o.rim) box(o.W+0.002,0.016,o.D+0.002,HY-0.008,_accMat(o.rim,0.04));
+  if(o.spesa) try{ [["milk",-0.075,-0.135,0.10,0.25],["pasta",0.0,-0.125,-0.06,-0.1],["lettuce",0.075,-0.045,0,0.6]].forEach(q=>{ const p=fdxPack(q[0],n,q[1],HY+q[2],o.z,q[4]); p.rotation.z=q[3]; p.scaling.setAll(q[0]==="lettuce"?0.8:0.88); p.getChildMeshes().forEach(m=>ms.push(m)); }); }catch(e){}
+  const X=o.hx, cord=_accMat(o.cord,0.06,o.cem); [1,-1].forEach(s=>{ const zf=o.z+s*o.mz, zt=zt0*s, P=(x,y,z)=>new V(x,y,z), k=X-0.034, L=[[X,1],[0.034+k*0.88,0.62],[0.034+k*0.45,0.30]];
+    const a=L.map(q=>P(-q[0],HY*q[1],zt+(zf-zt)*q[1])).concat([P(-0.034,-0.006,zt),P(-0.022,0,zt)]), b=a.map(p=>P(-p.x,p.y,p.z)).reverse();
+    const t=BABYLON.MeshBuilder.CreateTube(nome+"H",{ path:a.concat([P(0,0,zt)],b), radius:0.0055, tessellation:8, cap:BABYLON.Mesh.CAP_ALL },scene); t.material=cord; t.parent=n; ms.push(t); });
+  ms.forEach(m=>{ m.isPickable=false; m.__dyn=true; m.alwaysSelectAsActiveMesh=true; try{ if(typeof shadowGen!=="undefined" && shadowGen) (m.__cast=true, shadowGen.addShadowCaster(m)); }catch(e){} }); return n; }
+const BUSTE={ market:{ W:0.26,H:0.27,D:0.13,y:-0.09,z:0.10,mz:0.06,hx:0.07,col:"#f4f4ef",em:"#3a3a36",cord:"#e8e8e2",cem:"#2a2a28",band:"#3f9a45",spesa:true },
+  sua:{ W:0.26,H:0.27,D:0.13,y:-0.09,z:0.10,mz:0.06,hx:0.07,col:"#7a5c8a",cord:"#5d4569",spesa:true },
+  negozio:{ W:0.28,H:0.27,D:0.13,y:-0.09,z:0.10,mz:0.065,hx:0.075,cord:"#efe3c8" },
+  asporto:{ W:0.17,H:0.19,D:0.10,y:-0.085,z:0.05,mz:0.045,hx:0.045,col:"#bd9466",rim:"#a88259",cord:"#8c6945" } };
 /* dov'e' la presa della mano destra (g) e come e' girata (yaw): la busta del Market e quella di Home Sweet Home */
 function handGripR(){
   const ry=player.rotation.y, rx=Math.cos(ry), rz=-Math.sin(ry);
@@ -34382,11 +34419,17 @@ function npcUno(cfg,m){
      grossi braccio, avambraccio, coscia, gamba, collo. Mani, piedi e testa non cambiano.
    · Chi: nvMake sceglie dall'id (P.corpo, P.dh = centimetri in piu' o in meno); a mano con cfg.corpo ("" = normale). Mai ai ragazzi.
    ⚠️ Il sarto e il viso misurano la pelle: lavorano sul corpo normale (corpoVia) e poi si rimette (corpoMetti). Chi legge la bind inversa di un osso usi _ibVera. */
+/* 30 dic, seconda passata (Giacomo: «il collo rimane fine, i vestiti ci navigano sopra», «le mani entrano dentro i vestiti», «un rigonfiamento verso destra», «una pancia
+     enorme!»):
+     · misure piu' sobrie e senza salti fra un osso e il vicino (la pancia sporgeva 8 cm e il busto 5: faceva uno scalino); collo e polso (ma) crescono con i vestiti;
+     · da fermi il modello tiene il bacino girato di 27 gradi: la pancia usciva di fianco. _corpoSegui misura quanto bacino e cosce sono girati rispetto al torace e allarga
+       lungo il davanti VERO della persona;
+     · br = braccia piu' aperte (gradi) in Idle, Walk e Run: animazioni ricalcolate una volta per modello e corporatura (_corpoBraccia). */
 const CORPI={
-  magro:  { hips:[0.90,0.88,0],     abd:[0.86,0.86,0],     tor:[0.88,0.88,0],     che:[0.92,0.90,0],     sh:-0.012, ua:0.80, la:0.86, ul:0.84, ll:0.86, nk:0.90 },
-  robusto:{ hips:[1.22,1.33,0.026], abd:[1.25,1.36,0.028], tor:[1.19,1.24,0.018], che:[1.10,1.10,0.005], sh:0.014,  ua:1.22, la:1.12, ul:1.20, ll:1.10, nk:1.14 },
-  grosso: { hips:[1.40,1.46,0.042], abd:[1.66,1.92,0.085], tor:[1.46,1.62,0.055], che:[1.22,1.30,0.016], sh:0.034,  ua:1.50, la:1.30, ul:1.48, ll:1.26, nk:1.34 },
-  forte:  { hips:[1.04,1.04,0],     abd:[1.05,1.06,0],     tor:[1.16,1.14,0],     che:[1.22,1.16,0],     sh:0.030,  ua:1.38, la:1.24, ul:1.14, ll:1.10, nk:1.18 } };
+  magro:  { hips:[0.90,0.88,0],     abd:[0.86,0.86,0],     tor:[0.88,0.88,0],     che:[0.92,0.90,0],     sh:-0.012, ua:0.80, la:0.86, ul:0.84, ll:0.86, nk:0.90, ma:0.95, br:0 },
+  robusto:{ hips:[1.15,1.17,0.012], abd:[1.17,1.21,0.018], tor:[1.15,1.18,0.014], che:[1.09,1.10,0.005], sh:0.012,  ua:1.16, la:1.09, ul:1.15, ll:1.11, nk:1.26, ma:1.04, br:3 },
+  grosso: { hips:[1.27,1.29,0.022], abd:[1.32,1.41,0.034], tor:[1.28,1.35,0.028], che:[1.17,1.20,0.012], sh:0.024,  ua:1.30, la:1.17, ul:1.28, ll:1.21, nk:1.52, ma:1.08, br:7 },
+  forte:  { hips:[1.04,1.04,0],     abd:[1.05,1.06,0],     tor:[1.16,1.14,0],     che:[1.22,1.16,0],     sh:0.030,  ua:1.34, la:1.20, ul:1.14, ll:1.10, nk:1.34, ma:1.06, br:4 } };
 function _ibVera(b){ return b.__ib||b.getAbsoluteInverseBindMatrix(); }
 function _corpoOssa(n){ const S=new Set(); n.meshes.forEach(m=>{ if(m.skeleton) S.add(m.skeleton); }); return S; }
 function corpoVia(n){ if(!n||!n.__corpo||!n.__corpoSu) return; n.__corpoSu=false; _corpoOssa(n).forEach(sk=>{ sk.bones.forEach(b=>{ if(b.__ib) b.getAbsoluteInverseBindMatrix().copyFrom(b.__ib); }); sk.prepare(true); }); }
@@ -34398,17 +34441,44 @@ function corpoMetti(n){ let K=n&&n.__corpo&&CORPI[n.__corpo]; if(!K||n.__corpoSu
     /* nella posa a riposo del modello: x di lato, z in su, davanti = -y; u = un metro (il corpo e' alto 1,57 dal piede alla testa) */
     const P=k=>M.Invert(B[k].__ib).getTranslation(), u=(P("Head").z-P("Foot.L").z)/1.57, cx=P("Hips").x, cy=P("UpperArm.L").y;
     const put=(k,D)=>{ const b=B[k]; if(b) b.getAbsoluteInverseBindMatrix().copyFrom(M.FromArray(D).multiply(b.__ib)); };
-    const tor=(k,v)=>put(k,[v[0],0,0,0, 0,v[1],0,0, 0,0,1,0, cx*(1-v[0]),cy*(1-v[1])-v[2]*u,0,1]);
+    const G=n.__corpoG||{};      // G = di quanto (radianti) il davanti vero e' girato, visto da ogni osso
+    const tor=(k,v)=>{ const g=G[k]||0, c=Math.cos(g), d=Math.sin(g), a=v[0]*c*c+v[1]*d*d, b=(v[0]-v[1])*c*d, e=v[0]*d*d+v[1]*c*c;
+      put(k,[a,b,0,0, b,e,0,0, 0,0,1,0, cx-(cx*a+cy*b)+d*v[2]*u,cy-(cx*b+cy*e)-c*v[2]*u,0,1]); };
     tor("Body",K.hips); tor("Hips",K.hips); tor("Abdomen",K.abd); tor("Torso",K.tor); tor("Chest",K.che);
     if(B.Neck){ const p=P("Neck"), r=K.nk; put("Neck",[r,0,0,0, 0,r,0,0, 0,0,1,0, p.x*(1-r),p.y*(1-r),0,1]); }
     for(const s of ["L","R"]){ const a=P("UpperArm."+s), e=P("LowerArm."+s), h=P("UpperLeg."+s), g=P("LowerLeg."+s), so=K.sh*u*Math.sign(e.x-a.x), sy=(1+K.che[1])/2, sz=(K.ua-1)*0.35, k=-so/(e.x-a.x);
       put("Shoulder."+s,[1,0,0,0, 0,sy,0,0, 0,0,1+sz,0, so,cy*(1-sy),-a.z*sz,1]);
       put("UpperArm."+s,[1+k,0,0,0, 0,K.ua,0,0, 0,0,K.ua,0, so-k*a.x,a.y*(1-K.ua),a.z*(1-K.ua),1]);      // la spalla in fuori, il gomito dov'era
       put("LowerArm."+s,[1,0,0,0, 0,K.la,0,0, 0,0,K.la,0, 0,e.y*(1-K.la),e.z*(1-K.la),1]);
+      const w=P("Wrist."+s); put("Wrist."+s,[1,0,0,0, 0,K.ma,0,0, 0,0,K.ma,0, 0,w.y*(1-K.ma),w.z*(1-K.ma),1]);
       const kk=(h.x-cx)*(K.hips[0]-1)*0.55/(h.z-g.z);      // la coscia in fuori in alto, il ginocchio dov'era
-      put("UpperLeg."+s,[K.ul,0,0,0, 0,K.ul,0,0, kk,0,1,0, h.x*(1-K.ul)-kk*g.z,h.y*(1-K.ul),0,1]);
+      const gl=G["UpperLeg."+s]||0, kx=kk*Math.cos(gl), ky=kk*Math.sin(gl);
+      put("UpperLeg."+s,[K.ul,0,0,0, 0,K.ul,0,0, kx,ky,1,0, h.x*(1-K.ul)-kx*g.z,h.y*(1-K.ul)-ky*g.z,0,1]);
       put("LowerLeg."+s,[K.ll,0,0,0, 0,K.ll,0,0, 0,0,1,0, g.x*(1-K.ll),g.y*(1-K.ll),0,1]); }
     sk.prepare(true); }); }
+/* di quanto bacino, ventre e cosce sono girati rispetto al torace, nella posa di adesso: si riscrivono le matrici solo se e' cambiato di oltre 4 gradi */
+const _crgA=new BABYLON.Matrix(), _crgB=new BABYLON.Matrix(), _crgV=new BABYLON.Vector3(), _crgF=new BABYLON.Vector3(0,-1,0), _CRG=["Body","Hips","Abdomen","UpperLeg.L","UpperLeg.R"];
+function _corpoGira(n){ if(!n.__corpoSu) return; if(!n.__cgB){ let sk=null; _corpoOssa(n).forEach(q=>{ if(!sk) sk=q; }); if(!sk) return; const B={}; sk.bones.forEach(b=>{ B[b.name]=b; }); n.__cgB=B; }
+  const B=n.__cgB, T=B.Torso, tT=T&&T.getTransformNode(); if(!tT) return; const G=n.__corpoG||(n.__corpoG={}); let muta=false;
+  _ibVera(T).multiplyToRef(tT.computeWorldMatrix(true),_crgA);
+  for(const k of _CRG){ const b=B[k], t=b&&b.getTransformNode(); if(!t) continue; _ibVera(b).multiplyToRef(t.computeWorldMatrix(true),_crgB); _crgB.invert(); _crgA.multiplyToRef(_crgB,_crgB);
+    BABYLON.Vector3.TransformNormalToRef(_crgF,_crgB,_crgV); if(Math.hypot(_crgV.x,_crgV.y)<0.3*_crgV.length()) continue;      // piegato in due: non c'e' un davanti da leggere
+    const g=Math.atan2(_crgV.x,-_crgV.y); if(Math.abs(g-(G[k]||0))>0.07){ G[k]=g; muta=true; } }
+  if(muta){ n.__corpoSu=false; corpoMetti(n); } }
+let _crgI=0;
+scene.onBeforeRenderObservable.add(()=>{ const L=NPCS.length; if(!L) return; const p=player.position; let uno=false; if((_crgI+=1)>1e9) _crgI=0;
+  for(let k=0;k<L;k++){ const n=NPCS[(k+_crgI)%L]; if(!n.__corpoSu || n.area!==area) continue; const nuovo=n.cur!==n.__cgC; if(!nuovo&&uno) continue;
+    const c=n.carrier; if(!c || !c.isEnabled()) continue; const q=c.getAbsolutePosition(); if(Math.abs(q.x-p.x)>30||Math.abs(q.z-p.z)>30) continue;
+    if(nuovo) n.__cgC=n.cur; else uno=true; _corpoGira(n); if(uno) _crgI=(k+_crgI)%L; } });
+const _cbA=new Map();
+function _corpoBraccia(n){ const K=CORPI[n.__corpo]; if(!K||!K.br||n.__cbr) return; n.__cbr=true; const B={}; _corpoOssa(n).forEach(sk=>sk.bones.forEach(b=>{ if(!B[b.name]) B[b.name]=b; }));
+  for(const a of ["Idle","Walk","Run"]){ const g=n.anims[a]; if(!g) continue; let fatto=false;
+    g.targetedAnimations.forEach(t=>{ const m=/(^|_)UpperArm\.([LR])$/.exec(t.target&&t.target.name||""), A=t.animation; if(!m||A.targetProperty!=="rotationQuaternion"||!B["Shoulder."+m[2]]) return;
+      const id=n.__model+"|"+n.__corpo+"|"+a+"|"+m[2]; let N=_cbA.get(id);
+      if(!N){ const ax=BABYLON.Vector3.TransformNormal(_crgF,_ibVera(B["Shoulder."+m[2]])).normalize(), d=BABYLON.Quaternion.RotationAxis(ax,K.br*Math.PI/180*(m[2]==="L"?1:-1));
+        N=A.clone(); N.setKeys(A.getKeys().map(k=>Object.assign({},k,{ value:d.multiply(k.value) }))); _cbA.set(id,N); }
+      t.animation=N; fatto=true; });
+    if(fatto&&n.cur===g){ g.stop(); g.start(true); } } }
 function spawnNPC(cfg){
   cfg=cfg||{};
   cfg.model=npcUno(cfg,pickNpcModel(cfg));
@@ -34574,7 +34644,7 @@ function spawnNPC(cfg){
   /* v296: al chiuso il sole non arriva: sotto ogni NPC un'ombra morbida,
      figlia del carrier (lo segue quando cammina) */
   if(npc.area!=="town" && !cfg.noBlob){ try{ hm7Shadow(carrier,0.80,0.66,0,0,0.03,0.55).__npcCast=false; }catch(e){} }
-  npc.__corpo=cfg.corpo!=null?cfg.corpo:(nv&&nv.corpo)||""; try{ corpoMetti(npc); }catch(e){ console.warn("[corpo]",id,e); }
+  npc.__corpo=cfg.corpo!=null?cfg.corpo:(nv&&nv.corpo)||""; try{ corpoMetti(npc); _corpoBraccia(npc); }catch(e){ console.warn("[corpo]",id,e); }
   NPCS.push(npc);
   if(started) addShadowCastersFast(carrier.getChildMeshes(false));      // 23 dic: a gioco avviato si aggiungono solo le sue mesh (refreshShadowCasters scorre tutta la scena: ~28 ms a persona)
   else if(typeof refreshShadowCasters==="function") refreshShadowCasters();
@@ -41802,7 +41872,8 @@ function _polsoConDita(root,sd){
     const n=d.getDescendants(false).length; if(n>bn){ bn=n; best=d; } });
   return best;
 }
-function basketGripPins(root,f){
+function basketGripPins(root,f,bk){   // bk = quanto il braccio va indietro (la valigia tirata)
+  bk=bk||0;
   const V=BABYLON.Vector3, dn=new V(0,-1,0);
   const H=_polsoConDita(root,"R"); if(!H) return null;
   const save=[], keep=t=>{ if(!t.rotationQuaternion) t.rotationQuaternion=BABYLON.Quaternion.FromEulerVector(t.rotation); save.push({ t, q:t.rotationQuaternion.clone() }); };
@@ -41815,7 +41886,7 @@ function basketGripPins(root,f){
     arm.forEach(k=>keep(k.tn)); _applyPins(arm); _sitRefresh(root);
     const cen=root.getAbsolutePosition().clone();
     const fuori=ctx=>{ let v=ctx.pU.subtract(cen); v.y=0; v=v.subtract(f.scale(V.Dot(v,f))); return v.length()>1e-4?v.normalize():new V(0,0,0); };
-    const m=_armPose(root,arm.map(k=>k.tn),f,(o,sd,ctx)=>dn.add(fuori(ctx).scale(0.42)),(o,sd,ctx)=>dn.add(fuori(ctx).scale(0.3)).add(f.scale(0.12)));
+    const m=_armPose(root,arm.map(k=>k.tn),f,(o,sd,ctx)=>dn.add(fuori(ctx).scale(0.42)).subtract(f.scale(bk)),(o,sd,ctx)=>dn.add(fuori(ctx).scale(0.3)).add(f.scale(0.12-bk)));
     arm.forEach(k=>{ const q=m.get(k.tn); if(q) out.push({ tn:k.tn, q:q.clone() }); });
     _sitRefresh(root); }
   keep(H);
@@ -41845,7 +41916,8 @@ function basketGripPins(root,f){
     const t=ds.find(d=>new RegExp("(^|_)"+fn+k+"\\.R$").test(d.name)), c=ds.find(d=>new RegExp("(^|_)"+fn+(k+1)+"\\.R$").test(d.name));
     if(!t||!c||!ANG[k-1]) continue; keep(t); t.computeWorldMatrix(true); c.computeWorldMatrix(true);
     const p=t.getAbsolutePosition().clone(), dir=c.getAbsolutePosition().subtract(p).normalize();
-    const n=pn.subtract(dir.scale(V.Dot(pn,dir))); if(n.length()<1e-4) continue; n.normalize();   // le dita si chiudono verso il palmo
+    /* le dita si chiudono verso il palmo, sempre attorno allo stesso asse: col palmo proiettato, la seconda falange (gia' girata di 80 gradi) ripartiva all'indietro e le punte restavano aperte in giu' (30 dic) */
+    const n=V.Cross(V.Cross(hb.d,pn),dir); if(n.length()<1e-4) continue; n.normalize();
     _sitWorldRot(t,p,dir,dir.scale(Math.cos(ANG[k-1])).add(n.scale(Math.sin(ANG[k-1])))); _sitRefresh(root);
     out.push({ tn:t, q:t.rotationQuaternion.clone() }); } });
   save.forEach(k=>k.t.rotationQuaternion.copyFrom(k.q));
@@ -89405,18 +89477,12 @@ function cjTakeAway(cust){
   const n=cust.n, ids=cust.items.slice(), drinks=ids.filter(k=>CJ_DRINKS.indexOf(k)>=0), food=ids.filter(k=>CJ_DRINKS.indexOf(k)<0);
   (cust.food||[]).forEach(m=>{ try{ m.dispose(); }catch(e){} }); cust.food=[];
   if(!n || !n.holder) return;
-  const g=new BABYLON.TransformNode("cjTA",scene), H=_eatHandOf(n.holder);
-  fdxPut("cj_bag",K=>FDS.paperbag(K,{ w:0.2, h:0.26, d:0.12 }),g,{ n:"cj_n_", floor:false, pos:new BABYLON.Vector3(0,-0.055,0) });
+  const g=npcBusta("cjTA",BUSTE.asporto);
   /* 19 dic (Giacomo: «il bicchiere appare sopra la busta, non ha senso!
      diciamo che è dentro e non si vede»): i bicchieri non si disegnano */
   cust.bag=g;
   const sip=false;                                                     // 7 dic: niente sorso (il gesto non va bene con tutti i modelli)
-  /* senza l'osso della mano: al fianco destro, all'altezza della mano */
-  const side=()=>{ const P=n.carrier.position, ry=n.carrier.rotation.y-NPC_FACE_OFFSET;
-    g.position.set(P.x+Math.cos(ry)*0.3,P.y+0.8,P.z-Math.sin(ry)*0.3); };
-  cust.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed() || cust.sipHeld) return;
-    try{ if(H){ _eatChain(H); const w=H.getAbsolutePosition(); g.position.set(w.x,w.y,w.z); } else side();
-      g.rotation.set(0,n.carrier.rotation.y,0); }catch(e){ try{ side(); }catch(er){} } });
+  cust.bagObs=npcTiene(n,g,()=>!cust.sipHeld);
   if(sip) cust.sipT=setTimeout(()=>{ if(!_jobLive(cust) || !cust.bag) return;
     /* il sorso: per il gesto il bicchiere fa da «tazza» */
     cjMouth(cust,{ __held:g, __liq:null, __free:true },()=>{},()=>{}); },1800); }
@@ -90048,14 +90114,8 @@ function sqItemSpot(shop,buy){
 /* il sacchetto del negozio, in mano (come quello da asporto del caffe') */
 function sqBag(shop,e){
   const n=e.n; if(!n || !n.holder) return;
-  const M=(k,h)=>{ const m=new BABYLON.StandardMaterial("sqm_"+k,scene); m.diffuseColor=BABYLON.Color3.FromHexString(h); m.specularColor=new BABYLON.Color3(0.06,0.06,0.06); return m; };
-  const g=new BABYLON.TransformNode("sqBag",scene), H=_eatHandOf(n.holder);
-  const body=BABYLON.MeshBuilder.CreateBox("sqBagB",{ width:0.3, height:0.32, depth:0.1 },scene); body.material=M(shop,SQ_SHOPS[shop].bag); body.parent=g; body.position.y=-0.2; body.isPickable=false;
-  const h=BABYLON.MeshBuilder.CreateTorus("sqBagH",{ diameter:0.12, thickness:0.012, tessellation:16 },scene); h.material=M(shop+"h","#f2efe8"); h.parent=g; h.rotation.x=Math.PI/2; h.position.y=-0.02; h.isPickable=false;
-  e.bag=g;
-  const side=()=>{ const P=n.carrier.position, ry=n.carrier.rotation.y-NPC_FACE_OFFSET; g.position.set(P.x+Math.cos(ry)*0.3,P.y+0.8,P.z-Math.sin(ry)*0.3); };
-  e.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-    try{ if(H){ _eatChain(H); const w=H.getAbsolutePosition(); g.position.set(w.x,w.y,w.z); } else side(); g.rotation.set(0,n.carrier.rotation.y,0); }catch(er){ try{ side(); }catch(e2){} } }); }
+  const g=e.bag=npcBusta("sqBag",Object.assign({},BUSTE.negozio,{ col:SQ_SHOPS[shop].bag }));
+  e.bagObs=npcTiene(n,g); }
 /* un cliente nuovo: entra dalla porta, guarda la merce, si mette in fila */
 function sqSpawn(shop){
   const Q=SQ[shop], S=SQ_SHOPS[shop], C=sqC(shop), D=sqDoor(shop), buy=sqPick(shop); if(!buy) return; const F=inxdFrom(sqA(shop));
@@ -90327,67 +90387,9 @@ function _npcHandBone(root,sd){ let best=null, bn=-1;
   root.getDescendants(false).forEach(d=>{ if(d instanceof BABYLON.AbstractMesh || !new RegExp("(^|_)(Palm|Wrist|Hand)\\."+sd+"$").test(d.name)) return;
     const n=d.getDescendants(false).length; if(n>bn){ bn=n; best=d; } });
   return best; }
-/* il palmo vero (vertici della pelle fra il polso e le nocche): centro e fondo */
-function _npcPalm(root,H,K){
-  const lim=/MiddleHand/.test(K.name)?0.0010:0.0036;      // 25 dic: la mano nuova ha il pollice vero, che pende di lato al palmo e non va contato
-  const V=BABYLON.Vector3, w=H.getAbsolutePosition().clone(), k=K.getAbsolutePosition().clone(), ax=k.subtract(w), len=ax.length();
-  if(len<0.02) return null; ax.scaleInPlace(1/len);
-  const v=new V(); let n=0, bottom=1e9;
-  const ms=root.getChildMeshes(false).filter(m=>m.skeleton && m.isEnabled() && m.isVisible), sks=new Set(ms.map(m=>m.skeleton));
-  sks.forEach(sk=>{ try{ sk.prepare(true); }catch(e){} });
-  ms.forEach(m=>{ let pos=null; try{ m.computeWorldMatrix(true); pos=m.getPositionData(true,true); }catch(e){ pos=null; } if(!pos) return;
-    const W=m.getWorldMatrix();
-    for(let i=0;i<pos.length;i+=3){ V.TransformCoordinatesFromFloatsToRef(pos[i],pos[i+1],pos[i+2],W,v);
-      const dx=v.x-w.x, dy=v.y-w.y, dz=v.z-w.z; if(dx*dx+dy*dy+dz*dz>0.05) continue;
-      const t=dx*ax.x+dy*ax.y+dz*ax.z; if(t<0.01 || t>len+0.01) continue;
-      const px=dx-ax.x*t, py=dy-ax.y*t, pz=dz-ax.z*t; if(px*px+py*py+pz*pz>lim) continue;
-      n++; if(v.y<bottom) bottom=v.y; } });
-  return n ? { bottom, k, n } : null; }
-/* la mano sulla sbarra: manopola girata (palmo giu', pollice dentro), dita chiuse */
-function _npcGrip(root,S,f){
-  const V=BABYLON.Vector3, dn=new V(0,-1,0), out=[], want=f.add(dn.scale(0.12)).normalize();
-  _applyPins(_restPinsFor(root,/^(MiddleHand|Fingers|Index[1-4]|Middle[1-4]|Ring[1-4]|Pinky[1-4]|Thumb[1-3])\.[LR]$/)); _sitRefresh(root);
-  const keep=tn=>out.push({ tn, p:tn.position.clone(), s:tn.scaling.clone(), q:tn.rotationQuaternion.clone() });
-  ["L","R"].forEach(sd=>{ const s=S[sd]; if(!s) return; const H=s.H, g=s.g;
-    if(s.mitten){
-      let pW=H.getAbsolutePosition().clone(); const tip=s.K||g(/(^|_)Fingers\.[LR]$/);
-      if(tip){ const v=tip.getAbsolutePosition().subtract(pW); if(v.length()>0.01){ _sitWorldRot(H,pW,v,want); _sitRefresh(root); } }
-      const th=g(/(^|_)Thumb2\.[LR]$/)||g(/(^|_)Thumb1\.[LR]$/);
-      if(th && s.o){ pW=H.getAbsolutePosition().clone(); let a=th.getAbsolutePosition().subtract(pW); a=a.subtract(want.scale(V.Dot(a,want)));
-        let b=s.o.scale(-1).add(dn.scale(0.5)); b=b.subtract(want.scale(V.Dot(b,want)));
-        if(a.length()>1e-3 && b.length()>1e-3){ _sitWorldRot(H,pW,a,b); _sitRefresh(root); } } }
-    if(H.rotationQuaternion) keep(H);
-    const curl=(B,T,ang)=>{ if(!B || !T) return; const p=B.getAbsolutePosition().clone(), v=T.getAbsolutePosition().subtract(p), L=v.length(); if(L<0.005) return; v.scaleInPlace(1/L);
-      const nn=dn.subtract(v.scale(V.Dot(dn,v))); if(nn.length()<1e-4) return; nn.normalize();
-      _sitWorldRot(B,p,v,v.scale(Math.cos(ang)).add(nn.scale(Math.sin(ang)))); _sitRefresh(root); keep(B); };
-    if(s.mitten) curl(s.K,g(/(^|_)Fingers\.[LR]$/),1.2);
-    else ["Index","Middle","Ring","Pinky"].forEach(F=>{ const b=k=>g(new RegExp("(^|_)"+F+k+"\\.[LR]$")); curl(b(2),b(3),0.95); curl(b(3),b(4),0.75); }); });
-  /* gli altri pezzi del modello (ossa omonime) copiano la stessa posa */
-  const extra=[]; _pinsOmonime(root,out).forEach(k=>{ if(!out.some(o=>o.tn===k.tn)) extra.push({ tn:k.tn, p:k.tn.position.clone(), s:k.tn.scaling.clone(), q:k.q.clone() }); });
-  return out.concat(extra); }
-function npcPushPose(root,f,cart){
-  const V=BABYLON.Vector3;
-  cart.computeWorldMatrix(true);
-  const barC=V.TransformCoordinates(new V(0,1.16,-0.52),cart.getWorldMatrix()), barTop=barC.y+0.03;
-  const base=o=>barC.add(o.scale(0.19)).subtract(f.scale(0.09)).add(new V(0,0.045,0));
-  const S={};
-  ["L","R"].forEach(sd=>{ const H=_npcHandBone(root,sd); if(!H) return;
-    const hd=H.getDescendants(false), g=re=>hd.find(d=>re.test(d.name)), mitten=!_handBasis(H);
-    S[sd]={ H, g, mitten, K:mitten ? g(/(^|_)MiddleHand\.[LR]$/) : g(/(^|_)Middle2\.[LR]$/), fix:new V(0,0,0), o:null }; });
-  let pins=null, extra=[];
-  for(let it=0; it<4; it++){
-    pins=pushPoseFor(root,f,(o,sd)=>{ const s=S[sd]; if(s) s.o=o.clone(); return base(o).add(s?s.fix:V.Zero()); });
-    if(!pins) return null;
-    _applyPins(pins); _sitRefresh(root);
-    extra=_npcGrip(root,S,f);
-    if(!S.L || !S.R || !S.L.K || !S.R.K) break;
-    let worst=0;
-    ["L","R"].forEach(sd=>{ const s=S[sd], M=_npcPalm(root,s.H,s.K); if(!M) return;
-      const ef=V.Dot(barC.subtract(M.k),f)+0.025, ey=(barTop+0.003)-M.bottom, err=f.scale(ef).add(new V(0,ey,0));
-      worst=Math.max(worst,err.length()); s.fix.addInPlace(err); if(s.fix.length()>0.2) s.fix.scaleInPlace(0.2/s.fix.length()); });
-    if(worst<0.004) break; }
-  extra.forEach(k=>{ const i=pins.findIndex(q=>q.tn===k.tn); if(i>=0) pins[i]=k; else pins.push(k); });
-  return pins; }
+function npcPushPose(root,f,cart){ const V=BABYLON.Vector3; cart.computeWorldMatrix(true);
+  const bar=V.TransformCoordinates(new V(0,1.16,-0.52),cart.getWorldMatrix());      // la maniglia, e i numeri di shopPushOn
+  return pushPoseFor(root,f,o=>bar.add(o.scale(0.19)).subtract(f.scale(0.09)).add(new V(0,0.045,0))); }
 /* le mani lasciano il carrello (le braccia tornano all'animazione; l'addome com'era) */
 function npcCartUnpin(e){ const P=e.push; if(!P) return; e.push=null;
   try{ scene.onBeforeRenderObservable.remove(P.obs); scene.onAfterAnimationsObservable.remove(P.fol); }catch(er){}
@@ -90528,19 +90530,12 @@ async function mqScanAll(e,B,ms){
 function mqBagMake(e){
   try{ (e.belt||[]).forEach(m=>m.dispose()); }catch(er){} e.belt=[];
   if(e.bag) return;
-  const M=(k,h)=>{ const m=new BABYLON.StandardMaterial("mqm_"+k,scene); m.diffuseColor=BABYLON.Color3.FromHexString(h); m.specularColor=new BABYLON.Color3(0.06,0.06,0.06); return m; };
-  const g=new BABYLON.TransformNode("mqBag",scene);
-  const body=BABYLON.MeshBuilder.CreateBox("mqBagB",{ width:0.3, height:0.34, depth:0.16 },scene); body.material=M(e.bagYes?"own":"mine",e.bagYes?"#3f8a4f":"#7a5c8a"); body.parent=g; body.position.y=-0.2; body.isPickable=false;
-  const h=BABYLON.MeshBuilder.CreateTorus("mqBagH",{ diameter:0.12, thickness:0.012, tessellation:16 },scene); h.material=M("h","#f2efe8"); h.parent=g; h.rotation.x=Math.PI/2; h.position.y=-0.02; h.isPickable=false;
-  e.bag=g;
+  const g=e.bag=npcBusta("mqBag",e.bagYes?BUSTE.market:BUSTE.sua);
   if(e.cart){ const by=(e.cart.__basket?e.cart.__basket.y:0.47); g.parent=e.cart; g.position.set(0,by+0.37,0.12); } }
 function mqBagHand(e){
   const n=e.n, g=e.bag; if(!n || !g || !n.holder) return;
   try{ g.setParent(null); }catch(er){ g.parent=null; } g.scaling.set(1,1,1); g.rotationQuaternion=null;
-  const H=_eatHandOf(n.holder);
-  const side=()=>{ const P=n.carrier.position, ry=n.carrier.rotation.y-NPC_FACE_OFFSET; g.position.set(P.x+Math.cos(ry)*0.3,P.y+0.8,P.z-Math.sin(ry)*0.3); };
-  e.bagObs=scene.onBeforeRenderObservable.add(()=>{ if(!n.carrier || n.carrier.isDisposed()) return;
-    try{ if(H){ _eatChain(H); const w=H.getAbsolutePosition(); g.position.set(w.x,w.y,w.z); } else side(); g.rotation.set(0,n.carrier.rotation.y,0); }catch(er){ try{ side(); }catch(e2){} } }); }
+  e.bagObs=npcTiene(n,g); }
 /* il servizio del primo della fila, fuori turno: lo fa Anna */
 async function mqServe(e){
   const B=mqBoss(); e.st="order"; const ok=()=>!!e.n && e.st==="order";
@@ -116232,7 +116227,7 @@ function _botSkirt(L,hex,style,topPat){
   P.forEach((p,i)=>{ if(p.y>maxY-0.10){ cx+=p.x; cz+=p.z; c++; }
     for(let k=0;k<4;k++) if(mi[4*i+k]===UL&&mw[4*i+k]>0.6){ lx+=p.x; lz+=p.z; lc++; } });
   cx/=Math.max(1,c); cz/=Math.max(1,c); lx/=Math.max(1,lc); lz/=Math.max(1,lc);
-  const la=Math.atan2(lx-cx,lz-cz), yTop=maxY-0.005, N=pl?96:48, rows=style==="long"?16:10, len=style==="long"?0.66:style==="dress"?0.42:0.36, fl=style==="long"?0.13:style==="dress"?0.24:pl?0.26:0.10;
+  const la=Math.atan2(lx-cx,lz-cz), yTop=maxY-0.005, N=pl?96:48, rows=style==="long"?16:10, len=style==="long"?0.66:style==="dress"?0.42:0.36, magra=sk.__corpo==="magro", fl=(style==="long"?0.13:style==="dress"?0.24:pl?0.26:0.10)*(magra?(style||pl?0.45:0):1);      // 30 dic (Giacomo): sulle persone magre la gonna era larga
   /* vita: per ogni spicchio il raggio vero del corpo; gli spicchi senza
      campioni prendono la media dei vicini, poi si liscia (niente tacche) */
   const raw=[]; for(let i=0;i<N;i++){ const a=i/N*Math.PI*2; let r=0;
@@ -116256,7 +116251,7 @@ function _botSkirt(L,hex,style,topPat){
     /* ⚠️ mai piu' stretta della fascia sopra: seguendo fianchi e cosce quota
        per quota veniva a bolle (visto a schermo). Cosi' scende dritta dal
        punto piu' largo, come una gonna vera. */
-    if(ROWS.length){ const up=ROWS[ROWS.length-1]; cl=cl.map((r,i)=>Math.max(r,up[i])); }
+    if(ROWS.length){ const up=ROWS[ROWS.length-1]; cl=cl.map((r,i)=>Math.max(r,magra?up[i]*0.992:up[i])); }
     ROWS.push(cl); }
   /* 24 dic: da seduti la gonna si apriva e le cosce uscivano davanti, perche' i
      pesi seguivano solo la quota. Ora ogni punto copia quelli delle gambe che
@@ -116273,7 +116268,7 @@ function _botSkirt(L,hex,style,topPat){
      presi crudi lasciavano un'ammaccatura fra le cosce */
   const RAD=[]; let GW=[];
   for(let j=0;j<=rows;j++){ const t=j/rows, R1=[], G1=[]; for(let i=0;i<N;i++){ const a=i/N*Math.PI*2;
-      const hug=Math.max(rT[i]*(j?0.94:1), ROWS[j][i]+0.014);
+      const hug=Math.max(rT[i]*(j?0.94:1), ROWS[j][i]+(magra?0.011:0.014));
       const r0=hug*(1+fl*Math.pow(t,1.2))*(pl?1+0.075*Math.min(1,t*2.2)*((i%4)/3-0.5):1+0.022*t*Math.cos(8*a));      // pieghe morbide, o a coltello
       const wp=new BABYLON.Vector3(cx+Math.sin(a)*r0, yTop-t*len, cz+Math.cos(a)*r0), side=Math.cos(a-la);
       R1.push(wp); G1.push(legW(wp,Math.max(0,Math.min(1,0.5+side*0.75)))); } RAD.push(R1); GW.push(G1); }
@@ -116391,6 +116386,8 @@ function _botTube(meshes,style,hex,skinHex){
      coscia (yCut): fianchi, sedere e davanti sono quelli del corpo. Ogni
      vertice tiene i SUOI pesi. Sotto il taglio proseguono le gambe. */
   const yCut=yCr-0.07, TH=(style==="smart"?0.007:(style==="cargo"?0.012:style==="leggings"?0.004:style==="baggy"?0.012:0.0095)), denim=/^(jeans|ripped|baggy)$/.test(style);
+  /* sotto la maglia i pantaloni stanno piu' in dentro e la fascia in vita non si fa: da fermi (bacino girato di 27 gradi) bucavano l'orlo della felpa (30 dic) */
+  let orlo=1e9; meshes.forEach(m=>{ if(!/Casual_Body/.test(m.name)||!m.skeleton||!m.isEnabled(false)) return; if(m.skeleton!==sk) _botRest(m.skeleton); const b=m.getPositionData(true,false), w=m.computeWorldMatrix(true); for(let i=0;b&&i<b.length;i+=3){ const y=V3.TransformCoordinates(new V3(b[i],b[i+1],b[i+2]),w).y; if(y<orlo) orlo=y; } });
   const shell=[];
   { const q=0.0006, key=p=>Math.round(p.x/q)+","+Math.round(p.y/q)+","+Math.round(p.z/q), NS=new Map(), tris=[];
     Ls.forEach((m,mIdx)=>{ const I=m.getIndices(), b0=SB[mIdx]; if(!I) return;
@@ -116399,7 +116396,7 @@ function _botTube(meshes,style,hex,skinHex){
       T.forEach(s=>{ const k=key(s.p), a=NS.get(k); if(a) a.addInPlace(n); else NS.set(k,n.clone()); }); });
     /* verso: le normali devono puntare fuori (dal centro del bacino) */
     let acc=0; tris.forEach(T=>T.forEach(s=>{ acc+=V3.Dot(NS.get(key(s.p)),hz(s.p.subtract(mid))); })); const sg=acc>=0?1:-1;
-    const off=s=>{ const n=NS.get(key(s.p)).clone(); n.normalize(); return { p:s.p.add(n.scale(sg*TH)), mi:s.mi, mw:s.mw, side:s.side }; };
+    const off=s=>{ const n=NS.get(key(s.p)).clone(); n.normalize(); return { p:s.p.add(n.scale(sg*(TH-(TH+0.008)*Math.max(0,Math.min(1,(s.p.y-orlo-0.012)/0.02))))), mi:s.mi, mw:s.mw, side:s.side }; };
     tris.forEach(T=>{ if(T.every(s=>s.p.y<yCut)) return;
       const R3=T.map(off), f=R3.map(r=>r.p.y-yCut);
       if(f.every(x=>x>=0)){ shell.push(R3); return; }
@@ -116542,7 +116539,7 @@ function _botTube(meshes,style,hex,skinHex){
   if(style==="plain"){
     const dk=_coatMat({ hex:_hexMul(hex,0.82), metal:false },0.05);
     legs.forEach(l=>hemBand(l,0.035,0.004,dk));                                      // risvolto all'orlo
-    if(pelvis.length>1){ const g0=pelvis[0], g1={ c:g0.c.add(new V3(0,-0.03,0)), r:g0.r }; band(g0,g1,0.003,dk); } }
+    if(pelvis.length>1&&orlo>pelvis[0].c.y-0.03){ const g0=pelvis[0], g1={ c:g0.c.add(new V3(0,-0.03,0)), r:g0.r }; band(g0,g1,0.003,dk); } }
   /* i jeans: risvolto, cuciture d'arancio lungo il fianco, cintura coi passanti, bottone e tasche */
   if(denim){ const dk=_coatMat({ hex:_hexMul(hex,0.80), metal:false },0.05,null,2), or=_coatMat({ hex:"#b8793a", metal:false },0.05);
     legs.forEach(l=>{ hemBand(l,style==="baggy"?0.05:0.026,0.004,style==="baggy"?lighter(1.25):dk); line(l.rings,l.sd>0?Math.PI/2:-Math.PI/2,0.0012,0.0013,l.list,or); });
