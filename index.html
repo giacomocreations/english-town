@@ -62288,18 +62288,32 @@ function salonChatStart(){
   step(0,"");
 }
 /* 30 dic 2026: il conto si paga AL BANCO, da Tess, non accanto alla poltrona. Alzandosi resta un conto aperto (SALON_DUE): la bussola porta alla reception,
-   il dialogo parte da solo appena si e' davanti al banco (o parlando con Tess). Chi esce senza pagare paga lo stesso, dalla carta: niente tagli gratis */
-const SALON_DUE={ B:null, t:null, say:0 };
+   il dialogo parte da solo appena si e' davanti al banco (o parlando con Tess). Chi prova a uscire viene fermato alla porta e portato al banco (salonExitBlocked). Resta l'addebito dalla carta solo per chi lascia il salone senza passare dalla porta */
+const SALON_DUE={ B:null, t:null, say:0, stop:false };
 function salonDone(){ const B=SALON_SIT.book; SALON_SIT.book=null; salonStand(false);
   if(!B) return;
   if(!moneyOff()){ try{ if(B.cut) Owned.give("cut",B.rig+":"+B.cut.id); if(B.col) Owned.give("hair",B.col.id); }catch(e){} }   // il lavoro e' fatto: il look e' tuo
   SALON_DUE.B=B; SALON_DUE.say=0; clearInterval(SALON_DUE.t); SALON_DUE.t=setInterval(salonDueTick,250); salonDueTick(); }
 function salonDueSpot(){ const C=_salonC(); return { x:C.x-2.50, z:C.z+4.48 }; }      // davanti al lettore (LEXPROPS.sDesk)
 function salonDueNav(on){ const S=salonDueSpot(), mia=NAV.label==="the reception desk"; if(on){ NAV.target=new BABYLON.Vector3(S.x,0,S.z); NAV.label="the reception desk"; } else if(mia){ NAV.target=null; NAV.label=""; } }
-function salonDueEnd(){ clearInterval(SALON_DUE.t); SALON_DUE.t=null; const B=SALON_DUE.B; SALON_DUE.B=null; salonDueNav(false); return B; }
+function salonDueEnd(){ clearInterval(SALON_DUE.t); SALON_DUE.t=null; const B=SALON_DUE.B; SALON_DUE.B=null; SALON_DUE.stop=false; salonDueNav(false); return B; }
+/* 30 dic (Giacomo: «se sta uscendo senza pagare: non puo' uscire. Gli viene detto: "E dove stai andando?"… e deve andare a pagare automaticamente»): alla porta Tess lo ferma;
+   chiusa la frase, il personaggio cammina da solo fino al lettore e parte il conto */
+function salonExitBlocked(u){
+  if(u!==UNIT_STYLE || area!==UNIT_STYLE.area || !SALON_DUE.B) return false;
+  if(SALON_DUE.stop) return true;                       // gia' fermato: sta andando al banco
+  const D=SALON_DUE.B, T=(typeof TESS!=="undefined" && TESS)||D.npc; SALON_DUE.stop=true;
+  try{ const q=T.carrier.position; T.carrier.rotation.y=Math.atan2(player.position.x-q.x,player.position.z-q.z)+NPC_FACE_OFFSET; }catch(e){}
+  DialogueBox.open({ npc:T, icon:"\u{1F6A8}", sub:"Style Salon", text:"Hey! Where are you going?! You haven't paid for your new look!",
+    italian:"Ehi! E dove stai andando?! Non hai ancora pagato il nuovo look! Si paga qui al banco.",
+    buttons:[{ label:"Oh, sorry! I'll pay now.", cls:"primary", act:()=>{} }] });
+  const t=setInterval(()=>{ if(SALON_DUE.B!==D){ clearInterval(t); return; } if(salonDueBusy()) return; clearInterval(t);      // comunque si chiuda la finestra, si va a pagare
+    const S=salonDueSpot(); salonDueNav(false); posStepTo(S,{ x:S.x, z:S.z+0.45 },()=>{ if(SALON_DUE.B===D && area===UNIT_STYLE.area) salonDuePay(); }); },150);
+  return true; }
 function salonDueTick(){ const B=SALON_DUE.B; if(!B) return salonDueEnd();
   if(area!==UNIT_STYLE.area){ salonDueEnd(); if(!moneyOff() && B.tot>0){ try{ const v=Math.min(B.tot,Wallet.balance()); if(v>0) Wallet.spend(v,"Style Salon",true); Wallet.fixCash(); }catch(e){}
       toast("\u{1F487} You left without paying! The salon took "+gbp(B.tot)+" from your card. \u00b7 Sei uscito senza pagare: il salone ha preso "+gbp(B.tot)+" dalla tua carta.",7000); } return; }
+  if(SALON_DUE.stop) return;
   const S=salonDueSpot(), d=Math.hypot(S.x-player.position.x,S.z-player.position.z), now=Date.now();
   if(d<1.3 && !SIT.on && !salonDueBusy()) return salonDuePay();
   if(now-SALON_DUE.say>12000 && !salonDueBusy()){ SALON_DUE.say=now; salonDueNav(true); toast("\u{1F4B7} Go to Tess at the reception desk and pay! \u00b7 Vai al banco della reception, da Tess, e paga.",6000); } }
@@ -67156,6 +67170,7 @@ function _buildInterior(u){ inxWrap(); INX.cur=u.area;
    non si apre: Nina ti ferma. «Sorry! I'll pay.» -> la bussola torna su di
    lei; «I'll leave it.» -> il capo torna sullo scaffale e si esce. */
 function shopExitBlocked(u){
+  if(salonExitBlocked(u)) return true;     // ✂️ 30 dic: dal salone non si esce col taglio da pagare
   if(cartExitBlocked(u)) return true;      // 🛒 12 dic: Corner Shop e Market, col cestino o il carrello
   try{ if(!u || u!==_csU()) return false;   // 👟 5b-2: anche da Mrs. Hart
     if(!(CSHOP.stage==="back" || (CSHOP.stage==="fitting" && Look.trying()))) return false;
@@ -76777,6 +76792,7 @@ function taxiBlocked(){
   return false; }
 function taxiTo(d){
   if(taxiBlocked()){ try{ closeMap(); }catch(e){} return; }
+  if(area===UNIT_STYLE.area && SALON_DUE.B){ closeMap(); salonExitBlocked(UNIT_STYLE); return; }      // ✂️ nemmeno in taxi, col taglio da pagare
   if(d.free || d.paid || moneyOff() || taxiQuestFree(d)){
     if(!d.free && !d.paid && !moneyOff()) toast("\u{1F695} Free ride to your quest! \u00b7 Corsa gratis verso la quest",3200);
     return _taxiGo(d); }
