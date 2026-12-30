@@ -8471,7 +8471,7 @@ function addShadowCastersFast(ms){ if(!shadowGen) return; const rl=shadowGen.get
 function refreshShadowCasters(){ if(!shadowGen) return;
   const rl=shadowGen.getShadowMap().renderList; rl.length=0;
   const pr=probe?probe.renderList:null; if(pr){ pr.length=0; if(skyDome) pr.push(skyDome); }
-  scene.meshes.forEach(m=>{ if(m.__occluder===true){ rl.push(m); if(pr&&probeSafe(m)) pr.push(m); }
+  scene.meshes.forEach(m=>{ if(m.__occluder===true){ if(!m.__noSun) rl.push(m); if(pr&&probeSafe(m)) pr.push(m); }   /* __noSun: guscio della hall dell'aeroporto, il sole ci passa (vedi buildAirport) */
     if(m.__npcCast===true) rl.push(m);
     /* v496: solo ombra (zucche, lavagnette dei negozi): NON __occluder, che
        vuol dire anche «si dissolve fra camera e avatar» e «entra nella sonda» */
@@ -8874,7 +8874,7 @@ class UniPlugin extends BABYLON.MaterialPluginBase{
   getAttributes(a){ a.push("uD","uE"); if(this.std) a.push("uS"); }
   getCustomCode(t){ const s=this.std;
     if(t==="vertex") return { CUSTOM_VERTEX_DEFINITIONS:`attribute vec4 uD; attribute vec4 uE; varying vec4 vUD; varying vec4 vUE;${s?" attribute vec4 uS; varying vec4 vUS;":""}`, CUSTOM_VERTEX_MAIN_END:`vUD=uD; vUE=uE;${s?" vUS=uS;":""}` };
-    return s?{ CUSTOM_FRAGMENT_DEFINITIONS:"varying vec4 vUD; varying vec4 vUE; varying vec4 vUS;", CUSTOM_FRAGMENT_BEFORE_LIGHTS:"diffuseColor=vUD.rgb;", "!float glossiness=vSpecularColor\\.a;\\s*vec3 specularColor=vSpecularColor\\.rgb;":"float glossiness=vUS.a*256.0;vec3 specularColor=vUS.rgb;", "!vec3 emissiveColor=vEmissiveColor;":"vec3 emissiveColor=vUE.rgb;" }
+    return s?{ CUSTOM_FRAGMENT_DEFINITIONS:"varying vec4 vUD; varying vec4 vUE; varying vec4 vUS;", CUSTOM_FRAGMENT_BEFORE_LIGHTS:"\n#define vEmissiveColor vUE.rgb\n#define vSpecularColor vec4(vUS.rgb,vUS.a*256.0)\ndiffuseColor=vUD.rgb;" }  /* con #define: le sostituzioni "!..." qui non entravano, e i pezzi uniti perdevano la luce propria (si spegnevano a tratti) */
       :{ CUSTOM_FRAGMENT_DEFINITIONS:"varying vec4 vUD; varying vec4 vUE;", CUSTOM_FRAGMENT_BEFORE_LIGHTS:"surfaceAlbedo=vUD.rgb;", "!reflectivityBlock\\(\\s*vReflectivityColor":"reflectivityBlock(vec4(vReflectivityColor.r,vUE.a,vReflectivityColor.b,vReflectivityColor.a)", "!vec3 finalEmissive=vEmissiveColor;":"vec3 finalEmissive=vUE.rgb;" }; } }
 /* il materiale unico: come quello del primo pezzo (luci, nebbia, riflessi), ma bianco e a due facce */
 function _uniMat(mt){ const k=mt.albedoColor?"pbr":"std"; if(UNI.mat[k]) return UNI.mat[k]; const x=mt.albedoColor?new BABYLON.PBRMaterial("etUniPbr",scene):new BABYLON.StandardMaterial("etUniStd",scene);
@@ -21399,7 +21399,7 @@ function buildProps(){
   [[-18,HS_TREE],[18,HS_TREE],[-44,HS_TREE],[44,HS_TREE],[-63.5,HS_TREE],[66,8],          // v552: HS_TREE dove la strada e' larga (v553: anche a -63,5)
    [-18,-HS_TREE],[18,-HS_TREE],[-44,-HS_TREE],[44,-HS_TREE],[-63.5,-HS_TREE],[66,-8],
    [-15,-27],[15,-27],[-40,-27],[40,-27],[-58,-27],[58,-27]]
-   .forEach(p=>tree(p[0],p[1],true));
+   .forEach(p=>tree(p[0],p[1],p[0]>=56?0.20:true));   // da x 56 c'e' gia' la promenade del parco, a 0,20: la fioriera finiva sotto le lastre (30 dic)
 
   // ---- LAMPIONI extra per estendere l'illuminazione serale
   /* v552 (Giacomo: «ci sono lampioni proprio sul bordo»): stavano a z ±5,6,
@@ -21875,7 +21875,10 @@ function buildAirport(){
   hangSign("\u2193 EXIT",RX,6.9,zGates+1,5.5);
 
   // ===== v270: FIORIERE con ficus agli angoli liberi della hall =====
-  apPlanter(-25,-85); apPlanter(29,-85); apPlanter(-25,-118); apPlanter(29,-126);
+  apPlanter(-25,-85,false,0.4); apPlanter(29,-85,true,0); apPlanter(-25,-118,true,1.9); apPlanter(29,-126,false,2.6);
+
+  /* 30 dic (Giacomo: «mancano ombre npc e personaggio in aeroporto»): il pavimento riceve le ombre, e il guscio della hall non le fa (se no sarebbe tutta all'ombra del tetto): il sole entra dai lucernari */
+  scene.meshes.forEach(m=>{ if(/^(hfl|aptR|aptSk|edp|edh|edl|egl|eglr|hwb|hwg|hwt)$/.test(m.name) && m.parent===townRoot) m.__noSun=true; else if(/^(ckfloor|ckfl|tvb|tvc|tve|tvp)$/.test(m.name)) m.receiveShadows=true; });
 
   // ===== CAFFE' (lato est della sala) =====
   townCafe(RX+25,-114,0,true);
@@ -22365,16 +22368,21 @@ function apPodium(x,z){ const M=apM(), r=apNode("gtd",x,z,0);
   apDone(r,2.6,1.9,0,0,0.6);
   return r; }
 
-/* fioriera con un ficus (vaso tondo lucido, tronco, chioma a ciuffi) */
-function apPlanter(x,z){ const M=apM(), r=apNode("apPlant",x,z,0);
-  hm7Cyl(r,1.10,0.90,0.75,hm7Mat("#3a4148",0.4,50),0,0.45,0,24);
-  hm7Tor(r,1.06,0.06,M.steel,0,0.83,0,0,0,0);
-  hm7Cyl(r,0.98,0.98,0.02,hm7Mat("#4a3524",0.05,8),0,0.80,0,20);
-  hm7Cyl(r,0.10,0.14,1.3,hm7Mat("#6b4f36",0.05,8),0,1.45,0,10);
-  const L=[hm7Mat("#3f7a45",0.15,20),hm7Mat("#4f8f52",0.15,20),hm7Mat("#2f6338",0.15,20)];
-  [[0,2.25,0,0.9],[0.35,1.95,0.2,0.7],[-0.32,2.0,-0.15,0.72],[0.1,2.55,-0.2,0.6],[-0.2,1.75,0.3,0.55],[0.28,2.35,-0.3,0.55]]
-    .forEach(function(p,i){ hm7Sph(r,p[3],p[3]*0.85,p[3],L[i%3],p[0],p[1],p[2],8); });
-  apDone(r,1.6,1.6,0,0,0.7);
+/* 30 dic (Giacomo: «ancora piante dozzinali»): vasca bassa e larga con una pianta alta (ficus lirata o palma kenzia, le stesse degli altri interni) e il verde che ricade dal bordo.
+   Ingombro a terra e solido sono quelli di prima. I vasi piccoli di hdxFicus e cinPalm si buttano (T): qui il vaso e' la vasca */
+function apPlantMake(K,palma){ const T=new HdxGeo(), Q={ g:k=>/^(gloss|satin|brass)$/.test(k)?T:K.g(k) }, R=0.60, H=0.60, g=K.g("gloss"), pl=K.g("matte"), lf=K.g("leaf"), col=palma?"#353c43":"#e6e3dc";
+  g.lathe([[0,0],[R*0.80,0],[R*0.80,0],[R*0.80,0.05],[R*0.80,0.05],[R*0.84,0.05],[R*0.97,H*0.86],[R,H-0.02],[R*0.985,H],[R*0.93,H],[R*0.91,H-0.02],[R*0.90,H-0.12]],0,0,0,col,44);
+  g.lathe([[R*0.955,H*0.60],[R*0.965,H*0.605],[R*0.985,H*0.67],[R*0.972,H*0.675]],0,0,0,palma?"#b98d45":"#8d9499",44);
+  pl.surf(20,5,(u,v)=>{ const a=u*Math.PI*2, q=R*0.91*v; return [Math.cos(a)*q,H-0.055+Math.sin(u*31+v*17)*0.008*(1-v*0.6)+0.02*(1-v),Math.sin(a)*q]; },()=>{ const k=0.7+hdxRnd()*0.6; return [0.25*k,0.17*k,0.11*k]; },[0,1,0]);
+  const P={ g:k=>k==="plain"?pl:Q.g(k) }; if(palma) cinPalm(P,0,0,1.30,2.75,0); else hdxFicus(P,0,0,1.65,2.65);
+  /* ciuffi bassi tutt'attorno: foglie ad arco che passano il bordo */
+  for(let i=0;i<13;i++){ const a=i/13*Math.PI*2+hdxRnd()*0.25, r=R*(0.60+0.14*hdxRnd()), n=7, k=0.85+hdxRnd()*0.4, c0=i%3===1?[0.34,0.54,0.24]:i%3?[0.18,0.40,0.17]:[0.24,0.47,0.20];
+    for(let j=0;j<n;j++){ const ya=j/n*Math.PI*2+hdxRnd()*0.5, L=(0.17+hdxRnd()*0.09)*k, f=0.85+hdxRnd()*0.3; lf.at(Math.cos(a)*r,H-0.06,Math.sin(a)*r,ya,0,0,()=>hdxLeaf(lf,L,L*0.30,1.25-hdxRnd()*0.45,1.5+hdxRnd()*0.5,c0.map(q=>q*f),HDX_LEAF.ovata,{ nv:5, nu:2, fold:0.25 })); } }
+  /* tralci che scendono fuori dalla vasca */
+  for(let i=0;i<9;i++){ const a=i/9*Math.PI*2+0.3+hdxRnd()*0.3, dn=0.14+hdxRnd()*0.24, C=[], n=9; for(let q=0;q<=n;q++){ const t=q/n, o=R*(0.80+0.26*Math.min(1,t*2.6)), y=H-0.05+Math.sin(Math.min(1,t*2.4)*Math.PI)*0.075-Math.max(0,t-0.34)/0.66*dn; C.push([Math.cos(a+Math.sin(t*5+i)*0.05)*o,y,Math.sin(a+Math.sin(t*5+i)*0.05)*o]); }
+    pl.tube(C,0.004,"#6b8a3f",5); const yo=Math.PI/2-a; for(let q=1;q<=n;q++){ const L=0.085+hdxRnd()*0.035; lf.at(C[q][0],C[q][1],C[q][2],yo+(q%2?1:-1)*(0.6+hdxRnd()*0.5),0,(hdxRnd()-0.5)*0.5,()=>hdxLeaf(lf,L,L*0.80,q<4?0.6:-0.35,0.9,[[0.32,0.55,0.20],[0.26,0.48,0.18],[0.44,0.62,0.26]][(hdxRnd()*3)|0],HDX_LEAF.cuore,{ nv:4, nu:2, fold:0.22 })); } } }
+function apPlanter(x,z,palma,ry){ const r=apNode("apPlant",x,z,0);
+  strPut(palma?"apPalma":"apFicus",K=>apPlantMake(K,palma),r,0,0.07,0,ry||0).forEach(m=>{ m.__cast=true; });
   addSolid(x-0.65,x+0.65,z-0.65,z+0.65,"town");
   return r; }
 
@@ -61417,7 +61425,12 @@ LEXPROPS.sDesk=function(id,o){ o=o||{};
   lm.emissiveColor=new BABYLON.Color3(0.35,0.3,0.15); lm.specularColor=new BABYLON.Color3(0.4,0.35,0.2);
   const lp=BABYLON.MeshBuilder.CreatePlane("salLogoP",{width:1.3,height:0.32},scene); lp.material=lm; lp.parent=r;
   lp.position.set(0,0.62,0.335); lp.rotation.y=Math.PI; lp.__keep=true;
-  return etMergeByMat(r); };
+  etMergeByMat(r);
+  /* 30 dic (Giacomo: «il pagamento allo style salon deve essere fatto al bancone, adesso e' all'aria»): il lettore sul bordo verso il cliente, come al cinema.
+     Il nodo «posReader» lo trova posReaderNear: chi paga ci cammina davanti e la carta va sul lettore */
+  { const rd=new BABYLON.TransformNode(id+"rd",scene); rd.parent=r; rd.position.set(-0.10,1.10,0.27); rd.rotation.y=-Math.PI/2; const Q=cinKit(); Q.g("satin").box(0.085,0.034,0.155,0,0.018,0,"#23272b",0.012,{ s:2 }); Q.g("step").box(0.050,0.003,0.050,0,0.0365,-0.036,[0.42,0.72,0.52],0.001); for(let i=0;i<9;i++) Q.g("satin").box(0.012,0.004,0.012,-0.017+(i%3)*0.017,0.0365,0.014+((i/3)|0)*0.018,"#aeb6bd",0.002); Q.done(id+"pos",rd,{ occ:true });
+    const m=new BABYLON.TransformNode("posReader",scene); m.parent=rd; m.position.set(0,0.039,0); }
+  return r; };
 /* carrello dei ferri del mestiere */
 LEXPROPS.sTrolley=function(id,o){ o=o||{};
   const r=new BABYLON.TransformNode(id,scene);
@@ -61695,6 +61708,7 @@ function talkToTess(npc){
   /* ✂️ 5 dic 2026: la scelta quest / taglio si fa alla PORTA (salonDoorAsk).
      Chi e' entrato per il taglio trova Tess che prenota; chi e' entrato per
      la quest trova la quest. */
+  if(SALON_DUE.B){ salonDuePay(); return; }          // taglio fatto e non ancora pagato: prima il conto
   if(!(Quest.unit===UNIT_STYLE && Quest.step) || SALON_SIT.shop){ salonDesk(npc); return; }
   return talkToTessQuest(npc);
 }
@@ -62193,8 +62207,24 @@ function salonChatStart(){
                 { label:"\u{1F642} Yes, it's great! How much is it?", act:()=>salonDone() } ] }); };
   step(0,"");
 }
+/* 30 dic 2026: il conto si paga AL BANCO, da Tess, non accanto alla poltrona. Alzandosi resta un conto aperto (SALON_DUE): la bussola porta alla reception,
+   il dialogo parte da solo appena si e' davanti al banco (o parlando con Tess). Chi esce senza pagare paga lo stesso, dalla carta: niente tagli gratis */
+const SALON_DUE={ B:null, t:null, say:0 };
 function salonDone(){ const B=SALON_SIT.book; SALON_SIT.book=null; salonStand(false);
-  if(B) setTimeout(()=>salonPay(B.npc,B.cut,B.col,B.tot,B.rig),500); }
+  if(!B) return;
+  if(!moneyOff()){ try{ if(B.cut) Owned.give("cut",B.rig+":"+B.cut.id); if(B.col) Owned.give("hair",B.col.id); }catch(e){} }   // il lavoro e' fatto: il look e' tuo
+  SALON_DUE.B=B; SALON_DUE.say=0; clearInterval(SALON_DUE.t); SALON_DUE.t=setInterval(salonDueTick,250); salonDueTick(); }
+function salonDueSpot(){ const C=_salonC(); return { x:C.x-2.50, z:C.z+4.48 }; }      // davanti al lettore (LEXPROPS.sDesk)
+function salonDueNav(on){ const S=salonDueSpot(), mia=NAV.label==="the reception desk"; if(on){ NAV.target=new BABYLON.Vector3(S.x,0,S.z); NAV.label="the reception desk"; } else if(mia){ NAV.target=null; NAV.label=""; } }
+function salonDueEnd(){ clearInterval(SALON_DUE.t); SALON_DUE.t=null; const B=SALON_DUE.B; SALON_DUE.B=null; salonDueNav(false); return B; }
+function salonDueTick(){ const B=SALON_DUE.B; if(!B) return salonDueEnd();
+  if(area!==UNIT_STYLE.area){ salonDueEnd(); if(!moneyOff() && B.tot>0){ try{ const v=Math.min(B.tot,Wallet.balance()); if(v>0) Wallet.spend(v,"Style Salon",true); Wallet.fixCash(); }catch(e){}
+      toast("\u{1F487} You left without paying! The salon took "+gbp(B.tot)+" from your card. \u00b7 Sei uscito senza pagare: il salone ha preso "+gbp(B.tot)+" dalla tua carta.",7000); } return; }
+  const S=salonDueSpot(), d=Math.hypot(S.x-player.position.x,S.z-player.position.z), now=Date.now();
+  if(d<1.3 && !SIT.on && !salonDueBusy()) return salonDuePay();
+  if(now-SALON_DUE.say>12000 && !salonDueBusy()){ SALON_DUE.say=now; salonDueNav(true); toast("\u{1F4B7} Go to Tess at the reception desk and pay! \u00b7 Vai al banco della reception, da Tess, e paga.",6000); } }
+function salonDueBusy(){ try{ return !!(_dlgOpen() || QModal.isOpen()); }catch(e){ return false; } }
+function salonDuePay(){ const B=salonDueEnd(); if(B) salonPay((typeof TESS!=="undefined" && TESS)||B.npc,B.cut,B.col,B.tot,B.rig); }
 function salonPay(npc,cut,col,tot,rig){
   /* il lavoro e' fatto: da qui il look resta tuo anche se la finestra si chiude */
   if(!moneyOff()){ try{ if(cut) Owned.give("cut",rig+":"+cut.id); if(col) Owned.give("hair",col.id); }catch(e){} }
@@ -65401,6 +65431,21 @@ scene.onBeforeRenderObservable.add(()=>{
   const want=(area!=="town") && !(HSIT.on && HSIT.kind==="bed") && !(typeof SHOW!=="undefined" && SHOW.seated) && !metroCinematic;
   if(want && !_plBlob){ try{ _plBlob=hm7Shadow(player,0.82,0.70,0,0,0.035,0.6); _plBlob.alwaysSelectAsActiveMesh=true; }catch(e){ return; } }
   if(_plBlob && _plBlob.isEnabled()!==want) _plBlob.setEnabled(want); });
+/* 30 dic: anche nella hall dell'aeroporto, che sta in «town» ma e' al chiuso. Col sole la macchia e' leggera (c'e' gia' l'ombra vera); di sera e su Low/Medium, dove il sole non fa ombre, e' piena.
+   Una scorta di 18 macchie per i piu' vicini alla camera: si riscelgono 3 volte al secondo, poi seguono i piedi */
+const APOMB={ L:[], c:[], t:0, n:0 };
+function apBlobDentro(p){ return p.x>-28 && p.x<32 && p.z<-82 && p.z>-152 && p.y>-0.5 && p.y<2; }
+scene.onBeforeRenderObservable.add(()=>{
+  if(typeof started==="undefined" || !started || typeof player==="undefined") return;
+  const now=performance.now(), vai=area==="town" && player.position.z<-60 && player.position.z>-175 && Math.abs(player.position.x)<60;
+  if(!vai){ if(APOMB.n){ APOMB.L.forEach(m=>m.setEnabled(false)); APOMB.n=0; APOMB.c.length=0; APOMB.t=0; } return; }
+  if(now>APOMB.t){ APOMB.t=now+330; const q=camera.globalPosition, C=APOMB.c; C.length=0;
+    if(apBlobDentro(player.position) && player.isEnabled()) C.push([-1,player]);
+    for(const n of NPCS){ const c=n.carrier; if(!c || n.area!=="town" || !c.isEnabled() || !apBlobDentro(c.position)) continue; const dx=c.position.x-q.x, dz=c.position.z-q.z, d=dx*dx+dz*dz; if(d<1600) C.push([d,c]); }
+    C.sort((a,b)=>a[0]-b[0]); if(C.length>18) C.length=18;
+    while(APOMB.L.length<C.length){ const m=hm7Shadow(null,0.82,0.70,0,0,0.1,0.55); m.alwaysSelectAsActiveMesh=true; APOMB.L.push(m); }
+    const k=sun.shadowEnabled && shadowGen && shadowGen.getDarkness()<0.8 ? 0.30 : 0.58; APOMB.L.forEach((m,i)=>{ const on=i<C.length; if(m.isEnabled()!==on) m.setEnabled(on); if(m.visibility!==k) m.visibility=k; }); APOMB.n=C.length; }
+  for(let i=0;i<APOMB.n;i++){ const p=APOMB.c[i][1].position; APOMB.L[i].position.set(p.x,p.y+0.035,p.z); } });
 /* v270 — FUSIONE PER MATERIALE di un prop procedurale gia' montato. I prop
    ricchi di dettaglio (ospedale, aeroporto) nascono da decine di box: senza
    fonderli ogni box e' una draw call. Qui il nodo viene riportato un istante
@@ -85958,7 +86003,6 @@ const SHOES_DEF={ area:"shoeshop", size:6, sizeX:7, areaName:"Shoes & Accessorie
     { prop:"saDisplay", x:0.60, z:-1.60 },
     { prop:"saSpinner", x:2.60, z:-2.90 },
     { prop:"saHatStand", x:0.40, z:2.40 },
-    { prop:"saRug", x:0, z:4.55, solid:false, shadow:false },
     { prop:"plant", x:-4.50, z: 5.45 },                                                   // 5b-2: l'angolo e' del camerino
     { prop:"plant", x: 6.40, z:-5.30 },
     { prop:"plant", x: 6.40, z: 5.30 },
@@ -127842,8 +127886,8 @@ const FAQ_LIST=[
       "Premi "+_fqK("T")+" per aprire la Teca: scegli vestiti, scarpe, accessori e viso. Funziona anche l'armadio di casa. Per taglio e colore dei capelli vai allo Style Salon."] },
   { c:"shop", k:"hair capelli parrucchiere salon taglio colore haircut tess yara barber extension",
     q:["How do I get a haircut?","Come mi taglio i capelli?"], go:_fqU("u2_1"),
-    a:()=>["Go to the Style Salon, choose “A new look, please” and talk to Tess at the reception. A cut is "+gbp(LISTINO_SALON.cut)+", a colour is "+gbp(LISTINO_SALON.col)+", both are "+gbp(LISTINO_SALON.both)+". If a classmate is in the chair, wait in the queue.",
-      "Vai allo Style Salon, scegli «A new look, please» e parla con Tess alla reception. Il taglio costa "+gbp(LISTINO_SALON.cut)+", il colore "+gbp(LISTINO_SALON.col)+", tutti e due "+gbp(LISTINO_SALON.both)+". Se c'è un compagno sulla poltrona, aspetta in fila."] },
+    a:()=>["Go to the Style Salon, choose “A new look, please” and talk to Tess at the reception. A cut is "+gbp(LISTINO_SALON.cut)+", a colour is "+gbp(LISTINO_SALON.col)+", both are "+gbp(LISTINO_SALON.both)+". If a classmate is in the chair, wait in the queue. You pay at the end, at the reception desk.",
+      "Vai allo Style Salon, scegli «A new look, please» e parla con Tess alla reception. Il taglio costa "+gbp(LISTINO_SALON.cut)+", il colore "+gbp(LISTINO_SALON.col)+", tutti e due "+gbp(LISTINO_SALON.both)+". Se c'è un compagno sulla poltrona, aspetta in fila. Si paga alla fine, da Tess al banco della reception."] },
   { c:"shop", k:"spesa food market cibo groceries carrello trolley anna supermercato frigo prodotti prezzi scaffali barcode codice a barre beep nastro checkout cassa sacchetto",
     q:["How do I go shopping for food?","Come faccio la spesa?"], go:_fqU("u6"),
     a:()=>["Go to the Market and choose “I'm here to do some shopping”. Take a trolley, take anything you like from the shelves: every product has a price and you can buy it (crouch with "+_fqK("Z")+" for the low ones, or click on the product). At the checkout you put your shopping on the belt, Anna scans the barcodes one by one, then you listen to the total and pay. Then take your bag home and put the food in the fridge.",
