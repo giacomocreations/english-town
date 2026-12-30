@@ -57324,14 +57324,17 @@ const SFX=(function(){
      cammina, sente una macchina da scrivere.
      Due timbri: fuori l'asfalto e' sordo (520 Hz), dentro le piastrelle
      sono piu' brillanti e piu' risonanti (900 Hz, Q piu' alto). */
-  function step(indoor,run){
+  /* o (solo per i passi degli NPC, vedi npcPassi): k volume 0..1, x/z da dove viene, f timbro della persona, cupo = dietro un muro */
+  function esce(c,g,o){ let n=g; if(o){ if(o.cupo){ const l=c.createBiquadFilter(); l.type="lowpass"; l.frequency.value=420; n.connect(l); n=l; }
+      if(c.createStereoPanner){ const p=c.createStereoPanner(); p.pan.value=panOf(o.x,o.z)*0.8; n.connect(p); n=p; } } n.connect(master); }
+  function step(indoor,run,o){
     const c=ready(); if(!c) return;
-    const g0=lvl(); if(g0<=0) return;
+    const g0=lvl()*(o?o.k:1); if(g0<=0.002) return;
     const t=c.currentTime;
     const src=c.createBufferSource(); src.buffer=noise;
     src.playbackRate.value=0.8+Math.random()*0.4;
     const bp=c.createBiquadFilter(); bp.type="bandpass";
-    bp.frequency.value=(indoor?900:520)*(0.85+Math.random()*0.3);
+    bp.frequency.value=(indoor?900:520)*(o?o.f:1)*(0.85+Math.random()*0.3);
     bp.Q.value=indoor?1.7:1.1;
     const g=c.createGain();
     const peak=(indoor?0.085:0.11)*(run?1.25:1)*g0*(0.85+Math.random()*0.3);
@@ -57339,7 +57342,7 @@ const SFX=(function(){
     g.gain.setValueAtTime(0.0001,t);
     g.gain.exponentialRampToValueAtTime(peak,t+0.006);
     g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-    src.connect(bp); bp.connect(g); g.connect(master);
+    src.connect(bp); bp.connect(g); esce(c,g,o);
     src.start(t, Math.random()*0.85);   // offset casuale: mai due volte lo stesso rumore
     src.stop(t+0.12);
   }
@@ -57375,9 +57378,9 @@ const SFX=(function(){
      (rumore in passa-banda alto, attacco secco, coda piu' lunga del passo)
      e due-tre goccioline che ricadono (brevi fischi che scendono di
      frequenza). Come il passo, cambia un po' ogni volta. */
-  function splash(run){
+  function splash(run,o){
     const c=ready(); if(!c) return;
-    const g0=lvl(); if(g0<=0) return;
+    const g0=lvl()*(o?o.k:1); if(g0<=0.002) return;
     const t=c.currentTime;
     const src=c.createBufferSource(); src.buffer=noise; src.playbackRate.value=0.9+Math.random()*0.3;
     const bp=c.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=1500*(0.85+Math.random()*0.3); bp.Q.value=0.9;
@@ -57385,7 +57388,7 @@ const SFX=(function(){
     const g=c.createGain(), peak=0.16*(run?1.3:1)*g0*(0.85+Math.random()*0.3);
     g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(peak,t+0.008);
     g.gain.exponentialRampToValueAtTime(peak*0.35,t+0.05); g.gain.exponentialRampToValueAtTime(0.0001,t+0.2);
-    src.connect(bp); bp.connect(lp); lp.connect(g); g.connect(master);
+    src.connect(bp); bp.connect(lp); lp.connect(g); esce(c,g,o);
     src.start(t,Math.random()*0.8); src.stop(t+0.24);
     const n=2+(Math.random()<0.5?1:0);
     for(let i=0;i<n;i++){ const t0=t+0.05+Math.random()*0.13, f0=1400+Math.random()*1600;
@@ -58820,6 +58823,44 @@ const SFX=(function(){
            alive(){ boot(); return !dead; },
            running(){ return !!(ctx&&ctx.state==="running"); } };
 })();
+/* =====================================================================
+   PASSI DEGLI NPC (modulo PSS, Giacomo, 30 dic: «manca il rumore dei passi degli NPC»)
+   Il suono parte quando il piede tocca terra DAVVERO: si legge a che punto e' la clip Walk o Run (PSS.t, frazioni del ciclo misurate
+   sui due modelli: tallone sinistro e destro). Vale per ogni NPC in NPCS che cammina, senza chiamare niente: chi ne aggiunge uno non
+   deve fare altro. Si sente entro PSS.R metri, piu' piano da lontano, dal lato giusto; attraverso il muro di diner e aeroporto arriva
+   cupo e basso. Tace chi ha la clip accesa ma non si sposta (tapis roulant, coda). In auto e in volo non si sentono.
+   ===================================================================== */
+const PSS={ on:true, R:13, max:6, t:{ Walk:[0.02,0.53], Walking:[0.02,0.53], Run:[0.48,0.98] }, L:[] };
+function npcPassi(){
+  if(!PSS.on || !started || (typeof loginPending!=="undefined" && loginPending) || (typeof FIN!=="undefined" && FIN.on)) return;
+  const dt=Math.min(0.1,(engine.getDeltaTime()||16)/1000); if(!(dt>0)) return;
+  const muto=(typeof SKY!=="undefined"&&SKY.on)||(typeof AUTO!=="undefined"&&AUTO.on), ride=typeof BUS!=="undefined"&&(BUS.ride||TRN.ride||RVA.ride);
+  const me=ride?camera.globalPosition:player.position, L=PSS.L; L.length=0;
+  for(let i=0;i<NPCS.length;i++){ const n=NPCS[i], g=n.cur; if(!g || !n.carrier) continue;
+    const A=n.anims, k=g===A.Walk?"Walk":g===A.Run?"Run":g===A.Walking?"Walking":null, S=n.__ps;
+    if(!k || muto || n.area!==area){ if(S) S.g=null; continue; }
+    const p=n.carrier.getAbsolutePosition(), dx=p.x-me.x, dy=ride?0:p.y-me.y, dz=p.z-me.z, d=Math.sqrt(dx*dx+dy*dy*2+dz*dz);
+    if(d>PSS.R || !n.carrier.isEnabled() || !n.holder.isEnabled()){ if(S) S.g=null; continue; }
+    const q=n.carrier.position, a=g.animatables[0], fr=a?a.masterFrame:g.from, len=(g.to-g.from)||1;
+    if(!S || S.g!==g){ n.__ps={ g, fr, ph:(fr-g.from)/len, x:q.x, z:q.z, wx:dx, wz:dz, v:0, w:0, t:9, h:S?S.h:_pssTono(n) }; continue; }
+    /* a che punto e' il passo; se la clip e' ferma perche' la persona e' fuori quadro (taglioPersonaggi) si va avanti a tempo */
+    let ph=(fr-g.from)/len; if(fr===S.fr) ph=(S.ph+dt*60*(g.speedRatio||1)/len)%1; S.fr=fr;
+    const v=Math.hypot(q.x-S.x,q.z-S.z)/dt; S.v+=((v>12?0:v)-S.v)*Math.min(1,dt*10); S.w=Math.hypot(dx-S.wx,dz-S.wz)/dt; S.x=q.x; S.z=q.z; S.wx=dx; S.wz=dz; S.t+=dt;
+    let av=ph-S.ph; if(av<0) av+=1; const da=S.ph; S.ph=ph;
+    if(av>0.5 || S.v<0.25 || S.t<0.16 || (ride && S.w>7)) continue;          // ride: chi sta fuori dal finestrino del treno in corsa non si sente
+    if(PSS.t[k].some(c=>{ let e=c-da; if(e<=0) e+=1; return e<=av; })) L.push({ n, d, p, S, run:k==="Run" }); }
+  if(!L.length) return; if(L.length>PSS.max){ L.sort((a,b)=>a.d-b.d); L.length=PSS.max; }
+  const town=area==="town", qui=town?_pssMuri(me.x,me.z):null;
+  for(let i=0;i<L.length;i++){ const o=L[i], p=o.p, m=town && _pssMuri(p.x,p.z)!==qui; o.S.t=0;
+    const s={ k:1.4*(1-o.d/PSS.R)/(1+o.d*o.d/16)*(m?0.4:1), x:p.x, z:p.z, f:o.S.h, cupo:m };
+    if(town && puddleAt(p.x,p.z) && _pssBagnato(p)) SFX.splash(o.run,s); else SFX.step(!town,o.run,s); } }
+function _pssMuri(x,z){ const r=rainCovered(x,z); return r==="cafe"?null:r; }      // la tenda del café non e' un muro
+/* ognuno ha il suo passo: un po' piu' grave o piu' chiaro, sempre lo stesso per quella persona */
+function _pssTono(n){ let h=7; const s=String(n.id); for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%997; return (n.__model==="avatarW"?1.0:0.84)+h/997*0.32; }
+/* la pozzanghera c'e' solo sui fondi col bagnato (come puddleUnderPlayer): sul prato niente */
+function _pssBagnato(p){ try{ const h=pickRaggio(new BABYLON.Ray(new BABYLON.Vector3(p.x,p.y+1,p.z),DOWN,3),"__ground",true); if(!h||!h.length) return true;
+  let b=h[0]; for(const e of h) if(e.pickedPoint.y>b.pickedPoint.y) b=e; return !!(b.pickedMesh&&b.pickedMesh.material&&b.pickedMesh.material.__wetFX); }catch(e){ return false; } }
+scene.onBeforeRenderObservable.add(()=>{ try{ npcPassi(); }catch(e){ if(!PSS.err){ PSS.err=e; console.warn("[passi]",e); } } });
 /* L'ORA A PAROLE. Quando la campana batte e sei abbastanza vicino da
    sentirla, la citta' te lo dice anche in inglese: Anno 1 Unit 5 e'
    proprio "telling the time", e questa e' l'unica frase del gioco che
