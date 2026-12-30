@@ -34374,6 +34374,41 @@ function npcUno(cfg,m){
     else { const a=t.Purple||t.Shirt||t.Jacket, b=t.LightBlue||t.Pants; if(a) o.Purple=a; if(b) o.LightBlue=b; if(t.Hair) o.Hair=t.Hair; } cfg.tint=o; }
   if(m==="npcSuit"&&!cfg.look){ cfg.__wardrobe=_UNO_SUIT; cfg.tint=Object.assign({ LightBlue:"#22262e" },cfg.tint&&typeof cfg.tint==="object"?cfg.tint:null,{ Purple:"#f1f1ee" }); cfg.shoes="#1c120d"; cfg.noPat=true; }
   return k; }
+/* =========================== LE CORPORATURE ===========================
+   30 dic 2026 (Giacomo: «corpi piu' grassi, grossi, magri, se si puo' piu' alti o bassi»). Il corpo e' lo stesso per tutti: si allarga o si stringe qui, osso per
+   osso, cambiando una volta sola la matrice con cui ogni osso muove la pelle (la bind inversa). Quindi segue da se' qualunque vestito, non pesa niente a ogni
+   fotogramma e non aggiunge vertici. Le ossa NON si spostano: mani, sedute, oggetti in mano e pose restano quelli misurati.
+   · CORPI: w = di lato, d = in profondita', f = in avanti (metri) per bacino, ventre, torace, petto; sh = spalle in fuori (metri); ua, la, ul, ll, nk = quanto sono
+     grossi braccio, avambraccio, coscia, gamba, collo. Mani, piedi e testa non cambiano.
+   · Chi: nvMake sceglie dall'id (P.corpo, P.dh = centimetri in piu' o in meno); a mano con cfg.corpo ("" = normale). Mai ai ragazzi.
+   ⚠️ Il sarto e il viso misurano la pelle: lavorano sul corpo normale (corpoVia) e poi si rimette (corpoMetti). Chi legge la bind inversa di un osso usi _ibVera. */
+const CORPI={
+  magro:  { hips:[0.90,0.88,0],     abd:[0.86,0.86,0],     tor:[0.88,0.88,0],     che:[0.92,0.90,0],     sh:-0.012, ua:0.80, la:0.86, ul:0.84, ll:0.86, nk:0.90 },
+  robusto:{ hips:[1.22,1.33,0.026], abd:[1.25,1.36,0.028], tor:[1.19,1.24,0.018], che:[1.10,1.10,0.005], sh:0.014,  ua:1.22, la:1.12, ul:1.20, ll:1.10, nk:1.14 },
+  grosso: { hips:[1.40,1.46,0.042], abd:[1.66,1.92,0.085], tor:[1.46,1.62,0.055], che:[1.22,1.30,0.016], sh:0.034,  ua:1.50, la:1.30, ul:1.48, ll:1.26, nk:1.34 },
+  forte:  { hips:[1.04,1.04,0],     abd:[1.05,1.06,0],     tor:[1.16,1.14,0],     che:[1.22,1.16,0],     sh:0.030,  ua:1.38, la:1.24, ul:1.14, ll:1.10, nk:1.18 } };
+function _ibVera(b){ return b.__ib||b.getAbsoluteInverseBindMatrix(); }
+function _corpoOssa(n){ const S=new Set(); n.meshes.forEach(m=>{ if(m.skeleton) S.add(m.skeleton); }); return S; }
+function corpoVia(n){ if(!n||!n.__corpo||!n.__corpoSu) return; n.__corpoSu=false; _corpoOssa(n).forEach(sk=>{ sk.bones.forEach(b=>{ if(b.__ib) b.getAbsoluteInverseBindMatrix().copyFrom(b.__ib); }); sk.prepare(true); }); }
+function corpoMetti(n){ let K=n&&n.__corpo&&CORPI[n.__corpo]; if(!K||n.__corpoSu) return;
+  /* con la gonna le cosce si allargano meno: la stoffa sta gia' larga e da seduti si alzava davanti */
+  if(K.ul>1&&n.__look&&/skirt|pleated|tartan|long|dress/.test(n.__look.bottom||"")) K=Object.assign({},K,{ ul:1+(K.ul-1)*0.4, hips:[1+(K.hips[0]-1)*0.7,1+(K.hips[1]-1)*0.5,K.hips[2]*0.4] });
+  n.__corpoSu=true; const M=BABYLON.Matrix;
+  _corpoOssa(n).forEach(sk=>{ const B={}; sk.bones.forEach(b=>{ if(!b.__ib) b.__ib=b.getAbsoluteInverseBindMatrix().clone(); B[b.name]=b; }); if(!B.Head||!B["Foot.L"]||!B["UpperArm.L"]) return;
+    /* nella posa a riposo del modello: x di lato, z in su, davanti = -y; u = un metro (il corpo e' alto 1,57 dal piede alla testa) */
+    const P=k=>M.Invert(B[k].__ib).getTranslation(), u=(P("Head").z-P("Foot.L").z)/1.57, cx=P("Hips").x, cy=P("UpperArm.L").y;
+    const put=(k,D)=>{ const b=B[k]; if(b) b.getAbsoluteInverseBindMatrix().copyFrom(M.FromArray(D).multiply(b.__ib)); };
+    const tor=(k,v)=>put(k,[v[0],0,0,0, 0,v[1],0,0, 0,0,1,0, cx*(1-v[0]),cy*(1-v[1])-v[2]*u,0,1]);
+    tor("Body",K.hips); tor("Hips",K.hips); tor("Abdomen",K.abd); tor("Torso",K.tor); tor("Chest",K.che);
+    if(B.Neck){ const p=P("Neck"), r=K.nk; put("Neck",[r,0,0,0, 0,r,0,0, 0,0,1,0, p.x*(1-r),p.y*(1-r),0,1]); }
+    for(const s of ["L","R"]){ const a=P("UpperArm."+s), e=P("LowerArm."+s), h=P("UpperLeg."+s), g=P("LowerLeg."+s), so=K.sh*u*Math.sign(e.x-a.x), sy=(1+K.che[1])/2, sz=(K.ua-1)*0.35, k=-so/(e.x-a.x);
+      put("Shoulder."+s,[1,0,0,0, 0,sy,0,0, 0,0,1+sz,0, so,cy*(1-sy),-a.z*sz,1]);
+      put("UpperArm."+s,[1+k,0,0,0, 0,K.ua,0,0, 0,0,K.ua,0, so-k*a.x,a.y*(1-K.ua),a.z*(1-K.ua),1]);      // la spalla in fuori, il gomito dov'era
+      put("LowerArm."+s,[1,0,0,0, 0,K.la,0,0, 0,0,K.la,0, 0,e.y*(1-K.la),e.z*(1-K.la),1]);
+      const kk=(h.x-cx)*(K.hips[0]-1)*0.55/(h.z-g.z);      // la coscia in fuori in alto, il ginocchio dov'era
+      put("UpperLeg."+s,[K.ul,0,0,0, 0,K.ul,0,0, kk,0,1,0, h.x*(1-K.ul)-kk*g.z,h.y*(1-K.ul),0,1]);
+      put("LowerLeg."+s,[K.ll,0,0,0, 0,K.ll,0,0, 0,0,1,0, g.x*(1-K.ll),g.y*(1-K.ll),0,1]); }
+    sk.prepare(true); }); }
 function spawnNPC(cfg){
   cfg=cfg||{};
   cfg.model=npcUno(cfg,pickNpcModel(cfg));
@@ -34391,7 +34426,7 @@ function spawnNPC(cfg){
   const fix=()=>{ holder.computeWorldMatrix(true); glRoot.getChildMeshes().forEach(m=>m.computeWorldMatrix(true)); };
   fix();
   let bb=holder.getHierarchyBoundingVectors(true);
-  const hgt=(bb.max.y-bb.min.y)||1; holder.scaling.setAll((cfg.height||1.78)/hgt); fix();
+  const hgt=(bb.max.y-bb.min.y)||1; const alto=(cfg.height||1.78)+(nv&&nv.dh||0); holder.scaling.setAll(alto/hgt); fix();
   bb=holder.getHierarchyBoundingVectors(true);
   const ccx=(bb.min.x+bb.max.x)/2, ccz=(bb.min.z+bb.max.z)/2;
   holder.position.set(-ccx,-bb.min.y,-ccz);
@@ -34516,7 +34551,7 @@ function spawnNPC(cfg){
     k.tn.rotationQuaternion.copyFrom(k.q); k.tn.scaling.copyFrom(k.s); } });
   npc.play("Idle");
   // targhetta nome (riusa il sistema labels: fade con la distanza, per area)
-  const anc=anchorMesh(carrier,0,(cfg.height||1.78)+0.25,0);
+  const anc=anchorMesh(carrier,0,alto+0.25,0);
   npc.label=guiLabel(anc, npc.name, cfg.sub||null, true, npc.area);
   // interazione E/tap
   if(cfg.interact||cfg.prompt){
@@ -34539,6 +34574,7 @@ function spawnNPC(cfg){
   /* v296: al chiuso il sole non arriva: sotto ogni NPC un'ombra morbida,
      figlia del carrier (lo segue quando cammina) */
   if(npc.area!=="town" && !cfg.noBlob){ try{ hm7Shadow(carrier,0.80,0.66,0,0,0.03,0.55).__npcCast=false; }catch(e){} }
+  npc.__corpo=cfg.corpo!=null?cfg.corpo:(nv&&nv.corpo)||""; try{ corpoMetti(npc); }catch(e){ console.warn("[corpo]",id,e); }
   NPCS.push(npc);
   if(started) addShadowCastersFast(carrier.getChildMeshes(false));      // 23 dic: a gioco avviato si aggiungono solo le sue mesh (refreshShadowCasters scorre tutta la scena: ~28 ms a persona)
   else if(typeof refreshShadowCasters==="function") refreshShadowCasters();
@@ -73537,7 +73573,7 @@ function _clpAt(D,f){ const n=D.n, x=((f%n)+n)%n, i=Math.floor(x)%n, j=(i+1)%n, 
 /* le misure di quel corpo: mezzo delle spalle, centro e grossezza del palmo */
 function _clpRig(root){ const X=fkmRig(root); if(!X||X.clp) return X; const N=X.N, L=N["Wrist.L"].p, th=[], len=0.16*X.arm;
   try{ const M=BABYLON.Matrix, ref=root.parent, rk=X.pins.find(k=>k.tn===N.Root.tn), RW=M.Compose(rk.s,rk.q,rk.p).multiply(rk.tn.parent.getWorldMatrix()).multiply(ref.getWorldMatrix().clone().invert());
-    root.getChildMeshes(false).forEach(m=>{ const sk=m.skeleton, rb=sk&&sk.bones.find(b=>/^(Root|Bone)$/.test(_boneKey(b.name))), v=rb&&m.getVerticesData&&m.getVerticesData("position"); if(!v) return; const a=rb.getAbsoluteInverseBindMatrix().multiply(RW).m;
+    root.getChildMeshes(false).forEach(m=>{ const sk=m.skeleton, rb=sk&&sk.bones.find(b=>/^(Root|Bone)$/.test(_boneKey(b.name))), v=rb&&m.getVerticesData&&m.getVerticesData("position"); if(!v) return; const a=_ibVera(rb).multiply(RW).m;
       for(let i=0;i<v.length;i+=3){ const x=v[i],y=v[i+1],z=v[i+2], sx=x*a[0]+y*a[4]+z*a[8]+a[12]-L[0]; if(sx>-len*0.7||sx<-len*1.3) continue; const sz=x*a[2]+y*a[6]+z*a[10]+a[14]-L[2]; if(Math.abs(sz)>0.03) continue; const d=L[1]-(x*a[1]+y*a[5]+z*a[9]+a[13]); if(Math.abs(d)<0.08) th.push(d); } }); }catch(e){}
   th.sort((a,b)=>b-a); X.clp={ mid:_dMul(_dAdd(N["UpperArm.L"].p,N["UpperArm.R"].p),0.5), pc:len, th:th.length>3?Math.max(0.004,Math.min(0.04,th[Math.floor(th.length*0.1)])):0.02, fix:[] }; return X; }
 /* quanto spostare le mani perche' a ogni tocco i palmi combacino */
@@ -100921,8 +100957,8 @@ function _dnRig(root,al){                                   // al: nomi diversi 
      ogni mesh stanno in uno spazio suo (nel modello femminile anche in scala diversa) e solo i rapporti fra ossa valgono */
   const rk=all.find(k=>_boneKey(k.tn.name)==="Root"); if(!rk) return null; rk.tn.parent.computeWorldMatrix(true);
   const RW=M.Compose(rk.s,rk.q,rk.p).multiply(rk.tn.parent.getWorldMatrix()).multiply(inv);
-  new Set(root.getChildMeshes(false).map(m=>m.skeleton).filter(Boolean)).forEach(sk=>{ const rb=sk.bones.find(b=>_boneKey(b.name)==="Root"); if(!rb) return; const W=rb.getAbsoluteInverseBindMatrix().multiply(RW);
-    sk.bones.forEach(b=>{ const t=b.getTransformNode&&b.getTransformNode(); if(!t||bind.has(t)) return; bind.set(t,b.getAbsoluteInverseBindMatrix().clone().invert().multiply(W)); }); });
+  new Set(root.getChildMeshes(false).map(m=>m.skeleton).filter(Boolean)).forEach(sk=>{ const rb=sk.bones.find(b=>_boneKey(b.name)==="Root"); if(!rb) return; const W=_ibVera(rb).multiply(RW);
+    sk.bones.forEach(b=>{ const t=b.getTransformNode&&b.getTransformNode(); if(!t||bind.has(t)) return; bind.set(t,_ibVera(b).clone().invert().multiply(W)); }); });
   const row=(m,i)=>{ const a=m.m||m.asArray(); return [a[i*4],a[i*4+1],a[i*4+2]]; };
   const N={}, X={ root, N, pins:all, B:{} };
   const fr=m=>{ const r=[_dNor(row(m,0)),_dNor(row(m,1)),_dNor(row(m,2))]; return { r, d:_dDot(_dCr(r[0],r[1]),r[2])<0?-1:1, p:row(m,3) }; };
@@ -100941,7 +100977,7 @@ function _dnRig(root,al){                                   // al: nomi diversi 
   /* le misure della pelle, nella posa a T: punta e tacco delle scarpe, cima della testa, dove finisce la schiena */
   const hd=N.Head.p, fL=N["Foot.L"].p, bk={ Chest:0, Torso:0, Body:0 }; if(!N.Torso) delete bk.Torso; let toe=0, heel=0, top=0; for(const n in bk) bk[n]=9;
   root.getChildMeshes(false).forEach(m=>{ if(!m.skeleton||!/_(Feet|Legs|Body|Head)_|Casual/.test(m.name)) return; const rb=m.skeleton.bones.find(b=>_boneKey(b.name)==="Root"), v=m.getVerticesData&&m.getVerticesData("position"); if(!rb||!v) return;
-    const a=rb.getAbsoluteInverseBindMatrix().multiply(RW).m, ft=/Feet/.test(m.name); for(let i=0;i<v.length;i+=6){ const x=v[i],y=v[i+1],z=v[i+2], sx=x*a[0]+y*a[4]+z*a[8]+a[12], sy=x*a[1]+y*a[5]+z*a[9]+a[13], sz=x*a[2]+y*a[6]+z*a[10]+a[14];
+    const a=_ibVera(rb).multiply(RW).m, ft=/Feet/.test(m.name); for(let i=0;i<v.length;i+=6){ const x=v[i],y=v[i+1],z=v[i+2], sx=x*a[0]+y*a[4]+z*a[8]+a[12], sy=x*a[1]+y*a[5]+z*a[9]+a[13], sz=x*a[2]+y*a[6]+z*a[10]+a[14];
       if(ft && sy<fL[1]+0.03 && Math.abs(sx-fL[0])<0.09){ toe=Math.max(toe,sz-fL[2]); heel=Math.min(heel,sz-fL[2]); } if(sy>hd[1]) top=Math.max(top,sy-hd[1]);
       if(Math.abs(sx-X.cx)<0.08) for(const n in bk) if(Math.abs(sy-N[n].p[1]-(n==="Body"?0.05:0))<0.05) bk[n]=Math.min(bk[n],sz-N[n].p[2]); } });
   const kt=(hd[1]-N.Body.p[1])/0.649; X.toe=toe>0.1&&toe<0.35?toe*0.94:0.19*X.k; X.heel=heel<-0.02&&heel>-0.15?heel*0.85:-0.05*X.k; X.top=top>0.15&&top<0.35?top:0.249*kt;
@@ -116707,7 +116743,7 @@ function _accMeasure(meshes){
   /* «su»: dall'osso del collo a quello della testa, nella posa di bind.
      Dai baricentri no: i capelli lunghi della ragazza lo storcevano. */
   let U=Ch.subtract(Cb).normalize();
-  try{ const sk=head[0].skeleton, bp=n=>{ const b=sk.bones.find(x=>x.name===n); return b&&b.getAbsoluteInverseBindMatrix?b.getAbsoluteInverseBindMatrix().clone().invert().getTranslation():null; };
+  try{ const sk=head[0].skeleton, bp=n=>{ const b=sk.bones.find(x=>x.name===n); return b&&b.getAbsoluteInverseBindMatrix?_ibVera(b).clone().invert().getTranslation():null; };
     const ph=bp("Head"), pn=bp("Neck")||bp("Chest"); if(ph&&pn&&ph.subtract(pn).length()>1e-6) U=ph.subtract(pn).normalize(); }catch(e){}
   let F=E.subtract(Ch); F=F.subtract(U.scale(V3.Dot(F,U))).normalize();
   let R=V3.Cross(U,F).normalize();
@@ -118499,7 +118535,7 @@ function _npcFaceRig(npc,o){            /* o = { s } : dal modello di partenza, 
   if(!EM.length) return null;
   own.filter(m=>same(m) && m!==H).forEach(m=>{ const k=headMask(m); if(k) raw(m,k).forEach(x=>HP.push(x.p)); });
   const avg=a=>a.reduce((s,p)=>s.addInPlace(p),new V3(0,0,0)).scale(1/a.length);
-  const bindP=n=>{ const b=sk.bones.find(x=>x.name===n); return b&&b.getAbsoluteInverseBindMatrix?b.getAbsoluteInverseBindMatrix().clone().invert().getTranslation():null; };
+  const bindP=n=>{ const b=sk.bones.find(x=>x.name===n); return b&&b.getAbsoluteInverseBindMatrix?_ibVera(b).clone().invert().getTranslation():null; };
   const ph=bindP("Head"), pn=bindP("Neck")||bindP("Torso")||bindP("Chest"), pHip=bindP("Hips")||bindP("Body");
   if(!ph||!pn) return null;
   const U=ph.subtract(pn).normalize();
@@ -118732,7 +118768,7 @@ scene.onBeforeRenderObservable.add(()=>{
     const k=_npcFaceQ.findIndex(n=>!_npcDressQ.some(j=>j.npc===n)); if(k<0) break;
     const n=_npcFaceQ.splice(k,1)[0];
     if(!n.carrier || n.carrier.isDisposed() || NPCS.indexOf(n)<0) continue;
-    try{ _npcFaceDo(n); }catch(e){ console.warn("[npc] viso",n.id,e); }
+    corpoVia(n); try{ _npcFaceDo(n); }catch(e){ console.warn("[npc] viso",n.id,e); } corpoMetti(n);
   }
 });
 /* oltre NPC_FACE_DIST il viso si spegne (un fotogramma su due: sono 50 distanze, niente) */
@@ -121194,6 +121230,8 @@ function nvMake(cfg,id,key){
     P.pat={ id:id2, c:R.w(["#f1ece1","#20242c","#2b3f72","#a3262b","#e6cf6a","#8fb4c8"],"pc",x=>_nvFar(x,top)<0.35?0:1) }; }
   if(model==="npcWomanB"&&!plain){ if(R.p("sk")<48) P.skirt=R.w(NV.leg.concat(["#8e2f4a","#3f7a72"]),"skc",x=>_nvFar(x,top)<0.25?0:1); if(R.p("ti")<34) P.tights=R.pick(["#26232c","#3a3440","#5a3040","#2c3a52"],"tic"); }
   if(model==="npcWoman"&&!plain&&R.p("in")<55) P.inner=R.w(["#efece4","#20242c","#c9bfa8","#e7a9b4","#5fb0c4","#a3262b"],"inc",x=>_nvFar(x,top)<0.3?0:1);
+  /* la corporatura e l'altezza: dall'id, come il resto. Niente a chi e' descritto in una quest, ai ragazzi e a chi sta sdraiato */
+  P.corpo=""; P.dh=0; if(!gen&&!kid&&!plain){ P.corpo=R.w(sport?[["",6],["magro",3],["forte",5]]:[["",9],["magro",5],["robusto",5],["grosso",3],["forte",f?1:2]],"corpo",x=>x[1])[0]; P.dh=Math.round((R.p("dh")+R.p("dh2")-99)/99*7)/100; }
   P.face=npcFaceFor(key,{ f, skin, hair, old, kid, nv:true, cover:L.face });
   return P; }
 const NV_COATS={ m:["denim","leather","blazer","bomber","cardigan","varsity","tracksuit","shirt","shirt","gilet","puffer"], f:["denim","leather","blazer","cardigan","cardigan","shirt","bomber","gilet","puffer"] };
@@ -121337,7 +121375,7 @@ scene.onBeforeRenderObservable.add(()=>{
     const j=_npcDressQ[0], n=j.npc;
     if(!n.carrier || n.carrier.isDisposed() || NPCS.indexOf(n)<0){ _npcDressQ.shift(); continue; }
     const ST=j.steps||_NPC_DRESS_STEPS;
-    try{ ST[j.step](n,n.__look,n.meshes); }catch(e){ console.warn("[npc] vestito",n.id,e); }
+    corpoVia(n);try{ ST[j.step](n,n.__look,n.meshes); }catch(e){ console.warn("[npc] vestito",n.id,e); } corpoMetti(n);
     if(++j.step>=ST.length){ _npcDressQ.shift(); _npcDressDone(n); n.__sarto=false; }
     _pgMesh.delete(n);      /* i pezzi nuovi seguono subito il taglio di chi li porta: per quasi un secondo si vedevano vestiti senza nessuno dentro */
   }
