@@ -6863,6 +6863,10 @@ function pinLegsToBind(){              // riapplica la bind-pose (gira DOPO la v
    Il busto resta animato (respira, gesticola): e' seduto, non congelato.
    Vale per il giocatore e per gli NPC con le stesse ossa (tutti i nostri
    rig: UpperLeg/LowerLeg/Foot .L/.R). */
+/* gira tn attorno all'asse ax portando from su to (perpendicolari ad ax). Se sono quasi opposti _sitWorldRot sceglierebbe un asse a
+   caso (la mano si storceva): il mezzo giro si fa in due quarti */
+function _sitWorldTwist(tn,pivot,ax,from,to){ if(from.length()<1e-3 || to.length()<1e-3) return; const V=BABYLON.Vector3, a=from.normalizeToNew(), b=to.normalizeToNew();
+  if(V.Dot(a,b)<-0.9){ const m=V.Cross(ax,a).normalize(); _sitWorldRot(tn,pivot,a,m); _sitWorldRot(tn,pivot,m,b); } else _sitWorldRot(tn,pivot,a,b); }
 function _sitWorldRot(tn,pivot,from,to){
   const V=BABYLON.Vector3, M=BABYLON.Matrix;
   const a=from.normalizeToNew(), b=to.normalizeToNew();
@@ -19187,18 +19191,34 @@ function _benchPose(){
   if(off){ player.position.x=S.x-f.x*hp-off.x; player.position.z=S.z-f.z*hp-off.z; }
   BSIT.px=player.position.x; BSIT.pz=player.position.z;
   BSIT.lieHF=false;
+  if(lie && off && BSIT.reading){ try{ _meLieNod(LIE_READ.nod); }catch(e){ console.warn("[sdraio] testa",e); } }
   if(lie && off && !BSIT.reading && BSIT.lie && BSIT.lie!=="rest"){ if(typeof HF!=="undefined" && HF.on) BSIT.lieHF=true; else try{ _meLie(BSIT.lie); }catch(e){ console.warn("[sdraio] posa",e); } }
 }
 /* 30 dic (Giacomo: «in spiaggia, se non leggi qualcosa hai la posizione casuale di una di quelle che gia' hanno gli npc»):
    mani dietro la testa (Sarah, Josh), mani sulla pancia (Mr. Brown) o braccia lungo i fianchi (Chloe); mai due volte di fila
    la stessa. Stessi conti dei bagnanti (_rvLieHead), con le misure del corpo del giocatore. */
-const ME_LIE={ headm:{ nod:0.60, x:0.135, s:0.25, k:0.035, dk:0.014, up:0.30 }, headf:{ nod:0.60, x:0.13, s:0.185, k:0.035, dk:0.014, up:0.30 }, belly:{ belly:true, nod:0.36, x:0.12, s:-0.21, ds:0.05, k:0.340, dk:0, up:-0.10 } };
+/* 30 dic, seconda volta (Giacomo: «la testa con le mani dietro deve essere piu' rilassata, anche le mani in conserte un po' piu'
+   rilassate»): la testa si appoggia sulle mani invece di stare tirata su (nod), un po' girata di lato (yaw); gomiti che cadono verso
+   la tela (el = [in fuori, su dalla tela, verso la testa]) e dita morbide, non tese (curl). */
+const ME_LIE={
+  headm:{ nod:0.36, yaw:0.16, x:0.125, s:0.255, k:0.022, dk:0.016, up:0.42, curl:0.38, el:[1,0.02,0.05] },
+  headf:{ nod:0.36, yaw:0.16, x:0.12, s:0.19, k:0.022, dk:0.016, up:0.42, curl:0.38, el:[1,0.02,0.05] },
+  belly:{ belly:true, nod:0.20, yaw:-0.14, x:0.105, s:-0.235, ds:0.045, k:0.315, dk:0.012, up:-0.22, curl:0.34, el:[0.55,-1,-0.25] } };
 let _lieLast="";
 function _liePick(){ const L=["head","belly","rest"].filter(p=>p!==_lieLast); return _lieLast=L[Math.floor(Math.random()*L.length)]; }
-function _meLie(pose){
-  if(!SIT.on || !SIT.pins) return; const n={ holder:avatarRoot, carrier:player, pins:SIT.pins }, had=new Set(SIT.prev.map(k=>k.tn));
-  const extra=_restPinsFor(avatarRoot,/^(Neck|Head)$/,SIT.pins.map(k=>k.tn));
+/* collo e testa fra le ossa ferme di chi e' sdraiato (e fra quelle da rimettere alzandosi) */
+function _mePin(re){ const had=new Set(SIT.prev.map(k=>k.tn)), extra=_restPinsFor(avatarRoot,re,SIT.pins.map(k=>k.tn));
   extra.forEach(k=>{ if(!had.has(k.tn)) SIT.prev.push({ tn:k.tn, p:k.tn.position.clone(), s:k.tn.scaling.clone(), q:k.tn.rotationQuaternion?k.tn.rotationQuaternion.clone():BABYLON.Quaternion.FromEulerVector(k.tn.rotation) }); });
+  return extra; }
+function _meLieNod(a){ if(!SIT.on || !SIT.pins) return;
+  const V=BABYLON.Vector3, ex=_mePin(/^(Neck|Head)$/); SIT.pins=SIT.pins.concat(ex); _applyPins(SIT.pins); player.computeWorldMatrix(true); _sitRefresh(avatarRoot);
+  const f=BSIT.f, up=new V(0,1,0), s=up.scale(Math.cos(LOUNGE_A)).subtract(f.scale(Math.sin(LOUNGE_A))), k=f.scale(Math.cos(LOUNGE_A)).add(up.scale(Math.sin(LOUNGE_A))), T=ex.map(p=>p.tn), n=T.filter(t=>/Neck$/.test(t.name));
+  const top=T.filter(t=>!T.some(q=>q!==t && t.isDescendantOf(q))), pv=(n[0]||T[0]).getAbsolutePosition().clone();
+  top.forEach(t=>_sitWorldRot(t,pv,s,s.scale(Math.cos(a)).add(k.scale(Math.sin(a))))); _sitRefresh(avatarRoot);
+  ex.forEach(p=>{ p.q=p.tn.rotationQuaternion.clone(); }); }
+function _meLie(pose){
+  if(!SIT.on || !SIT.pins) return; const n={ holder:avatarRoot, carrier:player, pins:SIT.pins };
+  _mePin(/^(Neck|Head|(Thumb|Index|Middle|Ring|Pinky)[1-4]\.[LR])$/);
   _rvLieHead(n,BSIT.b,ME_LIE[pose]||ME_LIE[pose+Look.rig()]); SIT.pins=n.pins; }
 function benchResit(){ if(BSIT.b) _benchPose(); }
 /* 16 dic: sdraiati. Lo schienale della sdraio sale di 48,7 gradi: il busto va indietro di LOUNGE_A (dall'Abdomen in su,
@@ -19206,12 +19226,17 @@ function benchResit(){ if(BSIT.b) _benchPose(); }
    lungo il busto. Cosi' il giornale e il fumetto stanno davanti alla faccia come seduti (newsTilt aggiunge LOUNGE_A al
    foglio; la mano resta nel sistema del mondo perche' usa gia' newsTilt). A riposo: braccia distese lungo i fianchi, mani sulla tela. */
 const LOUNGE_A=0.80;
+/* 30 dic (Giacomo, con foto: «quando legge i comics sullo sdraio, gli va il comic in testa»): con le braccia di chi legge seduto il
+   foglio, largo e parallelo al busto, finiva sulla faccia. Da sdraiati i gomiti stanno lungo i fianchi e il foglio sta davanti al
+   petto, piu' in basso del viso; la testa si piega in avanti a guardarlo (nod) e la pagina guarda gli occhi (tilt, nel mondo).
+   up/fore = [avanti, giu', in fuori] nel sistema del busto disteso. */
+const LIE_READ={ up:[0.42,0.90,0.16], fore:[0.90,-0.10,0.30], tilt:0.30, nod:0.42 };
 function _loungeLie(){ return !!(BSIT.b && BSIT.b.kind==="lounger"); }
 function _loungeArms(base,A0){
-  const A=A0||LOUNGE_A, rot=(f,dn)=>({ fR:f.scale(Math.cos(A)).subtract(dn.scale(Math.sin(A))), dnR:dn.scale(Math.cos(A)).add(f.scale(Math.sin(A))) });
+  const A=A0||LOUNGE_A, rot=(f,dn)=>({ fR:f.scale(Math.cos(A)).subtract(dn.scale(Math.sin(A))), dnR:dn.scale(Math.cos(A)).add(f.scale(Math.sin(A))) }), mix=(r,o,v)=>r.fR.scale(v[0]).add(r.dnR.scale(v[1])).add(o.scale(v[2]));
   return { lean:()=>-A, lie:true,
-    up:(o,f,dn,sd,ctx,rest)=>{ const r=rot(f,dn); if(base) return base.up(o,r.fR,r.dnR,sd,ctx,rest); return r.dnR.scale(0.97).add(o.scale(0.20)); },
-    fore:(o,f,dn,sd,ctx,rest)=>{ const r=rot(f,dn); if(base) return base.fore(o,r.fR,r.dnR,sd,ctx,rest); return r.dnR.scale(0.86).add(r.fR.scale(0.12)).add(o.scale(0.06)); },   /* 16 dic (Giacomo: «il braccio abbassato, ora e' piegato verso l'alto»): lungo il fianco, la mano sulla tela accanto alla coscia */
+    up:(o,f,dn,sd,ctx,rest)=>{ const r=rot(f,dn); if(base===NEWS_ARMS) return mix(r,o,LIE_READ.up); if(base) return base.up(o,r.fR,r.dnR,sd,ctx,rest); return r.dnR.scale(0.97).add(o.scale(0.20)); },
+    fore:(o,f,dn,sd,ctx,rest)=>{ const r=rot(f,dn); if(base===NEWS_ARMS) return mix(r,o,LIE_READ.fore); if(base) return base.fore(o,r.fR,r.dnR,sd,ctx,rest); return r.dnR.scale(0.86).add(r.fR.scale(0.12)).add(o.scale(0.06)); },   /* 16 dic (Giacomo: «il braccio abbassato, ora e' piegato verso l'alto»): lungo il fianco, la mano sulla tela accanto alla coscia */
     hand:(o,f,dn,sd,ctx,rest)=>(base && base.hand)?base.hand(o,f,dn,sd,ctx,rest):null }; }
 function benchStand(silent){
   if(!BSIT.b) return;
@@ -19266,13 +19291,16 @@ function benchRead(){
   if(!BSIT.reading){ BSIT.reading=true; _benchPose(); }
   try{ readGazette(null); }catch(e){ console.warn("[bench] gazette",e); }
 }
+/* dove si posa giornale o fumetto: sulla seduta accanto a te; la sdraio e' stretta (restavano mezzi a mezz'aria): sulla sabbia li' di fianco */
+function _benchSide(d){ const S=BSIT.S, L=BSIT.L, lie=_loungeLie(), a=lie?Math.sign(d)*0.52:d, k=lie?0.35:0;
+  return new BABYLON.Vector3(S.x+L.ax*a+L.fx*k, BSIT.seatY+0.008-(lie?0.368:0), S.z+L.az*a+L.fz*k); }
 function benchFold(){ if(!BSIT.b || !BSIT.reading) return; BSIT.reading=false; _benchPose(); }
 function benchLeavePaper(){
   if(!BSIT.b || !NEWS.has) return;
   const S=BSIT.S, L=BSIT.L;
   /* resta sulla seduta accanto a te (dal lato dove c'e' ancora panchina) */
   const t=(S.x-L.cx)*L.ax+(S.z-L.cz)*L.az, side=(t+0.4<=L.half+0.3)?0.4:-0.4;
-  newsDrop(new BABYLON.Vector3(S.x+L.ax*side,BSIT.seatY+0.008,S.z+L.az*side),Math.atan2(L.ax,L.az));
+  newsDrop(_benchSide(side),Math.atan2(L.ax,L.az));
   BSIT.reading=false; _benchPose();
   toast("\u{1F5DE}️ You leave the newspaper on the bench.");
 }
@@ -19337,7 +19365,7 @@ function _newsSrc(){
   if(COMIC_ST.veh==="bus" && typeof BUS!=="undefined" && BUS.seat){ const S=busL2W(BUS.seat.x,busSeatY(),BUS.seat.z);
     return { T:{ d:0.49, y:S.y+1.015 }, hip:0.04, scoot:0 }; }
   return null; }
-function newsTilt(){ return (_newsSrc()?NEWS_TAV.tilt:NEWS_TILT)+((typeof _loungeLie==="function" && _loungeLie() && BSIT.reading)?LOUNGE_A:0); }
+function newsTilt(){ return (_loungeLie() && BSIT.reading)?LIE_READ.tilt:(_newsSrc()?NEWS_TAV.tilt:NEWS_TILT); }
 /* il tavolo nel sistema del corpo che si sta calcolando (vedi SIT_FRAME):
    edge = il bordo del piano lungo f, y = la quota del piano */
 function _newsTab(f){ const R=_newsSrc(), F=SIT_FRAME; if(!R || !F.hip) return null;
@@ -19737,7 +19765,7 @@ function newsTick(){
   if(BSIT.b){                                         // seduto senza leggere: sulla seduta accanto a te
     F.rotationQuaternion=null;
     const S=BSIT.S, L=BSIT.L, t=(S.x-L.cx)*L.ax+(S.z-L.cz)*L.az, sd=(t+0.35<=L.half+0.3)?0.35:-0.35;
-    F.position.set(S.x+L.ax*sd, BSIT.seatY+0.008, S.z+L.az*sd);
+    F.position.copyFrom(_benchSide(sd));
     F.rotation.set(0,Math.atan2(L.ax,L.az),Math.PI/2); return; }
   /* in piedi: stretto per il bordo di sopra fra pollice e dita, il resto
      pende lungo la gamba (prima il centro del giornale stava SULLA mano e
@@ -20353,7 +20381,7 @@ function comicLeaveBench(){
   if(!BSIT.b || comicSt()!=="carry") return;
   const S=BSIT.S, L=BSIT.L, t=(S.x-L.cx)*L.ax+(S.z-L.cz)*L.az, side=(t+0.4<=L.half+0.3)?-0.4:0.4;   // dall'altra parte del giornale
   try{ comicPutAway(); }catch(e){}
-  comicSet("ground",{ area:"town", x:S.x+L.ax*side, y:BSIT.seatY+0.008, z:S.z+L.az*side, ry:Math.atan2(L.ax,L.az) });
+  const q=_benchSide(side); comicSet("ground",{ area:"town", x:q.x, y:q.y, z:q.z, ry:Math.atan2(L.ax,L.az) });
   comicGroundMesh();
   toast("\u{1F4D6} You leave your comic on the bench. You can pick it up again (P). · Fumetto lasciato qui");
 }
@@ -70709,6 +70737,7 @@ function _camKeys(){
 function _povPlace(){
   const ry=player.rotation.y;
   if(_povBed()){ const e=_povBedEyes(); if(e){ camera.target.copyFrom(e); return; } }   // 🛏️ gli occhi della testa sdraiata
+  if(_loungeLie()){ const e=_povLieEyes(); if(e){ camera.target.copyFrom(e); return; } }
   /* seduti (diner) gli occhi scendono di quanto e' sceso il corpo */
   const sit=(typeof SIT!=="undefined" && SIT.on)?SIT.drop:0;
   /* 18 dic 2026 (Giacomo, con la visuale O dietro il bancone del caffe'):
@@ -70720,6 +70749,11 @@ function _povPlace(){
   try{ const d=_povHeadFollow(); if(d) camera.target.addInPlace(d); }catch(e){}
   try{ const e=mvEye(); if(e) camera.target.addInPlace(e); const s=skrEye(); if(s) camera.target.addInPlace(s); }catch(e){}   // 🤸 24 dic: abbassati, in salto… gli occhi stanno dove sta la testa
 }
+/* 30 dic: sdraiati sulla sdraio il busto e' all'indietro, ma gli occhi restavano dritti sopra l'anca, davanti al fumetto: leggendo
+   con O non lo si vedeva. Gli occhi stanno nella testa vera. */
+function _povLieEyes(){ const h=_povHeadNode(); if(!h || !BSIT.f) return null; _eatChain(h);
+  const f=BSIT.f, A=LOUNGE_A-(BSIT.reading?LIE_READ.nod:0), c=Math.cos(A), n=Math.sin(A);     // su e avanti della testa
+  return h.getAbsolutePosition().add(f.scale(-n*0.10+c*0.08)).add(new BABYLON.Vector3(0,c*0.10+n*0.08,0)); }
 const CJ_POV={ up:0.6, beta:Math.PI/2-0.42, tilted:false, t:0 };
 function cjPovUp(){
   const on=typeof CJ!=="undefined" && CJ.behind && typeof _jobCafe==="function" && _jobCafe(), now=performance.now();
@@ -98847,18 +98881,18 @@ function _rvLieHead(n,b,H){
   const c=new V(b.x,L.seatY-0.368+0.64,b.z).subtract(f.scale(0.76)).add(k.scale(0.0075));
   /* collo, testa e mani non sono fra le ossa di chi sta seduto: da qui in poi sono fermate anche loro */
   const me=root===avatarRoot;                     // il giocatore ha le dita vere: niente manopole, le muove la sua mano
-  n.pins=n.pins.concat(_restPinsFor(root,me?/^(Neck|Head)$/:/^(Neck|Head|Palm|MiddleHand|Fingers|Thumb[12])(\.[LR])?$/,n.pins.map(p=>p.tn)));
+  n.pins=n.pins.concat(_restPinsFor(root,me?/^(Neck|Head|(Thumb|Index|Middle|Ring|Pinky)[1-4]\.[LR])$/:/^(Neck|Head|Palm|MiddleHand|Fingers|Thumb[12])(\.[LR])?$/,n.pins.map(p=>p.tn)));
   _applyPins(n.pins); n.carrier.computeWorldMatrix(true); _sitRefresh(root);
   const tns=n.pins.map(p=>p.tn), end=(t,r)=>new RegExp("(^|_)"+r+"$").test(t.name);
   const put=t=>{ const p=n.pins.find(p=>p.tn===t); if(p) p.q=t.rotationQuaternion.clone(); };
   const top=r=>{ const g=tns.filter(t=>end(t,r)); return g.filter(t=>!g.some(a=>a!==t && t.isDescendantOf(a))); };   // una per catena (vedi sitPoseFor)
   const side=p=>V.Dot(p.subtract(c),x)>0?1:-1;
   const neck=top("Neck"); if(!neck.length) return;
-  const pv=neck[0].getAbsolutePosition().clone(), nodTo=s.scale(Math.cos(H.nod)).add(k.scale(Math.sin(H.nod)));
-  neck.concat(top("Head").filter(h=>!neck.some(q=>h.isDescendantOf(q)))).forEach(t=>{ _sitWorldRot(t,pv,s,nodTo); put(t); }); _sitRefresh(root);
+  const pv=neck[0].getAbsolutePosition().clone(), nodTo=s.scale(Math.cos(H.nod)).add(k.scale(Math.sin(H.nod))), yw=H.yaw||0;
+  neck.concat(top("Head").filter(h=>!neck.some(q=>h.isDescendantOf(q)))).forEach(t=>{ _sitWorldRot(t,pv,s,nodTo); if(yw) _sitWorldRot(t,pv,k,k.scale(Math.cos(yw)).add(x.scale(Math.sin(yw)))); put(t); }); _sitRefresh(root);
   const ik=(o,sd,q)=>q.__ik||(q.__ik=_eatIK(q.pU,q.l1,q.l2,
     c.add(x.scale(H.x*side(q.pU))).add(s.scale(H.s+(sd==="L"?H.ds||0:0))).add(k.scale(H.k+(sd==="L"?H.dk:0))),
-    H.belly?o.add(k.scale(-0.6)):o.add(k.scale(0.25)).add(s.scale(0.25))));
+    H.el?o.scale(H.el[0]).add(k.scale(H.el[1])).add(s.scale(H.el[2])):H.belly?o.add(k.scale(-0.6)):o.add(k.scale(0.25)).add(s.scale(0.25))));
   _armPose(root,tns,f,(o,sd,q)=>ik(o,sd,q).e.subtract(q.pU),(o,sd,q)=>{ const r=ik(o,sd,q); return r.w.subtract(r.e); },null).forEach((q,t)=>put(t));
   /* le mani a manopola (_handBasis non le conosce): prima la direzione delle dita, poi il pollice lungo il busto (in giu' dietro la nuca, in su sulla pancia) */
   ["L","R"].forEach(sd=>top("Palm\\."+sd).forEach(P=>{ const sub=r=>tns.find(t=>end(t,r+"\\."+sd) && t.isDescendantOf(P)), F=sub("Fingers"), T=sub("Thumb2"); if(!F||!T) return;
@@ -98868,7 +98902,8 @@ function _rvLieHead(n,b,H){
   if(me) ["L","R"].forEach(sd=>tns.filter(t=>end(t,"Wrist\\."+sd)).forEach(W=>{ const hb=_handBasis(W); if(!hb) return;
     const p=W.getAbsolutePosition().clone(), d=x.scale(-side(p)*Math.cos(H.up)).add(s.scale(Math.sin(H.up))).normalize(), flat=v=>v.subtract(d.scale(V.Dot(v,d)));
     _sitWorldRot(W,p,hb.d,d); _sitRefresh(root);
-    const h2=_handBasis(W), nn=h2.n.scale(_palmSign(W)); _sitWorldRot(W,p,flat(nn),flat(k.scale(H.belly?-1:1))); _sitRefresh(root); put(W); }));
+    const h2=_handBasis(W), nn=h2.n.scale(_palmSign(W)); _sitWorldTwist(W,p,d,flat(nn),flat(k.scale(H.belly?-1:1))); _sitRefresh(root); put(W);
+    if(H.curl){ _curlFingers(W,k.scale(H.belly?-1:1),H.curl,0.3); W.getDescendants(false).forEach(put); } }));
   n.__lieHd=!H.belly; }
 function _rvLieBones(n){
   /* solo ossa: niente nodi che portano mesh (Chloe ha un «Formad_Head», il contenitore dei capelli) */
@@ -127314,9 +127349,7 @@ function phHand(P,ax,w){
     let h=phW(A.H).clone(); const dir=()=>phW(A.F.Middle[1]).subtract(phW(A.F.Middle[0])).normalize();
     _sitWorldRot(A.H,h,dir(),dW);
     let hb=null; h=phW(A.H).clone(); { const d=dir(), a=phW(A.F.Index[1]).subtract(phW(A.F.Pinky[1])); hb=V.Cross(d,a).normalize(); }
-    const a=hb.subtract(dW.scale(V.Dot(hb,dW))), b=nW.subtract(dW.scale(V.Dot(nW,dW))); if(a.length()>1e-3){ a.normalize(); b.normalize();
-      if(V.Dot(a,b)<-0.9){ const m=V.Cross(dW,a).normalize(); _sitWorldRot(A.H,h,a,m); phW(A.H); _sitWorldRot(A.H,h,m,b); }   // 30 dic: mezzo giro = asse a caso, la mano si staccava dal telefono: si fa in due quarti attorno alle dita
-      else _sitWorldRot(A.H,h,a,b); }
+    const a=hb.subtract(dW.scale(V.Dot(hb,dW))), b=nW.subtract(dW.scale(V.Dot(nW,dW))); _sitWorldTwist(A.H,h,dW,a,b);
     /* dita: girano sul posto, nel sistema del telefono; una volta trovate restano (rotazioni locali) */
     phW(A.H);
     if(!A.fq){ A.fq=[]; Object.keys(G.fing).forEach(f=>{ const ch=A.F[f], from=f==="Thumb"?0:1;
