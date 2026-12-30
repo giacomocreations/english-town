@@ -96181,6 +96181,26 @@ function carmDoor(C){ const D=tlDoorBuild(C), F=AUTO_FLEET[C.fid]||{}, zH=D&&D.s
   if(D){ const hg=D.hinges[0]; const a=hg.rotation.clone(); hg.rotation.set(0,0,0); hg.computeWorldMatrix(true); const inv=hg.getWorldMatrix().clone().invert(); ["out","inn"].forEach(k=>{ o[k+"L"]=BABYLON.Vector3.TransformCoordinates(tlAutoL2W(o[k][0],o[k][1],o[k][2]),inv); });
     hg.rotation.copyFrom(a); o.at=k=>{ hg.computeWorldMatrix(true); return carmW2L(C,BABYLON.Vector3.TransformCoordinates(o[k+"L"],hg.getWorldMatrix())); }; } else o.at=k=>o[k];
   return o; }
+/* 30 dic (Giacomo: «quando sono uscito dalla macchina, c'era un'altra parcheggiata, sono entrato dentro quella ... deve uscire rimanendo nel
+   proprio parcheggio»): quanto posto c'e' a sinistra. Negli stalli (citta', aeroporto, fiume) si resta SEMPRE nel proprio, anche se accanto e' vuoto;
+   altrove si guarda solo se c'e' un'auto ferma vicina.
+   side = fiancata vera (senza specchietti), xs = dove si sta in piedi e si cammina, g = aria fino all'auto accanto, end = da che capo si esce (1 muso, -1 coda).
+   Ritorna null se c'e' tutto il posto che serve (movimento registrato com'e'). */
+function carmStall(C){ const p=C.root.position, at=S=>Math.hypot(S.x-p.x,S.z-p.z)<1.2; try{ if(RIVER.stalls && RIVER.zone(p.x,p.z)) return AUTO.rvPark?0:1; }catch(e){}
+  if(AP_STALLS.some(at)) return 1; if(AUTO_STALLS.some(at)) return Math.cos(C.root.rotation.y-TRAFFIC_YAW)>0?1:-1; return 0; }
+function carmXs(C,root){ const o=root.position, c0=carmW2L(C,o), v=new BABYLON.Vector3(), q=new BABYLON.Vector3(); let a=9, b=-9;      // da dove a dove arriva la carrozzeria (sotto gli specchietti), nelle coordinate di C
+  root.computeWorldMatrix(true); root.getChildMeshes(false).forEach(m=>{ try{ if(!m.isEnabled()) return; const P=m.getVerticesData(BABYLON.VertexBuffer.PositionKind); if(!P) return; const W=m.computeWorldMatrix(true), st=3*Math.max(1,Math.floor(P.length/3/2500));
+    for(let i=0;i<P.length;i+=st){ v.copyFromFloats(P[i],P[i+1],P[i+2]); BABYLON.Vector3.TransformCoordinatesToRef(v,W,q); if(q.y-o.y>0.75) continue; const l=carmW2L(C,q); if(Math.abs(l[2]-c0[2])>1.4) continue; if(l[0]<a) a=l[0]; if(l[0]>b) b=l[0]; } }catch(e){} });
+  if(b-a<1.5 || b-a>2.4){ a=c0[0]-1.02; b=c0[0]+1.02; } return [a,b]; }
+function carmRoom(C){ const end=carmStall(C), L=new Set(), add=r=>{ if(r && r!==C.root) L.add(r); }; let g=9;
+  PARKED_CARS.forEach(p=>add(p.root)); Object.keys(AUTO_FLEET).forEach(k=>add(AUTO_FLEET[k].car&&AUTO_FLEET[k].car.root)); try{ HT.cars.forEach(c=>add(c.root)); }catch(e){} try{ Presenza.autoPeers().forEach(c=>add(c&&c.root)); }catch(e){}
+  const side=Math.max(0.8,Math.min(C.HW,-carmXs(C,C.root)[0]));
+  L.forEach(r=>{ if(!r.isEnabled()) return; const p=carmW2L(C,r.position); if(p[0]>-1.2 || p[0]<-4 || Math.abs(p[2])>C.HL+1.6) return; g=Math.min(g,-side-carmXs(C,r)[1]); });
+  if(!end && g>1.45) return null; const lim=Math.max(0.5,Math.min(g,0.85)); return { side, g, end, xs:side+lim/2, cap:lim/2+0.05, dz:0 }; }
+/* quanto si puo' aprire la portiera normale senza toccare l'auto accanto (quelle a forbice si alzano: niente limite) */
+function carmDoorLim(C,rm){ const D=C.door; if(!D) return; D.lm=1; if(rm && D.swing) D.lm=Math.min(1,Math.asin(Math.min(0.97,Math.max(0.2,Math.min(rm.g,0.95)-0.10)/(1.25*AUTO_FLEET[C.fid].k)))/1.12); }
+/* il posto stretto: fuori dalla fiancata le distanze si accorciano, e con la portiera normale il passo di lato diventa un passo verso la coda, dietro la portiera */
+function carmSqueeze(M,p){ const R=M.rm; if(!R) return; const d=-R.side-p[0]; if(d<=0) return; p[0]=-R.side-R.cap*(1-Math.exp(-d/R.cap)); if(R.dz) p[2]-=R.dz*_cmS(d,0.05,0.62); }
 /* gli scarti fra la registrazione e quest'auto */
 function carmFit(M,t){ const { k, S, HW }=M, o=M.o, a=carmAt(M.kind,t), g=0.105*k, up=(p,q)=>_dAdd(_dMul(p,k),_qV(q,[0,-g,0]));      // piede = pianta sotto la caviglia
   const h=_dMul(a.hip,k), L=up(a.L,a.FtL), R=up(a.R,a.FtR), mix=(A,B,u,v)=>[A[0]+(B[0]-A[0])*u,A[1]+(B[1]-A[1])*(v==null?u:v),A[2]+(B[2]-A[2])*u];
@@ -96188,7 +96208,7 @@ function carmFit(M,t){ const { k, S, HW }=M, o=M.o, a=carmAt(M.kind,t), g=0.105*
   if(M.kind==="in"){ const s2=_cmS(t,1.55,2.1); H1=mix(mix(o.s,o.s2,s2),o.h,_cmS(t,2.15,3.3),_cmS(t,2.35,3.15)); L1=mix(mix(o.s,o.s2,_cmS(t,1.55,2.05)),o.l,_cmS(t,2.95,3.4)); R1=mix(o.s,o.r,_cmS(t,2.05,2.65));
     R1[1]+=M.sill*_dBell(t,2.38,0.34); L1[1]+=M.sill*_dBell(t,3.18,0.27); }
   else { H1=mix(o.h,o.s,_cmS(t,1.4,2.5),_cmS(t,1.75,2.5)); L1=mix(o.l,o.s,_cmS(t,1.45,1.95)); R1=mix(o.r,o.s,_cmS(t,2.25,2.8)); L1[1]+=M.sill*_dBell(t,1.66,0.24); R1[1]+=M.sill*_dBell(t,2.5,0.3); }
-  a.hip=_dAdd(h,H1); a.L=_dAdd(L,L1); a.R=_dAdd(R,R1); return a; }
+  a.hip=_dAdd(h,H1); a.L=_dAdd(L,L1); a.R=_dAdd(R,R1); if(M.rm){ carmSqueeze(M,a.hip); carmSqueeze(M,a.L); carmSqueeze(M,a.R); } return a; }
 /* la posa (coordinate dell'auto) sulle ossa, visto dal giocatore dov'e' adesso */
 function carmSolve(M,a,hand,hw){
   const X=M.X, N=X.N, C=M.C; let loc=M.loc, qi=M.qi;                                  // M.loc e M.qi: chi non e' in auto (le punizioni) porta il suo sistema
@@ -96226,18 +96246,19 @@ function carmNew(C,kind){ const X=carmRig(); if(!X) return null;
   const M={ C, X, kind, k:(X.leg+X.g)/0.932, HW:C.HW, out:dnPins(X), gy:C.root.position.y, sill:0.10, ev:[], o:{} }; return M; }
 function carmCan(C){ try{ return !!C && C.seat.x<0 && SIT.on && !!carmRig(); }catch(e){ return false; } }
 /* da a a b senza passare dentro l'auto: gli spigoli da girare (coordinate dell'auto) */
-function carmVia(C,a,b){ const W=C.HW+0.32, L=C.HL+0.35, cut=(p,q)=>{ let t0=0, t1=1; for(const [i,m] of [[0,W-0.05],[1,L-0.05]]){ const d=q[i]-p[i]; if(Math.abs(d)<1e-6){ if(Math.abs(p[i])>=m) return false; continue; } let u=(-m-p[i])/d, v=(m-p[i])/d; if(u>v) [u,v]=[v,u]; t0=Math.max(t0,u); t1=Math.min(t1,v); } return t1-t0>0.02; };
+function carmVia(C,a,b){ const W=C.rm?C.rm.xs+0.03:C.HW+0.32, L=C.HL+0.35, cut=(p,q)=>{ let t0=0, t1=1; for(const [i,m] of [[0,W-0.05],[1,L-0.05]]){ const d=q[i]-p[i]; if(Math.abs(d)<1e-6){ if(Math.abs(p[i])>=m) return false; continue; } let u=(-m-p[i])/d, v=(m-p[i])/d; if(u>v) [u,v]=[v,u]; t0=Math.max(t0,u); t1=Math.min(t1,v); } return t1-t0>0.02; };
   if(!cut(a,b)) return []; const K=[[-W,-L],[W,-L],[W,L],[-W,L]], len=P=>P.reduce((s,p,i)=>i?s+Math.hypot(p[0]-P[i-1][0],p[1]-P[i-1][1]):0,0), bad=p=>{ try{ const q=tlAutoL2W(p[0],0,p[1]); return blocked(q.x,q.z)?6:0; }catch(e){ return 0; } }; let best=null;
   for(let i=0;i<4;i++) for(const s of [0,1,-1]){ const V=s?[K[i],K[(i+s+4)%4]]:[K[i]], P=[a,...V,b]; let ok=true; for(let j=1;j<P.length;j++) if(cut(P[j-1],P[j])) ok=false; if(!ok) continue; const c=len(P)+V.reduce((q,p)=>q+bad(p),0); if(!best||c<best.c) best={ c, V }; }
   return best?best.V:[]; }
 /* cammina per i punti P (coordinate dell'auto), poi si gira verso yaw */
-function carmWalk(C,P,yaw,cb){ const W=P.map(p=>tlAutoL2W(p[0],0,p[1])), sp=2.0; let i=0, L=performance.now(); const p=player.position; try{ playAvatarAnim("Walk"); }catch(e){}
+function carmWalk(C,P,yaw,cb){ const W=P.map(p=>tlAutoL2W(p[0],0,p[1])), sp=2.0; let i=0, fermo=false, L=performance.now(); const p=player.position; try{ playAvatarAnim("Walk"); }catch(e){}
   const ob=scene.onBeforeRenderObservable.add(()=>{ const n=performance.now(); let dt=Math.min(0.1,(n-L)/1000); L=n; let s=sp*dt; const last=()=>i>=W.length-1; while(s>0 && i<W.length){ const dx=W[i].x-p.x, dz=W[i].z-p.z, d=Math.hypot(dx,dz); if(d<=s){ p.x=W[i].x; p.z=W[i].z; s-=d; i++; } else { p.x+=dx/d*s; p.z+=dz/d*s; s=0; } if(d>0.02) carmWalk.r=Math.atan2(dx,dz); }
-    const near=last() && Math.hypot(W[W.length-1].x-p.x,W[W.length-1].z-p.z)<0.45, to=(i>=W.length||near)?yaw:carmWalk.r, d=tlAngTo(player.rotation.y,to)-player.rotation.y; player.rotation.y+=Math.sign(d)*Math.min(Math.abs(d),6.5*dt);
+    if(C.rm && i>=W.length && !fermo){ fermo=true; try{ playAvatarAnim(IDLE_ANIM); }catch(e){} }      // fra due auto ci si gira da fermi: un passo di lato finirebbe sotto quella accanto
+    const near=!C.rm && last() && Math.hypot(W[W.length-1].x-p.x,W[W.length-1].z-p.z)<0.45, to=(i>=W.length||near)?yaw:carmWalk.r, d=tlAngTo(player.rotation.y,to)-player.rotation.y; player.rotation.y+=Math.sign(d)*Math.min(Math.abs(d),6.5*dt);
     if(i>=W.length && Math.abs(tlAngTo(player.rotation.y,yaw)-player.rotation.y)<0.12){ scene.onBeforeRenderObservable.remove(ob); cb(); } }); }
 /* SALIRE: ritorna false se questo corpo non si puo' muovere cosi' (si usa il modo vecchio) */
 function carmEnter(C,done){
-  const M=carmNew(C,"in"); if(!M) return false; const Q=carmDoor(C), k=M.k; let S; try{ S=carmSeatPlan(C,M.X); }catch(e){ console.warn("[salita auto]",e); try{ tlAutoRecline(false); playerStand(); }catch(x){} return false; }
+  const M=carmNew(C,"in"); if(!M) return false; const Q=carmDoor(C), k=M.k; const rm=M.rm=C.rm=carmRoom(C); carmDoorLim(C,rm); let S; try{ S=carmSeatPlan(C,M.X); }catch(e){ console.warn("[salita auto]",e); try{ tlAutoRecline(false); playerStand(); }catch(x){} return false; }
   const e=carmAt("in",4.75), g=0.105*k, sole=(p,q)=>_dAdd(_dMul(p,k),_qV(q,[0,-g,0]));
   const y0=-0.002; M.o.s=[-C.HW-1.10*k,y0,Q.zR+0.17+0.15*k]; M.o.s2=[-C.HW-0.15-1.22*k,y0,M.o.s[2]]; M.o.h=_dSub(S.hip,_dMul(e.hip,k)); M.o.l=_dSub(S.L,sole(e.L,e.FtL)); M.o.r=_dSub(S.R,sole(e.R,e.FtR)); M.S=S;
   M.t0=0.78; M.t1=5.0; M.rate=1.15; M.fi=0.26; M.fo=0.7;
@@ -96245,18 +96266,24 @@ function carmEnter(C,done){
   M.ev=[{ t:1.08, f:()=>tlDoorAnim(C,1,620/M.rate) },{ t:3.62, f:()=>tlDoorAnim(C,0,620/M.rate) },
     { t:M.t1-M.fo, f:()=>{ tlAutoSeat(); M.fix=true; } }];                    // da qui sotto c'e' la posa seduta di sempre, e ci si sfuma dentro
   M.done=()=>{ if(!M.fix) tlAutoSeat(); if(C.door && C.door.a>0 && !C.door.ob) tlDoorAnim(C,0,500); done(); };
+  if(rm && Q.D && Q.D.swing) rm.dz=Math.max(0,Math.min(0.9,carmFit(M,M.t0).hip[2]-(Q.zR-0.28)));
   const a=carmFit(M,M.t0), f=_qV(a.Hips,[0,0,1]), yaw=tlAutoH()+Math.atan2(f[0],f[2]), to=[a.hip[0],a.hip[2]]; let fr=carmW2L(C,player.position); fr=[fr[0],fr[2]];
-  if(Math.abs(fr[0])<C.HW+0.2 && Math.abs(fr[1])<C.HL+0.2) fr=[fr[0]<0?-C.HW-0.35:C.HW+0.35,fr[1]];
+  const X0=rm?rm.xs:C.HW+0.35; if(Math.abs(fr[0])<(rm?X0-0.1:C.HW+0.2) && Math.abs(fr[1])<C.HL+0.2) fr=[fr[0]<0?-X0:X0,fr[1]];
   if(Math.hypot(fr[0]-to[0],fr[1]-to[1])>9) fr=[to[0]-0.3,to[1]-2];
   const w=tlAutoL2W(fr[0],0,fr[1]); player.position.set(w.x,C.root.position.y,w.z);
-  carmWalk(C,[...carmVia(C,fr,to),to],yaw,()=>{ M.n0=performance.now(); CARM.on=M; });
+  let P=[...carmVia(C,fr,to),to];
+  /* fra due auto si entra dal capo dello stallo e si cammina lungo la fiancata, mai di traverso dentro la vicina */
+  if(rm && !(Math.abs(fr[0]+rm.xs)<0.3 && Math.abs(fr[1])<C.HL+0.5)){ const E=C.HL+0.5, e=Math.abs(fr[1])>C.HL?Math.sign(fr[1]):(Math.abs(E-fr[1])+Math.abs(E-to[1])<Math.abs(E+fr[1])+Math.abs(E+to[1])?1:-1), c=[-rm.xs,e*E], o=Math.abs(fr[1])<E?[fr[0],e*E]:fr;
+    P=[...(o===fr?[]:[o]),...carmVia(C,o,c),c,to]; }
+  carmWalk(C,P,yaw,()=>{ M.n0=performance.now(); CARM.on=M; });
   return true; }
 /* SCENDERE, dalla portiera del proprio posto; done = in piedi accanto all'auto */
 function carmExit(C,done){
-  const M=carmNew(C,"out"); if(!M || !SIT.on) return false; const Q=carmDoor(C), k=M.k, X=M.X; _applyPins(SIT.pins); player.computeWorldMatrix(true); _sitRefresh(avatarRoot);
+  const M=carmNew(C,"out"); if(!M || !SIT.on) return false; const Q=carmDoor(C), k=M.k, X=M.X; const rm=M.rm=C.rm=carmRoom(C); carmDoorLim(C,rm); _applyPins(SIT.pins); player.computeWorldMatrix(true); _sitRefresh(avatarRoot);
   const w=n=>carmW2L(C,X.N[n].tn.getAbsolutePosition()), S={ hip:_dMul(_dAdd(w("UpperLeg.L"),w("UpperLeg.R")),0.5), L:w("Foot.L"), R:w("Foot.R") }, e=carmAt("out",0.3), g=0.105*k, sole=(p,q)=>_dAdd(_dMul(p,k),_qV(q,[0,-g,0]));
   M.o.h=_dSub(S.hip,_dMul(e.hip,k)); M.o.l=_dSub(S.L,sole(e.L,e.FtL)); M.o.r=_dSub(S.R,sole(e.R,e.FtR)); M.o.s=[-C.HW-0.15+0.68*k,-0.002,M.o.h[2]];
   M.t0=0.3; M.t1=2.95; M.rate=1.15; M.fi=0.35; M.fo=0.0; M.fix=true;
+  if(rm && Q.D && Q.D.swing) rm.dz=Math.max(0,Math.min(0.9,carmFit(M,M.t1).hip[2]-(Q.zR-0.28)));
   const open=C.door && C.door.a>0.5;
   M.hand=t=>{ const a=_cmS(t,0.5,0.75)*(Q.D&&Q.D.swing?1-_cmS(t,1.4,1.65):1-_cmS(t,1.0,1.2)); return a>0&&!open?[Q.at("inn"),a]:[[0,0,0],0]; };
   M.ev=[{ t:M.t0+M.fi, f:()=>{ tlAutoRecline(false); playerStand(); M.fix=false; } }]; if(!open) M.ev.push({ t:0.78, f:()=>tlDoorAnim(C,1,700/M.rate) });
@@ -96414,7 +96441,7 @@ function tlDoorAnim(C,to,ms,cb){
   if(D.swing && to>0) D.one=C.seat.x<0?0:1;      // 25 dic: sempre la portiera del proprio posto (prima, col marciapiede a destra, si usciva attraversando l'auto)
   D.ob=scene.onBeforeRenderObservable.add(()=>{
     const q=Math.min(1,(performance.now()-t0)/(ms||900)), u=q*q*(3-2*q);
-    D.a=a0+(to-a0)*u; if(D.swing) D.hinges.forEach((hg,i)=>{ hg.rotation.y=i===D.one?D.a*(i?-1.12:1.12):0; }); else D.hinges.forEach(hg=>{ hg.rotation.x=D.a*1.22; });      // ~70 gradi: la coda della portiera sale
+    D.a=a0+(to-a0)*u; if(D.swing) D.hinges.forEach((hg,i)=>{ hg.rotation.y=i===D.one?D.a*(D.lm||1)*(i?-1.12:1.12):0; }); else D.hinges.forEach(hg=>{ hg.rotation.x=D.a*1.22; });      // ~70 gradi: la coda della portiera sale
     if(q>=1){ scene.onBeforeRenderObservable.remove(D.ob); D.ob=null; if(to<=0) tlDoorPeek(C,false); if(cb) cb(); } });
 }
 /* l'abitacolo visto da fuori, a portiera aperta: solo cio' che sta dentro la scocca */
@@ -97196,7 +97223,11 @@ function tlAutoPullOver(tc,why){
 function tlAutoGetOut(){ const C=AUTO.car; if(!C || AUTO.phase==="enter" || AUTO.phase==="exit") return;
   /* v521: anche qui si esce camminando, senza nero: dal lato del posto, accanto alla portiera */
   const sd=C.seat.x<0?-1:1; let spot=null;
-  for(const d of [C.HW+0.8,C.HW+1.3]) for(const s2 of [sd,-sd]){ if(spot) break;
+  /* 30 dic: in uno stallo si esce lungo la propria fiancata fino al capo dell'auto (mai fermi fra due auto) */
+  const rm=sd<0?carmRoom(C):null;
+  if(rm){ const w=(x,z)=>{ const q=tlAutoL2W(x,0,z); return { x:q.x, z:q.z }; }, e0=rm.end||-1;
+    for(const e of [e0,-e0]) for(const x of [-rm.xs*0.55,-rm.xs]){ if(spot) break; const p=w(x,e*(C.HL+0.95)); try{ if(blocked(p.x,p.z) || insideSolid(p.x,p.z,0.15)) continue; }catch(x2){} spot=p; spot.via=[w(-rm.xs,e*(C.HL+0.5))]; } }
+  if(!spot) for(const d of [C.HW+0.8,C.HW+1.3]) for(const s2 of [sd,-sd]){ if(spot) break;
     const p=tlAutoL2W(s2*d,0,C.seat.z+0.1); try{ if(!blocked(p.x,p.z) && !insideSolid(p.x,p.z,0.15)) spot={ x:p.x, z:p.z }; }catch(e){ spot={ x:p.x, z:p.z }; } }
   const end=()=>{ if(spot) tlAutoWalkOut(spot,()=>tlAutoEnd(()=>{},true,true));
     else tlAutoEnd(null,false,true); };
@@ -97211,19 +97242,20 @@ function tlAutoDrop(){
   const C=AUTO.car, tc=C.tc, P=AUTO.place, R=AUTO.route;
   if(!vero){ try{ tlAutoRecline(false); }catch(e){} try{ playerStand(); }catch(e){} }
   const h=tlAutoH(), nx=Math.cos(h)*tc.side, nz=-Math.sin(h)*tc.side;
-  let spot=null;
+  let spot=null; const rm=C.seat.x<0?carmRoom(C):null;
   /* v501: nello stallo (fra due auto) si scende DAVANTI, sul marciapiede di High Street */
   /* 23 dic: parcheggiata in retromarcia, il marciapiede e' DIETRO: si scende dalla portiera e si cammina di fianco all'auto */
-  if(AUTO.dropBack){ AUTO.dropBack=false; const w=(x,z)=>{ const q=tlAutoL2W(x,0,z); return { x:q.x, z:q.z }; }, sd=C.seat.x<0?-1:1, X=sd*(C.HW+0.55);
-    spot=w(X*0.55,-(C.HL+1.3)); spot.via=[w(X,C.seat.z-0.15),w(X,-(C.HL+0.5))]; spot.back=true; }
+  if(AUTO.dropBack){ AUTO.dropBack=false; const w=(x,z)=>{ const q=tlAutoL2W(x,0,z); return { x:q.x, z:q.z }; }, sd=C.seat.x<0?-1:1, X=rm?-rm.xs:sd*(C.HW+0.55);
+    spot=w(X*0.55,-(C.HL+1.3)); spot.via=rm?[w(X,-(C.HL+0.5))]:[w(X,C.seat.z-0.15),w(X,-(C.HL+0.5))]; spot.back=true; }
   /* 24 dic: all'aeroporto si e' entrati di muso: dalla portiera, di fianco all'auto, fino alla striscia davanti al terminal */
-  if(AUTO.dropNose){ AUTO.dropNose=false; const w=(x,z)=>{ const q=tlAutoL2W(x,0,z); return { x:q.x, z:q.z }; }, sd=C.seat.x<0?-1:1, X=sd*(C.HW+0.5);
-    spot={ x:C.root.position.x, z:-80.95, ry:Math.PI/2 }; spot.via=[w(X,C.seat.z-0.1),w(X,C.HL+0.35)]; }
+  if(AUTO.dropNose){ AUTO.dropNose=false; const w=(x,z)=>{ const q=tlAutoL2W(x,0,z); return { x:q.x, z:q.z }; }, sd=C.seat.x<0?-1:1, X=rm?-rm.xs:sd*(C.HW+0.5);
+    spot={ x:C.root.position.x, z:-80.95, ry:Math.PI/2 }; spot.via=rm?[w(X,C.HL+0.35)]:[w(X,C.seat.z-0.1),w(X,C.HL+0.35)]; }
   if(AUTO.dropFront){ AUTO.dropFront=false; const fx=Math.sin(h), fz=Math.cos(h);
     for(const d of [C.HL+0.9, C.HL+1.5]){ for(const sd of [0,-0.8,0.8]){
       const x=C.root.position.x+fx*d+fz*sd, z=C.root.position.z+fz*d-fx*sd;
       try{ if(!blocked(x,z)){ spot={x,z}; break; } }catch(e){ spot={x,z}; break; } } if(spot) break; }
-    if(!spot) spot={ x:C.root.position.x+fx*(C.HL+0.9), z:C.root.position.z+fz*(C.HL+0.9) }; }
+    if(!spot) spot={ x:C.root.position.x+fx*(C.HL+0.9), z:C.root.position.z+fz*(C.HL+0.9) };
+    if(rm){ const q=tlAutoL2W(-rm.xs,0,C.HL+0.4); spot.via=[{ x:q.x, z:q.z }]; } }
   if(!spot) for(const d of [C.HW+1.0, C.HW+1.6, C.HW+0.6]){ for(const f of [0,-1.2,1.2]){
     const x=C.root.position.x+nx*d+Math.sin(h)*f, z=C.root.position.z+nz*d+Math.cos(h)*f;
     try{ if(!blocked(x,z) && !insideSolid(x,z,0.15)){ spot={x,z}; break; } }catch(e){ spot={x,z}; break; } } if(spot) break; }
@@ -97264,9 +97296,10 @@ function tlAutoWalkOut(spot,done){
   if(carmCan(C)){ try{ avatarMeshes.forEach(m=>{ m.visibility=1; }); }catch(e){} try{ _povHead(0); }catch(e){} let ok=false;
     try{ ok=carmExit(C,()=>{ const l=q=>{ const v=carmW2L(C,{ x:q.x, y:0, z:q.z }); return [v[0],v[2]]; }, P=[]; let c=l(player.position); const c0=c;
       [...(spot.via||[]),spot].forEach(q=>{ const n=l(q); if(q!==spot && Math.hypot(n[0]-c0[0],n[1]-c0[1])<0.6) return; P.push(...carmVia(C,c,n),n); c=n; });
-      if(C.door&&C.door.swing&&P.length&&P[0][0]<0&&P[0][1]>0.5) P.unshift([-C.HW-1.3,0.3]);      // verso il muso: attorno alla portiera aperta
-      setTimeout(()=>{ if(C.door && C.door.a>0.01) tlDoorAnim(C,0,900); },1300); const p=P.length>1?P[P.length-2]:c0;
-      carmWalk(C,P,spot.yaw!=null?spot.yaw:Math.hypot(c[0]-p[0],c[1]-p[1])<0.35?player.rotation.y:tlAutoH()+Math.atan2(c[0]-p[0],c[1]-p[1]),()=>{ try{ carmHold(); playAvatarAnim(IDLE_ANIM); }catch(e){} try{ done(); }catch(e){ console.warn("[walk out]",e); } }); }); }catch(e){ console.warn("[discesa auto]",e); CARM.on=null; }
+      const av=C.door&&C.door.swing&&P.length&&P[0][0]<0&&P[0][1]>0.5, stretto=av&&C.rm;      // verso il muso: attorno alla portiera aperta; fra due auto non ci si passa: prima la si chiude
+      if(av && !stretto) P.unshift([-C.HW-1.3,0.3]);
+      const chiudi=()=>{ if(C.door && C.door.a>0.01) tlDoorAnim(C,0,900); }; if(stretto) chiudi(); else setTimeout(chiudi,1300); const p=P.length>1?P[P.length-2]:c0;
+      const via=()=>carmWalk(C,P,spot.yaw!=null?spot.yaw:Math.hypot(c[0]-p[0],c[1]-p[1])<0.35?player.rotation.y:tlAutoH()+Math.atan2(c[0]-p[0],c[1]-p[1]),()=>{ try{ carmHold(); playAvatarAnim(IDLE_ANIM); }catch(e){} try{ done(); }catch(e){ console.warn("[walk out]",e); } }); if(stretto){ try{ playAvatarAnim(IDLE_ANIM); }catch(e){} setTimeout(via,800); } else via(); }); }catch(e){ console.warn("[discesa auto]",e); CARM.on=null; }
     if(ok) return; }
   try{ tlAutoRecline(false); }catch(e){} try{ playerStand(); }catch(e){}
   try{ avatarMeshes.forEach(m=>{ m.visibility=1; }); }catch(e){}
