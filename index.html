@@ -35002,7 +35002,7 @@ const DialogueBox=(function(){
     return L.find(b=>_EXIT_RE.test(t(b))) || L.find(b=>_BYE_RE.test(t(b)) && !b.closest(".qm-body")) || null; }
   window._dlgFree=function(){ return [okSolo(true),exitBtn()].filter(Boolean); };
   function iniziato(){
-    try{ if(Mic.listening()) return true; }catch(e){}
+    try{ if(Mic.listening() || AUTO.mic) return true; }catch(e){}
     if(card.querySelector(".wt-slots .wt-tile")) return true;
     return [...card.querySelectorAll("input,textarea,select")].some(i=>i.type==="checkbox"||i.type==="radio"?i.checked!==i.defaultChecked:i.tagName==="SELECT"?i.selectedIndex>0:i.value!==i.defaultValue); }
   const CK={ x:0, y:0, id:null, swallow:0 };
@@ -95733,21 +95733,51 @@ function tlCallEtaWords(sec){
   return [en,it];
 }
 function tlCallEtaClock(sec){ sec=Math.max(0,Math.round(sec)); return Math.floor(sec/60)+":"+String(sec%60).padStart(2,"0"); }
-/* il cartellino sotto il bottone 🚗 */
+/* il cartellino col conto alla rovescia. 30 dic (Giacomo: «il timer della macchina che ho prenotato sovrascrive il menu a destra:
+   spostalo un po' e rendilo spostabile»): stava sotto il bottone 🚗, sopra il tasto di stelle e soldi. Ora sta a sinistra della fila dei
+   bottoni; se li' non c'e' posto (telefono) scende finche' non copre niente (CAR_ETA_HUD). Si trascina col mouse o col dito e resta dove
+   lo si mette (et_pm_car-eta); doppio click = torna al suo posto. */
+const CAR_ETA_HUD="#badge,#area-name,#quest-hud,#quest-nudge,#qbtn,#map-btn,#au-btn,#nb-btn,#fs-btn,#car-btn,#rideBtn,#skhBtn,#trickBtn,#home-btn,#star-btn,#ph-btn,#needs,#needs-alert,#quest-compass,#actBtn,#runBtn,#povBtn,#stick,#mvUp,#mvDown,#mvBtn,#dnBtn,#skBtn,#kbhelp,#kb-touch-help";
+function tlCallEtaPlace(el,b){
+  const W=innerWidth, H=innerHeight, w=el.offsetWidth, h=el.offsetHeight, o=_pmLoad("car-eta");
+  const put=(x,y)=>{ el.style.left=Math.round(Math.max(4,Math.min(x,W-w-4)))+"px"; el.style.top=Math.round(Math.max(4,Math.min(y,H-h-4)))+"px"; };
+  if(el.__drag) return;
+  if(o){ put(o.x,o.y); return; }
+  const R=[...document.querySelectorAll(CAR_ETA_HUD)].map(e=>{ const q=e.getBoundingClientRect(); return q.width && q.height && getComputedStyle(e).visibility!=="hidden"?q:null; }).filter(Boolean);
+  const free=(x,y)=>x>=4 && y+h<=H-4 && !R.some(q=>x<q.right+5 && x+w>q.left-5 && y<q.bottom+5 && y+h>q.top-5);
+  const c=b.getBoundingClientRect(), row=R.filter(q=>Math.abs(q.top-c.top)<8 && q.left>W*0.3).reduce((m,q)=>Math.min(m,q.left),c.left);
+  const y0=c.top+(c.height-h)/2;
+  if(free(row-w-10,y0)) return put(row-w-10,y0);
+  for(let y=c.bottom+6;y<H*0.6;y+=6) for(const x of [W-w-14,c.right-w,W-w-124,(W-w)/2]) if(free(x,y)) return put(x,y);
+  put(row-w-10,c.bottom+6);
+}
+function tlCallEtaDrag(el){
+  let id=null, sx=0, sy=0, x0=0, y0=0;
+  el.addEventListener("pointerdown",e=>{ if(e.button>0 || id!=null) return; e.preventDefault(); e.stopPropagation(); const r=el.getBoundingClientRect();
+    id=e.pointerId; sx=e.clientX; sy=e.clientY; x0=r.left; y0=r.top; try{ el.setPointerCapture(id); }catch(x){} });
+  el.addEventListener("pointermove",e=>{ if(e.pointerId!==id) return; const dx=e.clientX-sx, dy=e.clientY-sy;
+    if(!el.__drag){ if(Math.hypot(dx,dy)<5) return; el.__drag=true; el.style.cursor="grabbing"; el.style.outline="2px dashed #f2c230"; }
+    el.style.left=Math.max(4,Math.min(x0+dx,innerWidth-el.offsetWidth-4))+"px"; el.style.top=Math.max(4,Math.min(y0+dy,innerHeight-el.offsetHeight-4))+"px"; });
+  const end=e=>{ if(e.pointerId!==id) return; id=null; if(!el.__drag) return; el.__drag=false; el.style.cursor="grab"; el.style.outline="";
+    const r=el.getBoundingClientRect(); _pmSave("car-eta",{ x:Math.round(r.left), y:Math.round(r.top) }); };
+  el.addEventListener("pointerup",end); el.addEventListener("pointercancel",end); el.addEventListener("lostpointercapture",end);
+  el.addEventListener("dblclick",()=>{ _pmSave("car-eta",null); tlCallEtaChip(); });
+  addEventListener("resize",()=>{ try{ tlCallEtaChip(); }catch(e){} });
+}
 function tlCallEtaChip(){
   let el=document.getElementById("car-eta");
   const b=document.getElementById("car-btn");
   const on=AUTO_CALL.phase==="drive" && b && b.style.display!=="none" && AUTO_CALL.eta!=null;
   if(!on){ if(el) el.style.display="none"; return; }
-  if(!el){ el=document.createElement("div"); el.id="car-eta";
-    el.style.cssText="position:fixed;z-index:15;display:none;padding:4px 9px;border-radius:10px;background:rgba(29,42,50,.9);color:#fff;"
-      +"font:700 12px/1.25 system-ui,sans-serif;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,.25);pointer-events:none;white-space:nowrap";
-    document.body.appendChild(el); }
-  const F=AUTO_FLEET[AUTO_CALL.id]||{}, r=b.getBoundingClientRect();
+  if(!el){ el=document.createElement("div"); el.id="car-eta"; el.title="Drag to move \u00b7 Trascina per spostarlo (doppio click: torna al suo posto)";
+    el.style.cssText="position:fixed;z-index:16;display:none;padding:4px 9px;border-radius:10px;background:rgba(29,42,50,.9);color:#fff;"
+      +"font:700 12px/1.25 system-ui,sans-serif;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,.25);white-space:nowrap;"
+      +"cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none";
+    document.body.appendChild(el); tlCallEtaDrag(el); }
+  const F=AUTO_FLEET[AUTO_CALL.id]||{};
   el.innerHTML="\u{1F697} "+_escHtml(F.name||"Your car")+" · <b style='color:#f2c230'>"+tlCallEtaClock(AUTO_CALL.eta)+"</b>"
     +"<div style='font-weight:600;font-size:10.5px;opacity:.8'>arriving in · arriva tra</div>";
-  el.style.display="block";
-  el.style.top=Math.round(r.bottom+6)+"px"; el.style.right=Math.max(6,Math.round(window.innerWidth-r.right-40))+"px";
+  el.style.display="block"; tlCallEtaPlace(el,b);
 }
 function tlCallCars(){ const a=[]; if(odOn()) return a;     // 3 dic: in Open Day l'auto non si chiama
   try{ ["penny","jade","auto1","turbo","scarlet","cuore"].forEach(id=>{ if(tlAutoUnl(id)) a.push(id); }); }catch(e){} return a; }
@@ -95871,7 +95901,7 @@ function tlAutoStart(mode,id){
   AUTO.nightBack=rvNightBack();                             // 14 dic: di notte dal fiume si torna (vedi tlAutoTick)
   AUTO.on=true; AUTO.mode=mode||"book"; AUTO.phase="ask"; AUTO.pov=false; AUTO.said={}; AUTO.idle=0; AUTO.wantDest=null;
   document.body.classList.add("veh","auto");               // v500: schermo pulito in auto (vedi CSS body.veh)
-  AUTO.micOn=false; AUTO.micEnd=0;
+  if(AUTO.mic) AUTO.mic.finish(false); AUTO.micOn=false; AUTO.micEnd=0;
   AUTO.look={ y:0, p:0 }; AUTO.orbit=null; AUTO.turned=false; AUTO.kmh=40; AUTO.pend=0; AUTO.wild=0; AUTO.lastSay=""; AUTO.tour=null; AUTO.offer=null; AUTO.qT=0; AUTO.q=null; AUTO.place=null; AUTO.route=null;
   try{ if(!odOn()) autoErrCarica(); }catch(e){}     // 1 dic: gli errori dei test, pronti per la prima domanda
   /* v517: in citta', con l'auto ferma nel suo stallo, si sale DAVVERO: la
@@ -96370,22 +96400,51 @@ function tlAutoRestButtons(fb){
   fb.appendChild(row);
   const i=document.getElementById("tlAutoIn"); if(i){ i.value=""; i.placeholder="The Green Table, please."; try{ i.focus(); }catch(e){} }
 }
+/* 30 dic (Giacomo: «quando parlo con la macchina si chiude subito… il tempo per parlare»): il riconoscimento del browser finisce alla
+   prima pausa, e mezza frase partiva gia' come comando. Ora, come gli altri microfoni del gioco (12 dic), riparte da solo dopo ogni pausa e
+   si chiude dopo MIC_SILENCE_MS senza voce; per cominciare ci sono AUTO_MIC_WAIT ms. Quello che sente si vede subito nella casella;
+   ripremendo 🎤 (⏹) si finisce subito. Il pannello di bordo si ridisegna spesso: casella, bottone e scritta si cercano ogni volta per id
+   (tlAutoMicUi). AUTO.mic = l'ascolto in corso. */
+const AUTO_MIC_WAIT=12000, AUTO_MIC_MAX=60000;
+function tlAutoMicUi(){
+  const c=AUTO.mic; if(!c) return;
+  const b=document.getElementById(c.inputId==="tlAutoIn"?"tlAutoMic":"auto1-mic"), fb=document.getElementById(c.fbId);
+  if(b){ b.textContent=c.end?"\u{1F3A4}":"\u23F9"; b.style.background=c.end?"":"#ffd9d6"; b.title=c.end?"":"Finish \u00b7 Ho finito"; }
+  if(fb && !c.end){ fb.style.color="#1d4f5c"; fb.textContent=c.open?"\u{1F534} I'm listening\u2026 take your time.":"\u23F3 Wait\u2026"; }
+}
 function tlAutoMic(inputId,cb,fbId){
   if(!_SpkRec) return;
-  const fb=document.getElementById(fbId);
+  if(AUTO.mic){ const same=AUTO.mic.inputId===inputId; AUTO.mic.finish(same); if(same) return; }
   try{ TTS.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){}   // 9 dic: prima TTS.stop (la frase interrotta non si ridice)
-  try{ const r=new _SpkRec(); r.lang="en-GB"; r.interimResults=false; r.maxAlternatives=1;
-    r.onresult=e=>{ const t=(e.results[0]&&e.results[0][0]&&e.results[0][0].transcript)||"";
-      const i=document.getElementById(inputId); if(i) i.value=t; if(t) cb(t); };
-    r.onerror=e=>{ AUTO.micOn=false; AUTO.micEnd=performance.now(); if(fb) fb.textContent=(e.error==="not-allowed"||e.error==="service-not-allowed")
-      ? "⚠️ Allow the microphone in the browser — or type." : "⚠️ I didn't hear you well — try again, or type."; };
-    /* v516 (Giacomo, 22 nov: «se apro il microfono per parlare, la domanda
-       e le indicazioni sono rimandate finche' non finisco»): finche' il
-       microfono ascolta (e 3 s dopo, per leggere la risposta) il computer
-       di bordo non fa domande e il navigatore non parla (tlAutoMicBusy) */
-    r.onend=()=>{ AUTO.micOn=false; AUTO.micEnd=performance.now(); };
-    AUTO.micOn=true; r.start(); if(fb) fb.textContent="\u{1F534} I'm listening…";
-  }catch(e){ if(fb) fb.textContent="⚠️ Microphone not available — please type."; }
+  const c=AUTO.mic={ inputId, fbId, text:"", base:"", heard:false, open:false, end:false, err:"", t0:performance.now(), last:performance.now(), rec:null, tm:0 };
+  const field=()=>{ const i=document.getElementById(inputId); return i && i.getClientRects().length ? i : null; };
+  /* send=false: la finestra non c'e' piu', o e' partito un altro ascolto: niente comando */
+  c.finish=send=>{ if(c.end) return; c.end=true; clearInterval(c.tm); try{ c.rec.onend=c.rec.onresult=c.rec.onerror=null; c.rec.abort(); }catch(e){}
+    tlAutoMicUi(); if(AUTO.mic===c) AUTO.mic=null; AUTO.micOn=false; AUTO.micEnd=performance.now();
+    const fb=document.getElementById(fbId); if(fb && fb.textContent) fb.textContent="";
+    if(!send || !AUTO.on || !field()) return;
+    if(c.text){ cb(c.text); return; }
+    if(fb){ fb.style.color="#991b1b"; fb.textContent=c.err||"\u26A0\uFE0F I didn't hear you well \u2014 try again, or type."; } };
+  const run=()=>{ const r=c.rec=new _SpkRec(); r.lang="en-GB"; r.interimResults=true; r.continuous=false; r.maxAlternatives=1;
+    r.onaudiostart=()=>{ if(!c.open){ c.open=true; c.t0=c.last=performance.now(); try{ SFX.blip(); }catch(e){} tlAutoMicUi(); } };
+    r.onresult=e=>{ let t="";                                       // i pezzi si uniscono come in Mic (Android ripete quelli di prima)
+      for(let i=0;i<e.results.length;i++){ const p=String(e.results[i][0]&&e.results[i][0].transcript||"").replace(/\s+/g," ").trim(); if(!p) continue;
+        t=(t && p.toLowerCase().indexOf(t.toLowerCase())===0)?p:(t?t+" "+p:p); }
+      if(!t) return; c.heard=true; c.last=performance.now(); c.text=(c.base?c.base+" ":"")+micFix(t);
+      const i=field(); if(i) i.value=c.text; };
+    r.onerror=e=>{ const k=e&&e.error;
+      if(k==="not-allowed"||k==="service-not-allowed") c.err="\u26A0\uFE0F Allow the microphone in the browser \u2014 or type.";
+      else if(k==="audio-capture") c.err="\u26A0\uFE0F Microphone not available \u2014 please type.";
+      else if(k==="network") c.err="\u26A0\uFE0F The microphone needs the internet \u2014 please type.";
+      if(c.err) c.finish(true); };                                  // «no-speech» e simili: decide il tempo, qui sotto
+    r.onend=()=>{ if(c.end) return; c.base=c.text; c.rec=null; };    // finita una frase: riparte dal controllo qui sotto
+    r.start(); };
+  try{ AUTO.micOn=true; run(); tlAutoMicUi();
+    c.tm=setInterval(()=>{ const now=performance.now();
+      if(!AUTO.on || !field()){ c.finish(false); return; }
+      if((c.heard && now-c.last>=MIC_SILENCE_MS) || (!c.heard && now-c.t0>=(c.open?AUTO_MIC_WAIT:30000)) || now-c.t0>=AUTO_MIC_MAX){ c.finish(true); return; }
+      if(!c.rec) try{ run(); }catch(e){} },150);
+  }catch(e){ c.err="\u26A0\uFE0F Microphone not available \u2014 please type."; c.finish(true); }
 }
 function tlAutoMicBusy(){ return !!AUTO.micOn || (AUTO.micEnd && performance.now()-AUTO.micEnd<3000); }
 function tlAutoNorm(raw){ return String(raw||"").toLowerCase().replace(/[^a-z0-9&' ]+/g," ").replace(/\s+/g," ").trim(); }
@@ -96516,7 +96575,7 @@ function tlAutoRadio(cmd,silent){
   if(!start(Math.floor(Math.random()*Math.max(1,N)))) return "Sorry, I haven't got any songs.";
   return "\u{1F3B5} Here's some music: «"+GIG_SONGS[R.idx].t+"»! Say “Next song” or “Stop the music”.";
 }
-function tlAutoRadioTick(){ const R=AUTO.radio; if(R && R.a && R.on){ try{ R.a.volume=Math.max(0,Math.min(1,0.32*AUDIO.gain())); }catch(e){} } }
+function tlAutoRadioTick(){ const R=AUTO.radio; if(R && R.a && R.on){ try{ R.a.volume=Math.max(0,Math.min(1,0.32*AUDIO.gain()*(AUTO.mic?0.08:1))); }catch(e){} } }   // 30 dic: mentre si parla al microfono la canzone si abbassa (se no trascrive quella)
 function tlAutoQuestInfo(){
   let goal=null; try{ goal=rangerNextGoal(); }catch(e){}
   let msg="";
@@ -97279,6 +97338,7 @@ function tlAutoPanelDraw(msg){
     inp.onkeydown=e=>{ if(e.key==="Enter"){ e.preventDefault(); tlAutoCmd(inp.value); } }; }
   const sb=document.getElementById("auto1-send"); if(sb) sb.onclick=()=>{ const i=document.getElementById("auto1-cmd"); tlAutoCmd(i?i.value:""); };
   const mb=document.getElementById("auto1-mic"); if(mb) mb.onclick=()=>tlAutoMic("auto1-cmd",tlAutoCmd,"auto1-say");
+  tlAutoMicUi();                                                 // 30 dic: ridisegnato mentre si parla: resta scritto che ascolta
   d.querySelectorAll(".auto1-opt").forEach(b=>{ b.onclick=()=>tlAutoAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".auto1-sure").forEach(b=>{ b.onclick=()=>tlAutoSure(b.getAttribute("data-a")==="yes"); });
 }
