@@ -10238,9 +10238,27 @@ async function loadGlbFromFile(f){
   let s=""; const C=0x8000; for(let i=0;i<u8.length;i+=C) s+=String.fromCharCode.apply(null,u8.subarray(i,i+C));
   return await BABYLON.SceneLoader.LoadAssetContainerAsync("", "data:model/gltf-binary;base64,"+btoa(s), scene, null, ".glb");
 }
+/* 30 dic 2026 (Giacomo: NPC tutti sui modelli dell'avatar, «prima alleggerire»). Hoodie_Character, Animated_Woman e Woman_B hanno testa, busto, gambe e piedi
+   legati a QUATTRO scheletri uguali (stesse 62 ossa, stessi nodi): il gioco li ricalcolava e li mandava alla scheda video quattro volte a persona. Qui, sul
+   modello appena caricato, resta quello della testa. Nei due modelli femminili ogni pezzo era salvato in una scala sua: quel passaggio (uguale per tutte le
+   ossa, se no non si tocca niente) finisce nei vertici. */
+function unoScheletro(c){
+  if(!c || c.__placeholder || !c.skeletons || c.skeletons.length<2) return 0;
+  const VB=BABYLON.VertexBuffer, ms=c.meshes.filter(m=>m.skeleton), H=ms.find(m=>/_Head/.test(m.name))||ms[0]; if(!H) return 0; const R=H.skeleton, X=new Map();
+  for(const s of c.skeletons){ if(s===R) continue; if(s.bones.length!==R.bones.length) return 0; let M=null;
+    for(let i=0;i<s.bones.length;i++){ const a=s.bones[i], b=R.bones[i]; if(a.name!==b.name || a.getTransformNode()!==b.getTransformNode()) return 0;
+      const N=a.getAbsoluteInverseBindMatrix().multiply(BABYLON.Matrix.Invert(b.getAbsoluteInverseBindMatrix())); if(!M){ M=N; continue; }
+      for(let q=0;q<16;q++) if(Math.abs(N.m[q]-M.m[q])>2e-3*Math.max(1,Math.abs(M.m[0]))) return 0; } X.set(s,M); }
+  const fatti=new Set();
+  ms.forEach(m=>{ const M=X.get(m.skeleton); if(!M) return; m.skeleton=R; if(fatti.has(m.geometry)) return; fatti.add(m.geometry); let id=true; for(let q=0;q<16;q++) if(Math.abs(M.m[q]-(q%5?0:1))>1e-7) id=false; if(id) return;
+    const p=Float32Array.from(m.getVerticesData(VB.PositionKind)), n=m.getVerticesData(VB.NormalKind), a=M.m;
+    for(let i=0;i<p.length;i+=3){ const x=p[i],y=p[i+1],z=p[i+2]; for(let k=0;k<3;k++) p[i+k]=x*a[k]+y*a[4+k]+z*a[8+k]+a[12+k]; } m.setVerticesData(VB.PositionKind,p);
+    if(n){ const o=Float32Array.from(n); for(let i=0;i<o.length;i+=3){ const x=o[i],y=o[i+1],z=o[i+2]; let l=0; for(let k=0;k<3;k++){ o[i+k]=x*a[k]+y*a[4+k]+z*a[8+k]; l+=o[i+k]*o[i+k]; } l=Math.sqrt(l)||1; for(let k=0;k<3;k++) o[i+k]/=l; } m.setVerticesData(VB.NormalKind,o); }
+    m.refreshBoundingInfo(); });
+  c.skeletons.slice().forEach(s=>{ if(s!==R) s.dispose(); }); c.skeletons.length=0; c.skeletons.push(R); return X.size; }
 async function loadAll(){ const keys=Object.keys(FILES); let done=0; const failed=[];
   for(const k of keys){ setBoot(Math.round(done/keys.length*100),"Carico "+FILES[k]+" …");
-    try{ containers[k]=await loadContainer(FILES[k]); }
+    try{ containers[k]=await loadContainer(FILES[k]); if(k==="avatar"||k==="avatarW"||k==="npcWomanB") try{ unoScheletro(containers[k]); }catch(e){ console.warn("[scheletro]",k,e); } }
     catch(e){ console.warn("Modello non caricato, uso un segnaposto:",FILES[k],e); containers[k]={__placeholder:true,__name:FILES[k]}; failed.push(FILES[k]); }
     done++; }
   setBoot(100, failed.length? ("Pronto · "+failed.length+" modello/i sostituito/i con segnaposto") : "Pronto");
@@ -116601,7 +116619,7 @@ function accColor(a,colId){ const c=ACC_COLS.find(x=>x.id===(colId||""))||ACC_CO
    f(x,y,z,indiceVertice) e f.k = quanto si allunga un metro nel passaggio. */
 function _toHeadRaw(H,m){
   const V3=BABYLON.Vector3;
-  if(!m.skeleton || m.skeleton===H.skeleton){ const f=(x,y,z)=>new V3(x,y,z); f.k=1; return f; }
+  if(!m.skeleton || m.skeleton===H.skeleton && (m===H || !/_(Body|Legs|Feet)/.test(m.name))){ const f=(x,y,z)=>new V3(x,y,z); f.k=1; return f; }   // 30 dic: lo scheletro ora e' uno solo, ma busto e gambe vanno misurati nella posa di riposo come prima
   const skH=H.skeleton, skM=m.skeleton; _botRest(skH); _botRest(skM);
   const TH=skH.getTransformMatrices(H), TM=skM.getTransformMatrices(m);
   const hb=Math.max(0,skH.bones.findIndex(b=>b.name==="Head"));
