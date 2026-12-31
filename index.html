@@ -57409,14 +57409,26 @@ const SFX=(function(){
   /* o (solo per i passi degli NPC, vedi npcPassi): k volume 0..1, x/z da dove viene, f timbro della persona, cupo = dietro un muro */
   function esce(c,g,o){ let n=g; if(o){ if(o.cupo){ const l=c.createBiquadFilter(); l.type="lowpass"; l.frequency.value=420; n.connect(l); n=l; }
       if(c.createStereoPanner){ const p=c.createStereoPanner(); p.pan.value=panOf(o.x,o.z)*0.8; n.connect(p); n=p; } } n.connect(master); }
+  /* PASSO DI UN NPC (31 dic, Giacomo: «i suoni dei passi non li sento»). Era il passo del giocatore abbassato: a 3 m un picco di 0,01,
+     e tutto attorno ai 520 Hz, la stessa banda dell'acqua, che al fiume lo copriva di 4-5 volte. Ora ha due strati: il peso sul piede
+     (grave) e il tacco (2 kHz circa, dove acqua e vento non arrivano). Sulla sabbia un fruscio piu' lungo, senza tacco. */
+  function passoNpc(indoor,run,o){
+    const c=ready(); if(!c) return; const g0=lvl()*o.k*(run?1.25:1)*(0.85+Math.random()*0.3); if(g0<=0.002) return;
+    const t=c.currentTime, out=c.createGain(); out.gain.value=1; esce(c,out,o);
+    const st=(fr,q,pk,att,dur)=>{ const s=c.createBufferSource(), f=c.createBiquadFilter(), g=c.createGain(); s.buffer=noise; s.playbackRate.value=0.8+Math.random()*0.4;
+      f.type="bandpass"; f.frequency.value=fr*o.f*(0.88+Math.random()*0.24); f.Q.value=q; g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(pk*g0,t+att); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+      s.connect(f); f.connect(g); g.connect(out); s.start(t,Math.random()*0.8); s.stop(t+dur+0.03); };
+    if(o.sabbia){ st(2600,0.7,0.16,0.03,0.17); st(420,1.0,0.22,0.012,0.10); return; }
+    st(indoor?620:430,1.1,0.42,0.005,0.085); st(indoor?2500:2000,1.0,0.20,0.002,0.035); }
   function step(indoor,run,o){
+    if(o) return passoNpc(indoor,run,o);
     const c=ready(); if(!c) return;
-    const g0=lvl()*(o?o.k:1); if(g0<=0.002) return;
+    const g0=lvl(); if(g0<=0) return;
     const t=c.currentTime;
     const src=c.createBufferSource(); src.buffer=noise;
     src.playbackRate.value=0.8+Math.random()*0.4;
     const bp=c.createBiquadFilter(); bp.type="bandpass";
-    bp.frequency.value=(indoor?900:520)*(o?o.f:1)*(0.85+Math.random()*0.3);
+    bp.frequency.value=(indoor?900:520)*(0.85+Math.random()*0.3);
     bp.Q.value=indoor?1.7:1.1;
     const g=c.createGain();
     const peak=(indoor?0.085:0.11)*(run?1.25:1)*g0*(0.85+Math.random()*0.3);
@@ -57424,7 +57436,7 @@ const SFX=(function(){
     g.gain.setValueAtTime(0.0001,t);
     g.gain.exponentialRampToValueAtTime(peak,t+0.006);
     g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-    src.connect(bp); bp.connect(g); esce(c,g,o);
+    src.connect(bp); bp.connect(g); g.connect(master);
     src.start(t, Math.random()*0.85);   // offset casuale: mai due volte lo stesso rumore
     src.stop(t+0.12);
   }
@@ -58912,7 +58924,7 @@ const SFX=(function(){
    deve fare altro. Si sente entro PSS.R metri, piu' piano da lontano, dal lato giusto; attraverso il muro di diner e aeroporto arriva
    cupo e basso. Tace chi ha la clip accesa ma non si sposta (tapis roulant, coda). In auto e in volo non si sentono.
    ===================================================================== */
-const PSS={ on:true, R:13, max:6, t:{ Walk:[0.02,0.53], Walking:[0.02,0.53], Run:[0.48,0.98] }, L:[] };
+const PSS={ on:true, R:16, max:6, t:{ Walk:[0.02,0.53], Walking:[0.02,0.53], Run:[0.48,0.98] }, L:[] };
 function npcPassi(){
   if(!PSS.on || !started || (typeof loginPending!=="undefined" && loginPending) || (typeof FIN!=="undefined" && FIN.on)) return;
   const dt=Math.min(0.1,(engine.getDeltaTime()||16)/1000); if(!(dt>0)) return;
@@ -58934,9 +58946,11 @@ function npcPassi(){
   if(!L.length) return; if(L.length>PSS.max){ L.sort((a,b)=>a.d-b.d); L.length=PSS.max; }
   const town=area==="town", qui=town?_pssMuri(me.x,me.z):null;
   for(let i=0;i<L.length;i++){ const o=L[i], p=o.p, m=town && _pssMuri(p.x,p.z)!==qui; o.S.t=0;
-    const s={ k:1.4*(1-o.d/PSS.R)/(1+o.d*o.d/16)*(m?0.4:1), x:p.x, z:p.z, f:o.S.h, cupo:m };
+    const s={ k:(1-o.d/PSS.R)/(1+o.d*o.d/90)*(m?0.45:1)*(town?1+0.6*SFX.waterLevel():1), x:p.x, z:p.z, f:o.S.h, cupo:m, sabbia:town && _pssSabbia(p) };
     if(town && puddleAt(p.x,p.z) && _pssBagnato(p)) SFX.splash(o.run,s); else SFX.step(!town,o.run,s); } }
 function _pssMuri(x,z){ const r=rainCovered(x,z); return r==="cafe"?null:r; }      // la tenda del café non e' un muro
+/* la spiaggia del fiume: stessi confini di BEACH_* e stesse assi di rvAB */
+function _pssSabbia(p){ try{ const Z=RIVER.zone_; if(!Z || !RIVER.zone(p.x,p.z)) return false; const x=p.x-Z.E[0], z=p.z-Z.E[1], a=x*Math.cos(Z.hE)-z*Math.sin(Z.hE), b=x*Math.sin(Z.hE)+z*Math.cos(Z.hE); return a>201 && a<260 && b>53 && b<74; }catch(e){ return false; } }
 /* ognuno ha il suo passo: un po' piu' grave o piu' chiaro, sempre lo stesso per quella persona */
 function _pssTono(n){ let h=7; const s=String(n.id); for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%997; return (n.__model==="avatarW"?1.0:0.84)+h/997*0.32; }
 /* la pozzanghera c'e' solo sui fondi col bagnato (come puddleUnderPlayer): sul prato niente */
