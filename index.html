@@ -34951,8 +34951,8 @@ function updateNPCs(){
   for(let i=0;i<NPCS.length;i++){ const n=NPCS[i];
     if(!n.watch || n.area!==area) continue;
     const p=n.pos(); const dx=player.position.x-p.x, dz=player.position.z-p.z;
-    const d=Math.hypot(dx,dz); if(d>7||d<0.01) continue;
-    const want=Math.atan2(dx,dz)+NPC_FACE_OFFSET;
+    const d=Math.hypot(dx,dz); if(d>7||d<0.01){ n.__via=null; continue; }
+    const want=n.__via && nmdVia(n) ? n.__via.y : Math.atan2(dx,dz)+NPC_FACE_OFFSET;      // 1 gen: non gli hai risposto, guarda altrove
     let cur=n.carrier.rotation.y, diff=want-cur;
     while(diff>Math.PI) diff-=2*Math.PI; while(diff<-Math.PI) diff+=2*Math.PI;
     n.carrier.rotation.y=cur+diff*0.08;
@@ -35340,7 +35340,7 @@ function _dlgVoice(def){
   return def?{ gender:def }:{}; }
 const DialogueBox=(function(){
   const el=document.getElementById("quest-modal"), card=document.getElementById("qm-card");
-  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__walk=false; el.__out=null;
+  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__q=null; el.__walk=false; el.__out=null;
     /* chiusa da chi gioca (click, tocco, tasto): la voce finisce la frase; chiusa dal gioco: zitta */
     let mano=false; try{ mano=!!(window.event && /^(click|pointerup|keydown)$/.test(window.event.type)); }catch(e){}
     try{ if(mano) SpeakLock.linger(); else TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
@@ -35508,7 +35508,7 @@ const DialogueBox=(function(){
        domanda scritta, tessere, risposta) c'era solo «Back». Se manca un
        modo per salutare, si aggiunge «Leave». el.__npc = con chi si parla
        (la crew chiude la finestra quando riparte a ballare: skGoDance). */
-    el.__npc=cfg.npc||null;
+    el.__npc=cfg.npc||null; el.__q=cfg.npc?{ npc:cfg.npc, cfg, t:0 }:null;      // 1 gen: chi aspetta una risposta (modulo NMD)
     if(cfg.npc && cfg.npc.__skDancer){
       const bye=a=>(a||[]).some(x=>/\b(Leave|Goodbye|Bye|Peace)\b/i.test(String(x&&x.label||"")));
       if(!bye(cfg.buttons) && !bye(cfg.choices)){
@@ -38122,7 +38122,7 @@ const QModal=(function(){
   });
   function open(cfg){
     cfg=cfg||{}; card.innerHTML=""; SpeakLock.sync(); el.__t0=performance.now();   // per _dlgOkAdvance
-    el.__walk=false;                                  // 4 dic: QModal ferma sempre il giocatore
+    el.__walk=false; el.__q=null;                     // 4 dic: QModal ferma sempre il giocatore
     try{ delete card.dataset.step; }catch(e){}            // v615: la consegna dello step (vedi Quest.loadStep)
     card.classList.remove("qm-wide");                     // v402: la card e' la stessa di DialogueBox
     card.classList.toggle("qm-many", (cfg.buttons||[]).length>6);   // 18 dic: menu lunghi, scorre tutta la finestra
@@ -50328,7 +50328,7 @@ function askTiles(npc,icon,who,back){
   let tries=0;
   DialogueBox.open({ npc, icon, sub:who+" — 🧩 build the question", autoSpeak:false,
     text:"Ask me a question!",
-    italian:"Chiedigli/le "+q.it+". Componi la domanda in inglese con le tessere.",
+    italian:"Chiedigli/le "+q.it+". Componi la domanda in inglese con le tessere.", conv:true,
     tiles:{ tokens:toks, distractors:d, checkLabel:"✔ Chiedi",
       onCheck:(w)=>{ if(w.join(" ")===toks.join(" ")) return {ok:true,msg:"✓ Perfect English!"};
         tries++; let m="Riprova!"; if(tries>=2) m+="  💡 "+toks[0]+" \u2026"; return {ok:false,msg:m}; },
@@ -50353,7 +50353,7 @@ function openAskMenu(npc,icon,who,back){
   DialogueBox.open({ npc, icon, sub:who+" — your turn to ask!", autoSpeak:false,
     text:"Ask me anything you like!",
     italian:"Scegli la domanda da fare a "+nm+". Puoi provare anche quelle più difficili!",
-    choices:ch });
+    choices:ch, conv:true });
 }
 /* ============================================================================
    PING-PONG NEL «CHIEDI TU» (set 2026, chiesto da Giacomo giocando).
@@ -105022,7 +105022,7 @@ function ptPick(c){
   PT.used=PT.used.filter(x=>x!==q.q).concat(q.q).slice(-30); try{ localStorage.setItem(PT.K,JSON.stringify(PT.used)); }catch(e){}
   return q; }
 function ptTick(){
-  const now=performance.now(); if(now<PT.at) return; const dt=Math.min(1,(now-(PT.at-250))/1000); PT.at=now+250; ptWait(dt);
+  const now=performance.now(); if(now<PT.at) return; const dt=Math.min(1,(now-(PT.at-250))/1000); PT.at=now+250;
   const P=player.position, seat=paxSeated(), zone=!seat && !!(RIVER.zone_ && RIVER.zone(P.x,P.z));
   PT.still=(seat || Math.hypot(P.x-PT.lx,P.z-PT.lz)<0.06)?PT.still+dt:0; PT.lx=P.x; PT.lz=P.z;
   if(seat!==PT.seat){ PT.seat=seat; PT.n=0; PT.st=""; PT.cool=now+_ptIn(18000,30000); }                                     // appena seduti (o scesi): un po' di respiro
@@ -105044,23 +105044,71 @@ function ptCall(now){
   const q=ptPick(c); if(!q) return off(60000);
   PT.st=""; PT.c=null; PT.n++; PT.last[_npcKey(c.n)]=now; PT.cool=now+_ptIn(70000,110000); ptAsk(c,q,null); }
 function _ptTxt(c,s){ const v=c.w==="v"?(BUS.ride?"bus":"train"):(c.v||"bus"); return String(s).replace(/\{v\}/g,v).replace(/\{to\}/g,c.to||"Riverside"); }
-/* 30 dic (Giacomo: «se un npc in treno o in metro o in bus ti fa una domanda e non rispondi entro 30 secondi, ti dice ok nevermind
-   e si fa i fatti suoi come prima»). I 30 secondi partono quando ha finito di parlare. Vale anche per la domanda di «Let's talk!»:
-   li' si scrive, quindi il tempo riparte a ogni tasto o tocco. Chi leggeva riprende a leggere da solo (LEG). */
+/* =====================================================================
+   «OK, NEVER MIND» (modulo NMD). 30 dic: a bordo («se un npc in treno o in metro o in bus ti fa una domanda e non rispondi entro
+   30 secondi, ti dice ok nevermind e si fa i fatti suoi»). 1 gen 2027, ovunque: «ogni volta che c'e una domanda del NPC, anche
+   stimolata prima da me, dopo 30 sec deve dire nevemind e si gira».
+   · I 30 secondi partono quando ha finito di parlare e ripartono a ogni tasto, tocco o rotella (chi scrive sta rispondendo).
+   · Domanda = la finestra di un NPC vero con una casella ancora da riempire, tessere o almeno due risposte.
+   · NON vale dove il tempo ha gia' le sue regole o serve per pensare: esercizi delle quest (nmdQuest) e lezioni, turni di lavoro,
+     il tuo turno alla cassa (qLate), pagamenti e conti, rap e gara di break, compagni.
+   · Chiude come Esc: ordini, taglio di capelli e quest riprendono da dove erano con P.
+   ===================================================================== */
 const PT_WAIT=30;
-["keydown","pointerdown","input"].forEach(t=>window.addEventListener(t,()=>{ PT.act=performance.now(); },{ capture:true, passive:true }));
-function ptWait(dt){
-  const el=document.getElementById("quest-modal"), n=el && el.classList.contains("show")?el.__npc:null;
-  if(!n || !n.__paxLook || !(BUS.ride||TRN.ride)){ PT.w=null; PT.amb=0; return; }
-  if(PT.act!==PT.ac0){ PT.ac0=PT.act; PT.amb=0; }
-  if(TTS._busy || (window.speechSynthesis && speechSynthesis.speaking) || document.hidden) return;
-  if(PT.w){ if(PT.w.n!==n){ PT.w=null; return; } if((PT.w.t+=dt)>=PT_WAIT) ptNever(n); return; }
-  const ta=document.getElementById("uAmbientTA"), fb=document.getElementById("uAmbientFb"); if(!ta || (fb && fb.textContent.trim())){ PT.amb=0; return; }
-  PT.amb=(PT.amb||0)+dt; if(PT.amb>=PT_WAIT) ptNever(n); }
-function ptNever(n){
-  PT.w=null; PT.amb=0; const now=performance.now(); PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000); try{ DialogueBox.close(); }catch(e){}
+const NMD={ act:0, at:0, VIA:15000,
+  ASK:/\?|\b(ask|tell) me\b/i, PAY:/how much is it|cash or card|like to pay|\bpay\b|paid\b/i, FINE:/^\W*(I'm just looking|No, thank you\. I'm just looking|Nothing, thanks)\.?$/i,
+  CONV:["uAmbientTA","uAskTA"] };
+["keydown","pointerdown","input","wheel"].forEach(t=>window.addEventListener(t,()=>{ NMD.act=performance.now(); },{ capture:true, passive:true }));
+/* una chiacchierata: true = tocca a te, false = hai gia' risposto, null = non e' una chiacchierata */
+function nmdConv(cfg){
+  const $=i=>document.getElementById(i), a=$("uAmbientTA"), a2=$("uAmbientTA2"), k=$("uAskTA"), k2=$("uAskTA2");
+  if(a) return !a.__passed || !!(a2 && !a2.disabled);
+  if(k2) return !k2.__done;
+  if(k) return !k.__answered;
+  return cfg.conv?true:null; }
+function nmdQuest(n,cfg){
+  const s=Quest.step, U=Quest.unit; if(!U || !s) return false;
+  if(n.area===U.area && n.area!=="town") return true;
+  let a=null; try{ a=QDO[s.type]?QDO[s.type](Quest.state||{},qhud.obj.textContent||""):null; }catch(e){}
+  return n.area===U.area && (!a || !a[2] || a[2]===n.name) || !!(a && a[2]===n.name); }
+/* l'NPC della finestra aperta sta aspettando te? */
+function nmdWait(el){
+  const q=el.__q, cfg=q&&q.cfg, n=q&&q.npc; if(!q || el.__npc!==n || !n.carrier || NPCS.indexOf(n)<0) return false;
+  if(SHIFT.on || LESSON.on || CYPHER.circle || CYPHER.on || bbOn() || DINER.debt || GT.debt) return false;
+  const c=nmdConv(cfg); if(c===false) return false;
+  if(c===null){
+    const t=String(cfg.text||""); if(!NMD.ASK.test(t) || NMD.PAY.test(t)) return false;
+    const card=document.getElementById("qm-card"), b=[...card.querySelectorAll(".qm-btn")].filter(x=>!x.disabled);
+    if(!cfg.tiles && b.length<2 && !card.querySelector("textarea,input[type=text]")) return false;
+    if(nmdQuest(n,cfg)) return false; }
+  try{ if([cqMe("town"),cqMe("airport"),sqMe("clothes"),sqMe("shoes"),MQ.list.find(e=>e.me),BX.list.find(e=>e.me)].some(m=>m && (m.st==="turn"||m.st==="order"))) return false; }catch(e){}
+  return true; }
+function nmdTick(){
+  const now=performance.now(), dt=Math.min(1,(now-(NMD.at||now))/1000); NMD.at=now;
+  const el=document.getElementById("quest-modal"), q=el && el.classList.contains("show")?el.__q:null; if(!q) return;
+  if(q.a!==NMD.act){ q.a=NMD.act; q.t=0; }
+  if(document.hidden || TTS._busy || (window.speechSynthesis && speechSynthesis.speaking)) return;
+  try{ if(Mic.listening()){ q.t=0; return; } }catch(e){}
+  const h=document.getElementById("why-help"); if(h && h.classList.contains("show")) return;
+  if(!nmdWait(el)){ q.t=0; return; }
+  if((q.t+=dt)>=PT_WAIT) nmdNever(q.npc); }
+setInterval(()=>{ try{ if(started) nmdTick(); }catch(e){ console.warn("[never mind]",e); } },250);
+function nmdNever(n){
+  const now=performance.now(); PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000);
+  /* «I'm just looking» / «Nothing, thanks»: chi era venuto da te torna al suo posto, il negozio si azzera */
+  const b=[...document.querySelectorAll("#qm-card .qm-btn")].find(x=>NMD.FINE.test(x.textContent.trim()));
+  try{ SpeakLock.unlock(); if(b) b.click(); else DialogueBox.close(); }catch(e){}
+  nmdGira(n);
   try{ TTS.__lipN=n; TTS.say("OK, never mind.",{ gender:n.gender, vary:n.__vary }); }catch(e){} finally{ TTS.__lipN=null; }
   toast("\u{1F4AC} "+(n.name||"Passenger")+": “OK, never mind.” · Non hai risposto: lascia perdere.",3600); }
+/* si gira di lato, dalla parte dove guardava di suo; dopo un po' (o se gli riparli, o te ne vai) torna come prima.
+   Chi non segue il giocatore con lo sguardo (seduti, passanti, chi si allena) riprende da solo quello che faceva. */
+function nmdGira(n){ if(!n.watch || n.__seated) return;
+  const p=n.pos(), a=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET, d=Math.sin((n.baseYaw||0)-a);
+  n.__via={ y:a+(Math.abs(d)<0.05?(Math.random()<0.5?-1:1):Math.sign(d))*2.1, t:performance.now()+NMD.VIA }; }
+function nmdVia(n){ const el=document.getElementById("quest-modal");
+  if(performance.now()<n.__via.t && !(el && el.__npc===n && el.classList.contains("show"))) return true;
+  n.__via=null; return false; }
 /* bad = [risposta sbagliata, perche'] del primo tentativo */
 function ptAsk(c,q,bad){
   const n=c.n, wrong=[[q.g,q.gw],[q.r,q.rw||"non risponde alla domanda"]].filter(w=>!bad || w[0]!==bad[0]);
@@ -105070,11 +105118,11 @@ function ptAsk(c,q,bad){
     .concat(wrong.map(w=>({ label:_ptTxt(c,w[0]), act:()=>{ try{ SFX.wrong(); }catch(e){} if(bad) ptDone(c,q,OK[0],0,w); else ptAsk(c,q,w); } }))));
   try{ npcTouch(n); }catch(e){}
   DialogueBox.open({ npc:n, icon:c.icon, sub:c.sub, autoSpeak:true, text:(bad?"Sorry? ":"")+_ptTxt(c,q.q), italian:_ptTxt(c,q.it),
-    html:bad?ptWhy(bad):"", choices:ch,
-    buttons:[{ label:"\u{1F44B} Sorry, I can't talk now.", cls:"ghost", act:()=>{ PT.w=null; PT.cool=performance.now()+180000; try{ TTS.say("No problem! Have a nice day!",{ gender:n.gender, vary:n.__vary }); }catch(e){} } }] }); PT.w=c.w==="v"?{ n, t:0 }:null; }
+    html:bad?ptWhy(bad):"", choices:ch, conv:true,
+    buttons:[{ label:"\u{1F44B} Sorry, I can't talk now.", cls:"ghost", act:()=>{ PT.cool=performance.now()+180000; try{ TTS.say("No problem! Have a nice day!",{ gender:n.gender, vary:n.__vary }); }catch(e){} } }] }); }
 function ptWhy(w,ok){ return '<div style="margin:2px 0 8px;font-weight:600;color:#991b1b">❌ “'+_escHtml(w[0])+'” — '+_escHtml(w[1])+'</div>'
   +(ok?'<div style="margin:0 0 8px;font-weight:600;color:#166534">✓ “'+_escHtml(ok)+'”</div>':''); }
-function ptDone(c,q,o,st,w){ PT.w=null;
+function ptDone(c,q,o,st,w){
   const n=c.n, first=!n.metPlayer, me=first && n.name?" I'm "+n.name+", by the way.":"", io=first && n.name?" Comunque, io sono "+n.name+".":""; n.metPlayer=true; n.__paxT=performance.now();
   const ans=_ptTxt(c,o[0]); let html="";
   if(w) html=ptWhy([_ptTxt(c,w[0]),w[1]],ans);
@@ -130290,8 +130338,12 @@ const FAQ_LIST=[
       "In città premi "+_fqK("M")+" e scegli un posto: il taxi ti porta lì. Costa £2.50 + £1 ogni 60 metri. La corsa verso la prossima quest è gratis. Al fiume i taxi non ci sono."] },
   { c:"move", k:"alzarsi alzare stand up get up cambiare posto change seat sedile sedersi camminare a bordo treno bus metro train passeggeri parlare spazio",
     q:["Can I stand up and change seat on the bus, train or metro?","Posso alzarmi e cambiare posto su bus, treno e metro?"],
-    a:()=>["Yes! Press "+_fqK("SPACE")+" (or “Get up” on the panel) to stand up, then walk around. On the bus you can use the stairs too. A green ring shows a free seat: "+_fqK("SPACE")+" to sit down, "+_fqK("Q")+" for another seat. Go near a passenger and press "+_fqK("P")+" to talk. If a passenger asks you something and you don't answer for "+PT_WAIT+" seconds, they say “OK, never mind”.",
-      "Sì! Premi "+_fqK("SPAZIO")+" (o «Get up» sul pannello) per alzarti, poi cammina. Sul bus puoi usare anche la scala. Un anello verde segna un posto libero: "+_fqK("SPAZIO")+" per sederti, "+_fqK("Q")+" per un altro posto. Vai vicino a un passeggero e premi "+_fqK("P")+" per parlargli. Se un passeggero ti fa una domanda e non rispondi per "+PT_WAIT+" secondi, ti dice «OK, never mind» e lascia perdere."] },
+    a:()=>["Yes! Press "+_fqK("SPACE")+" (or “Get up” on the panel) to stand up, then walk around. On the bus you can use the stairs too. A green ring shows a free seat: "+_fqK("SPACE")+" to sit down, "+_fqK("Q")+" for another seat. Go near a passenger and press "+_fqK("P")+" to talk.",
+      "Sì! Premi "+_fqK("SPAZIO")+" (o «Get up» sul pannello) per alzarti, poi cammina. Sul bus puoi usare anche la scala. Un anello verde segna un posto libero: "+_fqK("SPAZIO")+" per sederti, "+_fqK("Q")+" per un altro posto. Vai vicino a un passeggero e premi "+_fqK("P")+" per parlargli."] },
+  { c:"start", k:"never mind nevermind si gira non rispondo domanda npc 30 secondi tempo finestra si chiude risposta answer",
+    q:["Why did the person say “never mind” and turn away?","Perché mi ha detto «never mind» e si è girato?"],
+    a:()=>["When somebody asks you a question, they wait "+PT_WAIT+" seconds. If you don't answer, they say “OK, never mind” and turn away. The time starts again every time you type or tap. Press "+_fqK("P")+" to talk to them again. There's no time limit in quest activities and lessons.",
+      "Quando qualcuno ti fa una domanda aspetta "+PT_WAIT+" secondi. Se non rispondi dice «OK, never mind» e si gira. Il tempo riparte ogni volta che scrivi o tocchi. Per riparlargli premi "+_fqK("P")+". Negli esercizi delle quest e nelle lezioni non c'è limite di tempo."] },
   { c:"move", k:"metro metropolitana underground subway biglietto ticket fermata linea m1 stazione",
     q:["How do I take the metro?","Come prendo la metropolitana?"],
     a:()=>["Go down into a metro station and use the ticket machine: choose a stop, then a single ("+gbp(METRO_SINGLE)+") or a return ("+gbp(METRO_RETURN)+"). Read the platform number and wait: a train comes about every "+Math.round(MTR.H)+" seconds. The train doesn't wait for you! You can get off at any station: when the train stops, press "+_fqK("P")+". Your ticket is still valid to the stop you chose. If you don't press anything, you get off at your stop.",
