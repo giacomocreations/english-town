@@ -7042,7 +7042,7 @@ function _curlFingers(H,n,ang,th){   // th: quanto si chiude il pollice rispetto
    nocca in poi) si posa sulla superficie, girando attorno all'asse nel verso in cui
    puntano le dita; il pollice dall'altra parte. c = un punto dell'asse, ax = l'asse,
    rOf(h) = il raggio all'altezza h (da c lungo ax), pad = mezzo spessore del dito. */
-function _wrapFingers(H,c,ax,rOf,pad){
+function _wrapFingers(H,c,ax,rOf,pad,padT){
   try{ const V=BABYLON.Vector3, sd=/\.L$/.test(H.name)?"L":"R", ds=H.getDescendants(false), hb=_handBasis(H); if(!hb) return;
     const B=n=>ds.find(d=>new RegExp("(^|_)"+n+"\\."+sd+"$").test(d.name));
     ax=ax.normalizeToNew();
@@ -7051,18 +7051,18 @@ function _wrapFingers(H,c,ax,rOf,pad){
     const ang=v=>{ const d=rad(v); return Math.atan2(V.Dot(d,e2),V.Dot(d,e1)); };
     /* il verso delle dita attorno all'asse: dove porta la direzione della mano */
     const fs=Math.sign(V.Dot(hb.d,e2))||1;
-    const onCyl=(p,len,sg)=>{ const h=V.Dot(p.subtract(c),ax), R=rOf(h)+pad, a0=ang(p); let best=null;
+    const onCyl=(p,len,sg,pd)=>{ const h=V.Dot(p.subtract(c),ax), R=rOf(h)+pd, a0=ang(p); let best=null;
       for(let k=1;k<=90;k++){ const a=a0+sg*k*0.035, q=c.add(e1.scale(Math.cos(a)*R)).add(e2.scale(Math.sin(a)*R)).add(ax.scale(h));
         best=q; if(V.Distance(q,p)>=len) break; }
       return best; };
     /* l'ultima falange senza osso figlio (il pollice qui ha 3 ossa): la sua direzione e' l'asse Y dell'osso (glTF) */
-    const chain=(names,sg)=>{ for(let i=0;i<names.length-1;i++){ const b=B(names[i]); let ch=B(names[i+1]); if(!b||!b.parent) return;
+    const chain=(names,sg,pd)=>{ for(let i=0;i<names.length-1;i++){ const b=B(names[i]); let ch=B(names[i+1]); if(!b||!b.parent) return;
         const pb=_eatChain(b); let cur;
         if(ch){ cur=_eatChain(ch).subtract(pb); } else { cur=V.TransformNormal(BABYLON.Axis.Y,b.getWorldMatrix()).normalize().scale(0.026); }
         const L=cur.length(); if(L<1e-4) continue;
-        const t=onCyl(pb,L,sg); if(!t) continue; _sitWorldRot(b,pb,cur,t.subtract(pb)); } };
-    ["Index","Middle","Ring","Pinky"].forEach(f=>chain([f+"2",f+"3",f+"4"],fs));
-    chain(["Thumb2","Thumb3","Thumb4"],-fs);                                   // il pollice dall'altra parte
+        const t=onCyl(pb,L,sg,pd); if(!t) continue; _sitWorldRot(b,pb,cur,t.subtract(pb)); } };
+    ["Index","Middle","Ring","Pinky"].forEach(f=>chain([f+"2",f+"3",f+"4"],fs,pad));
+    chain(["Thumb2","Thumb3","Thumb4"],-fs,padT||pad);                                   // il pollice dall'altra parte
   }catch(e){} }
 const _ARM_RE=/^(Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR])$/;
 /* un NPC con le braccia avanti (il vassoio). Ritorna { pins, hand } */
@@ -7498,7 +7498,7 @@ function playerStand(){
    chiudono attorno (eatFingers). Misure della tazza tipo (H 0.10, raggio
    0.042, presa a 0.035 dal fondo): per gli altri oggetti la posizione la
    detta la mano vera, fotogramma per fotogramma (eatGripLocal). */
-const EAT_CUP={ H:0.10, r:0.042, hg:0.035, tilt:0.6 };
+let EAT_CUP={ H:0.10, r:0.042, hg:0.035, tilt:0.6, rg:0.030, k:0.055 };     // r = l'orlo, rg = il raggio alla presa meno la stoffa del palmo, k = polso-palmo (1 gen: per ogni tazza le sue misure, _eatSipAt)
 function _eatSipTarget(o,f,ctx){
   const V=BABYLON.Vector3, up=new V(0,1,0);
   const Hd=ctx.root.getDescendants(false).find(d=>/(^|_)Head$/.test(d.name));
@@ -7506,8 +7506,8 @@ function _eatSipTarget(o,f,ctx){
   const mouth=head.add(f.scale(0.085)).add(up.scale(0.005));
   const a=EAT_CUP.tilt, u=up.scale(Math.cos(a)).subtract(f.scale(Math.sin(a))), fp=f.scale(Math.cos(a)).add(up.scale(Math.sin(a)));
   const grip=mouth.subtract(u.scale(EAT_CUP.H-EAT_CUP.hg)).add(fp.scale(EAT_CUP.r));
-  const hd=_eatHandDir(o,f), palm=grip.add(o.scale(EAT_CUP.r+0.012));
-  const wrist=palm.subtract(hd.d.scale(0.055));
+  const hd=_eatHandDir(o,f), palm=grip.add(o.scale(EAT_CUP.rg+0.024));
+  const wrist=palm.subtract(hd.d.scale(EAT_CUP.k));
   /* due ossa: gomito fuori e giu' */
   const d=wrist.subtract(ctx.pU), L=Math.min(d.length(),ctx.l1+ctx.l2-0.002), dir=d.normalizeToNew();
   const A=(ctx.l1*ctx.l1-ctx.l2*ctx.l2+L*L)/(2*L), h=Math.sqrt(Math.max(0,ctx.l1*ctx.l1-A*A));
@@ -7610,6 +7610,19 @@ function _eatReachAt(root,legPins,f,seatY,groundY,g,what,hand,lift){
   catch(e){ r=null; }
   finally{ root.position.y=y0; _sitRefresh(root); }
   return (r&&r.pins)||null; }
+/* 1 gen: la posa «alla bocca» con le misure vere di QUESTA tazza (orlo, presa, mano): prima era una sola per tutte e la tazzina restava sotto le labbra */
+function _eatSipAt(root,legPins,f,seatY,groundY,g,hand,lift){ const F=_eatForma(g); if(!F) return null;
+  const V=BABYLON.Vector3; g.computeWorldMatrix(true); const sc=V.TransformNormal(new V(0,1,0),g.getWorldMatrix()).length(), y=_eatQuota(F);
+  _eatChain(hand); const hb=_handBasis(hand), k=hb?Math.min(0.12,Math.max(0.04,V.Dot(hb.c.subtract(hb.w),hb.d))):0.07;
+  const c0=EAT_CUP, y0=root.position.y; let r=null; const top=F.orlo;
+  try{ EAT_CUP={ H:(top-F.y0)*sc, hg:(y-F.y0)*sc, r:_eatRag(F,top)*sc, rg:_eatRag(F,y)*sc+EAT_PALMO-0.024, k, tilt:c0.tilt };
+    root.position.y=y0+lift; _sitRefresh(root); r=sitPoseFor(root,legPins,f,seatY,groundY,EAT_ARMS); }
+  catch(e){ r=null; } finally{ EAT_CUP=c0; root.position.y=y0; _sitRefresh(root); }
+  return (r&&r.pins)||null; }
+function eatSipPose(g){ const S=EAT.seat; if(!S||!_meS().on||!EAT.rest||!EAT.sip||!EAT.hand||!_meR()||!_meL()) return;
+  if(!EAT.sip0 || EAT.sip0of!==EAT.rest){ EAT.sip0=EAT.sip; EAT.sip0of=EAT.rest; }
+  if(g.__sipOf!==EAT.rest){ g.__sipOf=EAT.rest; const lift=(_meS().baseY!=null)?_meS().baseY-_meR().position.y:0; const r=_eatSipAt(_meR(),_meL(),S.f,S.seatY,S.groundY,g,EAT.hand,lift); g.__sip=(r&&r.length===EAT.rest.length)?r:null; }
+  EAT.sip=g.__sip||EAT.sip0; }
 let EAT={ rest:null, sip:null, mix:null, hand:null, obs:null, busy:false };
 /* da chiamare PRIMA di playerSit (stesso f, stessa seduta): prepara la posa «alla bocca» */
 function eatPrepare(f,seatY,groundY){
@@ -7688,6 +7701,31 @@ function _eatBounds(g){
   if(mn.x>mx.x){ mn=new V(-0.04,0,-0.04); mx=new V(0.04,0.1,0.04); }
   const r=Math.min(0.06,Math.max(0.02,Math.max(mx.x-mn.x,mx.z-mn.z)/2*0.92));
   return (g.__gb={ mn, mx, r }); }
+/* 1 gen (Giacomo: «il pollice da ristudiare quando prende tazzina», «gli NPC non impugnano i bicchieri come il mio avatar»): la
+   forma vera di tazza e bicchiere, senza il manico: l'asse (dal fondo, dove il manico non arriva) e il raggio per quota (la mediana
+   dei raggi attorno: manico, cannuccia e fetta d'arancia non contano). Una volta per oggetto. */
+function _eatForma(g){ if(g.__gf!==undefined) return g.__gf; g.__gf=null;
+  const V=BABYLON.Vector3, B=_eatBounds(g), h=B.mx.y-B.mn.y, P=[]; if(h<0.02) return null;
+  const inv=g.getWorldMatrix().clone().invert(); g.getChildMeshes(false).forEach(m=>{ if(!m.isEnabled()||!m.getVerticesData) return; const p=m.getVerticesData("position"); if(!p) return;
+    const W=m.computeWorldMatrix(true).multiply(inv), st=3*Math.max(1,Math.floor(p.length/9000)); for(let i=0;i<p.length;i+=st) P.push(V.TransformCoordinates(new V(p[i],p[i+1],p[i+2]),W)); });
+  let a=1e9,b=-1e9,c=1e9,d=-1e9; P.forEach(q=>{ if(q.y<B.mn.y+h*0.12){ a=Math.min(a,q.x); b=Math.max(b,q.x); c=Math.min(c,q.z); d=Math.max(d,q.z); } }); if(a>b) return null;
+  const x=(a+b)/2, z=(c+d)/2, N=8, K=16, T=Array.from({length:N},()=>new Array(K).fill(0));
+  P.forEach(q=>{ const i=Math.min(N-1,Math.max(0,Math.floor((q.y-B.mn.y)/h*N))), u=Math.hypot(q.x-x,q.z-z), k=Math.floor((Math.atan2(q.z-z,q.x-x)/(2*Math.PI)+1)*K)%K; if(u>T[i][k]) T[i][k]=u; });
+  let orlo=N; for(let i=N-1;i>=0;i--){ if(T[i].filter(v=>v>0.015).length>=K*0.7){ orlo=i+1; break; } }
+  const R=T.map(t=>{ const o=t.filter(v=>v>0.004).sort((m,n)=>m-n); return o.length>=K/2?o[Math.floor(o.length/2)]:0; }); let u=R.find(v=>v>0); if(!u) return null;
+  for(let i=0;i<N;i++){ if(R[i]) u=R[i]; else R[i]=u; }
+  return (g.__gf={ x, z, y0:B.mn.y, h, R, orlo:B.mn.y+h*orlo/N }); }
+function _eatRag(F,y){ const t=Math.max(0,Math.min(F.R.length-1.001,(y-F.y0)/F.h*F.R.length-0.5)), i=Math.floor(t); return F.R[i]+(F.R[i+1]-F.R[i])*(t-i); }
+/* la quota della presa: bassa nei bicchieri, a meta' nelle tazzine */
+function _eatQuota(F){ return F.y0+F.h*(F.h<0.09?0.42:0.34); }
+/* le dita si posano sulla superficie vera, il pollice dall'altra parte (_wrapFingers, la presa del bicchiere di casa); t = quanto */
+function eatStringi(g,hand,list,t){ if(!(t>0.01) || !list || !list.length || !hand) return; const F=_eatForma(g); if(!F) return;
+  const V=BABYLON.Vector3, Q=BABYLON.Quaternion; _eatChain(hand); const hb=_handBasis(hand); if(!hb) return; g.computeWorldMatrix(true);
+  const W=g.getWorldMatrix(), up=V.TransformNormal(new V(0,1,0),W), k=up.length(), y=_eatQuota(F); if(k<1e-4) return; up.scaleInPlace(1/k);
+  const c=hb.c.add(hb.n.scale(_palmSign(hand)*(_eatRag(F,y)*k+EAT_PALMO))), q0=list.map(f=>f.tn.rotationQuaternion.clone());
+  list.forEach(f=>f.tn.rotationQuaternion.copyFrom(f.base)); _wrapFingers(hand,c,up,h=>_eatRag(F,y+h/k)*k,0.0075,0.0125);
+  list.forEach((f,i)=>{ const q=f.tn.rotationQuaternion; Q.SlerpToRef(q0[i],q.clone(),Math.min(1,t),q); }); }
+const EAT_PALMO=0.021;                                   // dal centro delle ossa del palmo alla superficie
 function eatGripLocal(g,what){ return _eatGripAt(g,what,EAT.hand); }
 function _eatGripAt(g,what,hand){
   _eatChain(hand);
@@ -7695,8 +7733,10 @@ function _eatGripAt(g,what,hand){
   if(!hb || !g.parent) return g.__home.clone();
   const h=B.mx.y-B.mn.y, frac=(what==="sip")?0.32:0.45;
   const gl=new V((B.mn.x+B.mx.x)/2, B.mn.y+h*frac, (B.mn.z+B.mx.z)/2);
-  const want=hb.c.add(hb.n.scale(B.r+0.010));
   g.computeWorldMatrix(true);
+  const F=(what==="sip")?_eatForma(g):null; let want;
+  if(F){ const y=_eatQuota(F), k=V.TransformNormal(new V(0,1,0),g.getWorldMatrix()).length(); gl.set(F.x,y,F.z); want=hb.c.add(hb.n.scale(_palmSign(hand)*(_eatRag(F,y)*k+EAT_PALMO))); }
+  else want=hb.c.add(hb.n.scale(B.r+0.010));
   const now=V.TransformCoordinates(gl,g.getWorldMatrix()), originW=g.getAbsolutePosition().add(want.subtract(now));
   g.parent.computeWorldMatrix(true);
   return V.TransformCoordinates(originW,g.parent.getWorldMatrix().clone().invert()); }
@@ -7767,12 +7807,14 @@ function eatRun(steps,fwd,onDone){
   const V=BABYLON.Vector3, f=new V(fwd.x,0,fwd.z).normalize();
   let t0=performance.now(), phase="wait";
   const sm=u=>u*u*(3-2*u);
-  const giro=()=>{
+  const giro=()=>{ giro0(); const c=EAT.q&&EAT.q.cur; if(c && c.what==="sip" && EAT.fingT>0.01) try{ eatStringi(c.g,EAT.hand,EAT.fing,EAT.fingT); }catch(e){} };
+  const giro0=()=>{
     const Q=EAT.q, now=performance.now();
     if(phase==="wait"){ if(now-t0<(Q.k?450:800)) return;
       if(Q.k>=Q.steps.length){ eatStop(); EAT.q=null; if(onDone) onDone(); return; }
       const c=Q.steps[Q.k]; Q.cur=c; c.D=null;
       c.R=null; try{ c.R=eatReachPose(c.g,c.what); }catch(e){ c.R=null; }
+      try{ if(c.what==="sip") eatSipPose(c.g); else if(EAT.sip0 && EAT.sip0of===EAT.rest) EAT.sip=EAT.sip0; }catch(e){}
       phase=c.R?"reach":"up"; t0=performance.now(); return; }
     const c=Q.cur, g=c.g, tilt=(c.what==="sip")?0.6:0, R=c.R;
     if(phase==="reach"){ let u=(now-t0)/(EAT.mid?820:560); if(u>1) u=1; const e=sm(u);
@@ -10265,7 +10307,7 @@ function unoScheletro(c){
 function nodiSenzaOsso(c){ (c&&c.transformNodes||[]).forEach(t=>{ if(/(^|_)Casual_(Head|Body|Legs|Feet)$/.test(t.name) && !(t instanceof BABYLON.AbstractMesh)) t.name+="_pezzo"; }); }
 async function loadAll(){ const keys=Object.keys(FILES); let done=0; const failed=[];
   for(const k of keys){ setBoot(Math.round(done/keys.length*100),"Carico "+FILES[k]+" …");
-    try{ containers[k]=await loadContainer(FILES[k]); if(k==="avatar"||k==="avatarW") try{ nodiSenzaOsso(containers[k]); unoScheletro(containers[k]); }catch(e){ console.warn("[scheletro]",k,e); } }
+    try{ containers[k]=await loadContainer(FILES[k]); if(k==="avatar"||k==="avatarW") try{ nodiSenzaOsso(containers[k]); unoScheletro(containers[k]); if(k==="avatar") polliceLui(containers[k]); }catch(e){ console.warn("[scheletro]",k,e); } }
     catch(e){ console.warn("Modello non caricato, uso un segnaposto:",FILES[k],e); containers[k]={__placeholder:true,__name:FILES[k]}; failed.push(FILES[k]); }
     done++; }
   for(const k in NPC_UNO) if(!containers[k]) Object.defineProperty(containers,k,{ get:()=>containers[NPC_UNO[k]], enumerable:false, configurable:true });      // i nomi vecchi dei modelli
@@ -19268,7 +19310,7 @@ function _loungeA(){ return Look.rig()==="f"?LOUNGE_F[0]:LOUNGE_A; }
    up/fore = [avanti, giu', in fuori] nel sistema del busto disteso. */
 /* 31 dic (Giacomo, con foto: «il comic entra dentro il braccio»): tenuto a meta', la parte bassa della pagina passava dentro le maniche. Ora le mani stanno piu' in basso e tengono gli angoli di sotto (presaY):
    sotto le mani non c'e' piu' pagina, e la pagina resta all'altezza di prima */
-const LIE_READ={ up:[0.42,0.90,0.16], fore:[0.85,0.45,0.42], tilt:0.30, nod:0.42, presaY:-0.20 };
+const LIE_READ={ up:[0.36,0.92,0.22], fore:[0.95,0.12,0.11], tilt:0.30, nod:0.42, presaY:-0.20 };
 function _loungeLie(){ return !!(BSIT.b && BSIT.b.kind==="lounger"); }
 function _loungeArms(base,A0){
   const A=A0||_loungeA(), rot=(f,dn)=>({ fR:f.scale(Math.cos(A)).subtract(dn.scale(Math.sin(A))), dnR:dn.scale(Math.cos(A)).add(f.scale(Math.sin(A))) }), mix=(r,o,v)=>r.fR.scale(v[0]).add(r.dnR.scale(v[1])).add(o.scale(v[2]));
@@ -19428,16 +19470,22 @@ const NEWS_ARMS={
     if(ctx) ctx.newsE=null;
     /* senza tavolo: v406, il gomito piu' avanti (era f*0,26): il giornale
        stava a una spanna dagli occhi */
-    if(r===null) return dn.scale(0.68).add(f.scale(0.78)).add(o.scale(0.15));
+    if(r===null) return dn.scale(0.74).add(f.scale(0.62)).add(o.scale(0.24));   // 1 gen: gomiti giu' e un po' in fuori
     const E=ctx.pU.add(o.scale(NEWS_TAV.fuori)).add(f.scale(r-BABYLON.Vector3.Dot(ctx.pU,f))); E.y=t.y+NEWS_TAV.su;
     ctx.newsE=E; ctx.newsT=t; return E.subtract(ctx.pU); },
   fore:(o,f,dn,sd,ctx)=>{ const E=ctx&&ctx.newsE;
-    if(!E) return f.scale(0.85).add(dn.scale(0.26)).add(o.scale(0.42));   // v405: piu' in fuori, le mani ai bordi. 31 dic: piu' basse, tengono gli angoli di sotto (vedi LIE_READ): le maniche non passano piu' nella pagina
+    if(!E) return f.scale(0.84).add(dn.scale(-0.10)).add(o.scale(0.11));   // 1 gen: l'avambraccio sale verso gli angoli di sotto, il polso resta quasi dritto
     const need=(ctx.newsT.y+NEWS_TAV.sopra-E.y)/ctx.l2;
     const b=Math.max(NEWS_TAV.ang, Math.asin(Math.max(0,Math.min(0.95,need))));
     return dn.scale(-Math.sin(b)).add(f.scale(Math.cos(b))).add(o.scale(NEWS_TAV.aperto)); },
-  hand:(o,f,dn)=>{ const up=dn.scale(-1), tl=newsTilt(), c=Math.cos(tl), sn=Math.sin(tl);
+  hand:(o,f,dn,sd,ctx)=>{ const up=dn.scale(-1), tl=newsTilt(), c=Math.cos(tl), sn=Math.sin(tl);
     const pu=up.scale(c).subtract(f.scale(sn));
+    /* 1 gen (Giacomo: «da rifare quando legge i comic seduta sulle panchine», «anche nello sdraio, prende il comic solo con
+       pollice e indice!»): il foglio stava di taglio fra i palmi. Ora la mano sta DIETRO l'angolo di sotto: quattro dita aperte
+       sul retro, verso il centro e in su, il pollice davanti (_newsPollice). Al tavolo (gomiti appoggiati) resta la presa di prima,
+       che gli piace. */
+    if(!(ctx && ctx.newsE)){ const pn=f.scale(c).add(up.scale(sn));
+      return { d:pu.scale(0.72).subtract(o.scale(0.42)).add(pn.scale(0.35)).normalize(), n:o.scale(-0.45).subtract(pn.scale(0.85)).normalize() }; }
     /* come si tiene un libro per i lati: palmo verso il centro, dita in su
        lungo il bordo (dietro le pagine), pollice dal lato di chi legge */
     return { d:pu, n:o.scale(-1) }; } };
@@ -19671,13 +19719,24 @@ function _newsHandPos(list){ if(!list.length) return null; const p=new BABYLON.V
    verso il centro del giornale) e il pollice resta davanti: prima la mano
    era aperta e piatta, e il giornale sembrava stretto fra i palmi */
 const NEWS_CURL={ "2":0.80, "3":0.70 }, NEWS_CURL_THUMB={ "2":0.25, "3":0.20 };
+/* 1 gen: panchina e sdraio. Le quattro dita si stendono piatte sul retro della pagina e il pollice si appoggia sul davanti, verso il
+   centro. Np = la normale della pagina di quel lato (via da chi legge), in = verso il centro del foglio */
+const NEWS_POL={ "2":[0.62,0.55,-0.05], "3":[0.75,0.45,0.40], dita:-0.06 };          // pollice: [verso il centro, in su, verso la pagina]
+function _newsPollice(list,hand,altra){
+  const V=BABYLON.Vector3, tl=newsTilt(), ry=player.rotation.y, f=new V(Math.sin(ry),0,Math.cos(ry)), c=Math.cos(tl), sn=Math.sin(tl);
+  const pn=new V(f.x*c,sn,f.z*c), pu=new V(-f.x*sn,c,-f.z*sn), rt=new V(f.z,0,-f.x);
+  const s=V.Dot(altra.getAbsolutePosition().subtract(hand.getAbsolutePosition()),rt)>0?1:-1, C=Math.cos(0.22), S=Math.sin(0.22);
+  const inn=rt.scale(s*C).add(pn.scale(S)), Np=pn.scale(C).subtract(rt.scale(s*S));
+  list.forEach(F=>{ const m=/(Thumb)?([23])\.[LR]$/.exec(F.tn.name); if(!m) return; const p=_eatChain(F.tn).clone(), v=_eatChain(F.kid).subtract(p); if(v.length()<1e-4) return; v.normalize();
+    const k=NEWS_POL[m[2]], to=m[1]?inn.scale(k[0]).add(pu.scale(k[1])).add(Np.scale(k[2])):v.subtract(Np.scale(V.Dot(v,Np))).normalize().add(Np.scale(NEWS_POL.dita));
+    _sitWorldRot(F.tn,p,v,to.normalize()); }); }
 function _newsFingers(on){
   if(NEWS.fingOf!==avatarRoot){ NEWS.fingOf=avatarRoot; NEWS.fing=null; NEWS.fingOn=false; }
   if(!on){ if(NEWS.fingOn && NEWS.fing) ["L","R"].forEach(sd=>NEWS.fing[sd].forEach(F=>F.tn.rotationQuaternion.copyFrom(F.base)));
     NEWS.fingOn=false; return; }
   if(!avatarRoot) return;
   if(!NEWS.fing) NEWS.fing={ L:_eatFingList(avatarRoot,"L",NEWS_CURL,NEWS_CURL_THUMB), R:_eatFingList(avatarRoot,"R",NEWS_CURL,NEWS_CURL_THUMB) };
-  const H=_newsHands(); ["L","R"].forEach(sd=>{ if(H[sd][0]) _eatCurl(NEWS.fing[sd],H[sd][0],1); });
+  const H=_newsHands(); ["L","R"].forEach(sd=>{ if(H[sd][0]){ const tav=_newsSrc(), al=H[sd==="L"?"R":"L"][0]; _eatCurl(NEWS.fing[sd],H[sd][0],tav?1:0.1); if(!tav && al) _newsPollice(NEWS.fing[sd],H[sd][0],al); } });
   NEWS.fingOn=true; }
 function _newsOnVeh(){ return (typeof BUS!=="undefined" && BUS.built && BUS.ride) || (typeof TRN!=="undefined" && TRN.built && TRN.ride); }
 function newsTick(){
@@ -19790,6 +19849,9 @@ function newsTick(){
             pollice sopra e dita sotto;
          2. se non si puo' (pollice piu' profondo delle dita), il bordo si
             stringe finche' quel pezzo di pollice cade fuori dal foglio. */
+    const arretra=q=>{ const fw=BABYLON.Vector3.TransformNormal(new BABYLON.Vector3(0,0,1),NEWS.open.getWorldMatrix()).normalize();
+      NEWS.open.position.addInPlace(fw.scale(q/Math.cos(0.22))); NEWS.open.computeWorldMatrix(true); NEWS.open.getChildMeshes().forEach(m=>m.computeWorldMatrix(true)); };
+    if(!_newsSrc()){ const g=newsGrip(H); if(g.max<0.5) arretra(Math.max(-0.03,Math.min(0.06,g.max-0.004))); }      // 1 gen: la pagina appoggiata sulle dita
     for(let it=0; it<3; it++){
       const g=newsGrip(H);
       if(g.need<=0.0005) break;
@@ -34555,21 +34617,41 @@ const CORPI={
      Quelle con la f sono per la ragazza: spalle e braccia, il petto non cresce in avanti. Niente corpi «formosi»: sono ragazzi delle medie. */
   slim:     { hips:[0.91,0.89,0],     abd:[0.90,0.88,0],     tor:[0.95,0.90,0],     che:[0.98,0.93,0],     sh:-0.005, ua:0.88, la:0.90, ul:0.85, ll:0.87, nk:0.91, ma:0.95, br:0 },
   athletic: { hips:[1.01,1.02,0],     abd:[1.02,1.03,0],     tor:[1.13,1.09,0],     che:[1.20,1.12,0],     sh:0.030,  ua:1.31, la:1.19, ul:1.13, ll:1.11, nk:1.20, ma:1.06, br:5 },
-  athleticf:{ hips:[0.98,0.97,0],     abd:[0.98,0.97,0],     tor:[1.05,1.01,0],     che:[1.08,1.00,0],     sh:0.017,  ua:1.14, la:1.08, ul:1.05, ll:1.07, nk:1.05, ma:1.02, br:3 },      // 31 dic (Giacomo: «athletic per le donne troppo muscolosa»): ua era 1,32
+  athleticf:{ hips:[0.95,0.96,0],     abd:[1.15,1.12,0.006], tor:[1.22,1.15,0.003],    che:[1.08,1.00,0],     sh:0.017,  ua:1.14, la:1.08, ul:0.97, ll:1.03, nk:1.05, ma:1.02, br:3 },      // 31 dic (Giacomo: «athletic per le donne troppo muscolosa»): ua era 1,32
   /* 31 dic (Giacomo, viste le foto: «slim per le ragazze e' troppo magro, cambialo come average, average fallo un po' piu' grosso»): la slim delle ragazze e' il corpo del modello, l'average questo */
-  averagef: { hips:[1.10,1.11,0.006], abd:[1.17,1.17,0.012], tor:[1.17,1.12,0.007], che:[1.09,1.03,0],     sh:0.010,  ua:1.14, la:1.08, ul:1.12, ll:1.09, nk:1.10, ma:1.03, br:3 },
+  /* 1 gen 2027 (Giacomo, viste misure e foto: «si, tutte»): nelle donne la vita era troppo stretta e anche e cosce troppo larghe (58 e 100 cm di giro, ora 61 e 94). Il petto dell'alunna NON cresce: sono ragazzine */
+  averagef: { hips:[1.03,1.06,0.004], abd:[1.33,1.24,0.008], tor:[1.36,1.28,0.007], che:[1.09,1.03,0],     sh:0.010,  ua:1.14, la:1.08, ul:1.02, ll:1.05, nk:1.10, ma:1.03, br:3 },
+  slimf:    { hips:[0.94,0.95,0],     abd:[1.17,1.14,0.006], tor:[1.16,1.14,0.003], che:[1.00,1.00,0],     sh:0,      ua:1.00, la:1.00, ul:0.91, ll:0.96, nk:1.00, ma:1.00, br:0 },
   broad:    { hips:[1.26,1.28,0.019], abd:[1.31,1.37,0.030], tor:[1.28,1.32,0.025], che:[1.18,1.18,0.010], sh:0.026,  ua:1.30, la:1.17, ul:1.27, ll:1.20, nk:1.28, ma:1.08, br:7 },
-  broadf:   { hips:[1.23,1.25,0.015], abd:[1.40,1.42,0.028], tor:[1.40,1.29,0.018], che:[1.21,1.07,0],     sh:0.024,  ua:1.32, la:1.18, ul:1.25, ll:1.19, nk:1.26, ma:1.08, br:7 } };
+  broadf:   { hips:[1.16,1.20,0.013], abd:[1.54,1.48,0.023], tor:[1.57,1.45,0.018], che:[1.21,1.07,0],     sh:0.024,  ua:1.32, la:1.18, ul:1.15, ll:1.14, nk:1.26, ma:1.08, br:7 },
+  /* 1 gen 2027 (Giacomo: «gli npc adulti donne devono avere le misure giuste»): SOLO le NPC adulte (la d in fondo), misure medie di una donna. Le ragazze restano averagef, come l'alunna */
+  magrod:   { hips:[0.95,0.96,0],     abd:[1.19,1.15,0.006], tor:[1.19,1.16,0.003], che:[1.05,1.08,0.004], sh:0.002,  ua:0.98, la:0.98, ul:0.91, ll:0.96, nk:0.98, ma:1.00, br:0 },
+  normaled: { hips:[1.03,1.06,0.004], abd:[1.33,1.24,0.008], tor:[1.37,1.32,0.009], che:[1.13,1.16,0.008], sh:0.010,  ua:1.14, la:1.08, ul:1.02, ll:1.05, nk:1.10, ma:1.03, br:3 },
+  robustod: { hips:[1.13,1.17,0.012], abd:[1.49,1.41,0.016], tor:[1.51,1.44,0.015], che:[1.20,1.24,0.011], sh:0.018,  ua:1.25, la:1.13, ul:1.12, ll:1.11, nk:1.18, ma:1.05, br:5 },
+  grossod:  { hips:[1.24,1.28,0.020], abd:[1.64,1.60,0.028], tor:[1.64,1.58,0.025], che:[1.28,1.33,0.015], sh:0.026,  ua:1.34, la:1.19, ul:1.23, ll:1.18, nk:1.28, ma:1.08, br:7 },
+  forted:   { hips:[1.00,1.02,0.003], abd:[1.28,1.24,0.008], tor:[1.36,1.28,0.007], che:[1.16,1.14,0.006], sh:0.022,  ua:1.24, la:1.14, ul:1.03, ll:1.07, nk:1.12, ma:1.04, br:4 } };
+const CORPO_N={ hips:[1,1,0], abd:[1,1,0], tor:[1,1,0], che:[1,1,0], sh:0, ua:1, la:1, ul:1, ll:1, nk:1, ma:1, br:0 };
+/* 1 gen 2027 (Giacomo: mani «troppo grandi e lunghe», poi pollice, braccia e spalle): le PROPORZIONI dei due modelli. ma = mano, br = dalla spalla al gomito, sp = spalle in fuori.
+   La pelle cambia con la bind inversa, come le corporature; qui pero' si spostano anche gli snodi (gomito, nocche, spalla), nell'osso E nel suo riposo, se no returnToRest li rimetteva.
+   Nessuna animazione li muove (solo la spalla di lui, che qui non cambia). corpoVia toglie tutto: il sarto lavora sul modello di sempre */
+const PROPOR={ m:{ ma:0.83, br:1.6, sp:1 }, f:{ ma:0.85, br:1.4, sp:1.272 } }, _DITA=/^(Index|Middle|Ring|Pinky|Thumb)\d\.[LR]$/;
+function proporOssa(sk,su,Q){ sk.bones.forEach(b=>{ const t=b.getTransformNode&&b.getTransformNode(), m=/^(LowerArm|Shoulder)\./.exec(b.name); if(!t||!(m||_DITA.test(b.name))) return; const k=!m?Q.ma:m[1]==="LowerArm"?Q.br:Q.sp; if(k===1) return;
+  if(su){ if(t.__pp) return; const R=b.getRestMatrix(); t.__pp=[t.position.clone(),R.clone()]; const f=v=>{ if(m&&m[1]==="Shoulder") v.x*=k; else v.scaleInPlace(k); return v; }; f(t.position); R.setTranslation(f(R.getTranslation())); }
+  else if(t.__pp){ t.position.copyFrom(t.__pp[0]); b.getRestMatrix().copyFrom(t.__pp[1]); t.__pp=null; } }); }
+/* il pollice di lui sporgeva di lato con la punta all'indietro: piu' verso il palmo, come quello di lei */
+const POLLICE={ "1L":[-0.0952,0.234,-0.3332,0.9084], "2L":[0.0355,-0.1298,0.0824,0.9875], "3L":[-0.0887,-0.0441,0.1755,0.9795], "1R":[-0.0916,-0.2437,0.3342,0.9058], "2R":[0.0342,0.1345,-0.083,0.9868], "3R":[-0.0922,0.0359,-0.1736,0.9798] };
+function polliceLui(c){ const q=n=>{ const m=/Thumb([123])\.([LR])$/.exec(n||""); return m&&POLLICE[m[1]+m[2]]; }; c.animationGroups.forEach(g=>g.targetedAnimations.forEach(t=>{ const v=q(t.target&&t.target.name); if(v&&t.animation.targetProperty==="rotationQuaternion") t.animation.setKeys(t.animation.getKeys().map(k=>({ frame:k.frame, value:BABYLON.Quaternion.FromArray(v) }))); }));
+  c.skeletons.forEach(sk=>sk.bones.forEach(b=>{ const v=q(b.name); if(!v) return; const R=b.getRestMatrix(), Q=BABYLON.Quaternion.FromArray(v), S=new BABYLON.Vector3(), P=R.getTranslation(); R.decompose(S); R.copyFrom(BABYLON.Matrix.Compose(S,Q,P)); const t=b.getTransformNode(); if(t) t.rotationQuaternion=Q.clone(); })); }
 function _ibVera(b){ return b.__ib||b.getAbsoluteInverseBindMatrix(); }
 function _corpoOssa(n){ const S=new Set(); n.meshes.forEach(m=>{ if(m.skeleton) S.add(m.skeleton); }); return S; }
-function corpoVia(n){ if(!n||!n.__corpo||!n.__corpoSu) return; n.__corpoSu=false; _corpoOssa(n).forEach(sk=>{ sk.bones.forEach(b=>{ if(b.__ib) b.getAbsoluteInverseBindMatrix().copyFrom(b.__ib); }); sk.prepare(true); }); }
+function corpoVia(n){ if(!n||!n.__corpoSu) return; n.__corpoSu=false; _corpoOssa(n).forEach(sk=>{ if(sk.__prop){ proporOssa(sk,false,sk.__prop); sk.__prop=null; } sk.bones.forEach(b=>{ if(b.__ib) b.getAbsoluteInverseBindMatrix().copyFrom(b.__ib); }); sk.prepare(true); }); }
 /* il giocatore e i compagni (n = VLT_IO o un corpo di Presenza): si chiama PRIMA di vestire, il sarto trova il corpo normale e sa gia' la corporatura (sciarpa, gonna); corpoMetti dopo.
    L = il look (rig, build, bottom). CORPO_P = chi seguire a ogni fotogramma come gli NPC */
 const CORPO_P=new Set(), PRES_CORPI=[];
-function corpoScegli(n,L){ corpoVia(n); let sk0=null; const k=L.rig==="f"?(!L.build?"averagef":CORPI[L.build+"f"]?L.build+"f":""):CORPI[L.build]?L.build:"";
+function corpoScegli(n,L){ corpoVia(n); let sk0=null; const k=L.rig==="f"?(!L.build?"averagef":CORPI[L.build+"f"]?L.build+"f":"averagef"):CORPI[L.build]?L.build:""; n.__lei=L.rig==="f";
   _corpoOssa(n).forEach(sk=>{ if(!sk0) sk0=sk; sk.__corpo=k; }); if(n.__cSk!==sk0){ n.__cSk=sk0; n.__cgB=null; n.__corpoG={}; n.__corpoSu=false; n.__cbr=""; }      // corpo rifatto da capo
   n.__corpo=k; n.__sotto=lookBottom(L.rig,L.bottom).id; if(k) CORPO_P.add(n); else CORPO_P.delete(n); }
-function corpoMetti(n){ let K=n&&n.__corpo&&CORPI[n.__corpo]; if(!K||n.__corpoSu) return;
+function corpoMetti(n){ if(!n||n.__corpoSu) return; let K=n.__corpo&&CORPI[n.__corpo]||CORPO_N;
   /* con la gonna le cosce si allargano meno: la stoffa sta gia' larga e da seduti si alzava davanti */
   if(K.ul>1&&/skirt|tights|pleated|tartan|long|dress/.test(n.__sotto||(n.__look&&n.__look.bottom)||"")) K=Object.assign({},K,{ ul0:K.ul, ul:1+(K.ul-1)*0.4, hips:[1+(K.hips[0]-1)*0.7,1+(K.hips[1]-1)*0.5,K.hips[2]*0.4] });
   if(n.__corpoG&&n.__corpoG.lie&&K.abd[1]>1){ const q=v=>[v[0],1+(v[1]-1)*0.35,0]; K=Object.assign({},K,{ abd:q(K.abd), tor:q(K.tor) }); }
@@ -34592,10 +34674,14 @@ function corpoMetti(n){ let K=n&&n.__corpo&&CORPI[n.__corpo]; if(!K||n.__corpoSu
       const gl=G["UpperLeg."+s]||0, kx=kk*Math.cos(gl), ky=kk*Math.sin(gl), su=(G.sit&&G["su"+s])||[0,0], giu=G.sit&&K.ul>1?((K.ul0||K.ul)-1)*(K.ul0?0.115:0.095)*u:0;      // seduto: la coscia cresce verso la sedia e non in su, dove si posano le mani
       put("UpperLeg."+s,[K.ul,0,0,0, 0,K.ul,0,0, kx,ky,1,0, h.x*(1-K.ul)-kx*g.z-su[0]*giu,h.y*(1-K.ul)-ky*g.z-su[1]*giu,0,1]);
       const fz=P("Foot."+s).z, gz=1-giu/(g.z-fz); put("LowerLeg."+s,[K.ll,0,0,0, 0,K.ll,0,0, 0,0,gz,0, g.x*(1-K.ll),g.y*(1-K.ll),fz*(1-gz),1]); }      // gz: il ginocchio scende con la coscia, il piede resta
+    const Q=PROPOR[(n.__lei!==undefined?n.__lei:n.__model==="avatarW")?"f":"m"], poi=(b,D)=>{ const I=b.getAbsoluteInverseBindMatrix(); I.copyFrom(M.FromArray(D).multiply(I)); };
+    for(const s of ["L","R"]){ const a=P("UpperArm."+s), d=P("LowerArm."+s).subtract(a).normalize(), q=Q.br-1, c=BABYLON.Vector3.Dot(a,d); poi(B["UpperArm."+s],[1+q*d.x*d.x,q*d.x*d.y,q*d.x*d.z,0, q*d.y*d.x,1+q*d.y*d.y,q*d.y*d.z,0, q*d.z*d.x,q*d.z*d.y,1+q*d.z*d.z,0, -q*c*d.x,-q*c*d.y,-q*c*d.z,1]); }
+    sk.bones.forEach(b=>{ const dito=_DITA.test(b.name); if(!dito&&!/^Wrist\.[LR]$/.test(b.name)) return; const p=P(b.name), m=Q.ma; if(dito) b.getAbsoluteInverseBindMatrix().copyFrom(b.__ib); poi(b,[m,0,0,0, 0,m,0,0, 0,0,m,0, p.x*(1-m),p.y*(1-m),p.z*(1-m),1]); });
+    sk.__prop=Q; proporOssa(sk,true,Q);
     sk.prepare(true); }); }
 /* di quanto bacino, ventre e cosce sono girati rispetto al torace, nella posa di adesso: si riscrivono le matrici solo se e' cambiato di oltre 4 gradi */
 const _crgA=new BABYLON.Matrix(), _crgB=new BABYLON.Matrix(), _crgV=new BABYLON.Vector3(), _crgF=new BABYLON.Vector3(0,-1,0), _crgS=new BABYLON.Vector3(0,0,1), _CRG=["Body","Hips","Abdomen","UpperLeg.L","UpperLeg.R"];
-function _corpoGira(n){ if(!n.__corpoSu) return; if(!n.__cgB){ let sk=null; _corpoOssa(n).forEach(q=>{ if(!sk) sk=q; }); if(!sk) return; const B={}; sk.bones.forEach(b=>{ B[b.name]=b; }); n.__cgB=B; }
+function _corpoGira(n){ if(!n.__corpoSu||!n.__corpo) return; if(!n.__cgB){ let sk=null; _corpoOssa(n).forEach(q=>{ if(!sk) sk=q; }); if(!sk) return; const B={}; sk.bones.forEach(b=>{ B[b.name]=b; }); n.__cgB=B; }
   const B=n.__cgB, T=B.Torso, tT=T&&T.getTransformNode(); if(!tT) return; const G=n.__corpoG||(n.__corpoG={}); let muta=false;
   _ibVera(T).multiplyToRef(tT.computeWorldMatrix(true),_crgA);
   for(const k of _CRG){ const b=B[k], t=b&&b.getTransformNode(); if(!t) continue; _ibVera(b).multiplyToRef(t.computeWorldMatrix(true),_crgB); _crgB.invert(); _crgA.multiplyToRef(_crgB,_crgB);
@@ -34616,7 +34702,7 @@ function gonneNpc(){ const p=player.position, L=NPCS.length; for(let k=0;k<L;k++
 scene.onAfterRenderObservable.add(()=>{ const t=performance.now(); if(t-_gonT>120&&avatarRoot){ _gonT=t; try{ if(Look.rig()==="f") gonnaTick(VLT_IO); PRES_CORPI.forEach(b=>{ if(b.usato&&b.rig==="avatarW") gonnaTick(b); }); gonneNpc(); }catch(e){ if(!window.__gonE){ window.__gonE=1; console.warn("[gonna]",e); } } } });
 scene.onAfterRenderObservable.add(()=>{ CORPO_P.forEach(n=>{ try{ if(n.carrier&&n.carrier.isEnabled()) _corpoGira(n); }catch(e){} }); });
 scene.onBeforeRenderObservable.add(()=>{ const L=NPCS.length; if(!L) return; const p=player.position; let uno=false; if((_crgI+=1)>1e9) _crgI=0;
-  for(let k=0;k<L;k++){ const n=NPCS[(k+_crgI)%L]; if(!n.__corpoSu || n.area!==area) continue; const nuovo=n.cur!==n.__cgC; if(!nuovo&&uno) continue;
+  for(let k=0;k<L;k++){ const n=NPCS[(k+_crgI)%L]; if(!n.__corpoSu || !n.__corpo || n.area!==area) continue; const nuovo=n.cur!==n.__cgC; if(!nuovo&&uno) continue;
     const c=n.carrier; if(!c || !c.isEnabled()) continue; const q=c.getAbsolutePosition(); if(Math.abs(q.x-p.x)>30||Math.abs(q.z-p.z)>30) continue;
     if(nuovo) n.__cgC=n.cur; else uno=true; _corpoGira(n); if(uno) _crgI=(k+_crgI)%L; } });
 function _corpoBraccia(n){ const K=CORPI[n.__corpo], br=K&&K.br?n.__corpo:"", io=!!n.__io, An=io?avatarAnims:n.anims; if((n.__cbr||"")===br) return; n.__cbr=br; const B={}; _corpoOssa(n).forEach(sk=>sk.bones.forEach(b=>{ if(!B[b.name]) B[b.name]=b; }));
@@ -34792,7 +34878,7 @@ function spawnNPC(cfg){
   /* v296: al chiuso il sole non arriva: sotto ogni NPC un'ombra morbida,
      figlia del carrier (lo segue quando cammina) */
   if(npc.area!=="town" && !cfg.noBlob){ try{ hm7Shadow(carrier,0.80,0.66,0,0,0.03,0.55).__npcCast=false; }catch(e){} }
-  npc.__corpo=cfg.corpo!=null?cfg.corpo:(nv&&nv.corpo)||""; try{ corpoMetti(npc); _corpoBraccia(npc); }catch(e){ console.warn("[corpo]",id,e); }
+  npc.__corpo=cfg.corpo!=null?cfg.corpo:(nv&&nv.corpo)||""; if(npc.__model==="avatarW") npc.__corpo=(nv&&nv.kid)||cfg.kid||npcIsPupil(cfg)?"averagef":CORPI[(npc.__corpo||"normale")+"d"]?(npc.__corpo||"normale")+"d":npc.__corpo; try{ corpoMetti(npc); _corpoBraccia(npc); }catch(e){ console.warn("[corpo]",id,e); }
   NPCS.push(npc);
   if(started) addShadowCastersFast(carrier.getChildMeshes(false));      // 23 dic: a gioco avviato si aggiungono solo le sue mesh (refreshShadowCasters scorre tutta la scena: ~28 ms a persona)
   else if(typeof refreshShadowCasters==="function") refreshShadowCasters();
@@ -117815,7 +117901,7 @@ Object.assign(ACC_BUILD,{
     const cen=new V(0,0.0,zc); rows.slice(1).forEach((r,jj)=>r.forEach((p,i)=>{ const d=p.subtract(cen), L=d.length(), u=d.scale(1/L); let q=L; SP.forEach(l=>{ const lx=l.x,ly=l.y,lz=l.z-zc, t=lx*u.x+ly*u.y+lz*u.z; if(t>q-0.004&&ly>ch-0.01&&t*t>0.955*(lx*lx+ly*ly+lz*lz)) q=Math.max(q,t+0.004+0.007*Math.min(1,jj/3)); }); r[i]=cen.add(u.scale(q)); }));
     _accRings(g,rows,p=>p.subtract(cen),m); const ed=[]; for(let i=-NA/2;i<=NA/2;i++){ const p=rows[0][(i+NA)%NA]; if(p.y>ch+0.024) ed.push(p); } _acTube(g,dk,ed,0.0036,7);
     /* il drappo: dal mento alle spalle, a pieghe morbide di traverso */
-    const nz=M.nz, rB=_bodyRad(M,nz,true), NB=60, NY=13, GR=({ robusto:0.027, forte:0.032, grosso:0.036, magro:0.004, slim:0.005, athletic:0.026, athleticf:0.015, averagef:0.017, broad:0.029, broadf:0.026 })[M.__corpo]||0.010, D=[]; let F=null; for(let j=0;j<=NY;j++){ const t=j/NY, r=[]; let rr=[]; for(let i=0;i<NB;i++){ const a=i/NB*2*Math.PI, c=Math.cos(a), yT=ch+0.030+0.030*Math.max(0,-c), yB=M.neckY-0.030-0.034*Math.pow(Math.max(0,c),1.5), y=yT+(yB-yT)*t, rt=c>0?Math.hypot(Math.sin(a)*0.066,c*Math.max(0.05,zf-0.010-nz)):Math.hypot(Math.sin(a)*0.066,c*Math.max(0.07,nz-zb-0.02)), b=Math.max(rt*(1-t*0.5),Math.min(M.nr+0.085,Math.max(M.nr+0.020,rB(a,y)+0.011)),Math.min(M.nr+0.085,rB(a,y-0.02)+0.009)*Math.min(1,t*2)); rr.push(b+GR*Math.min(1,t*1.8)); }
+    const nz=M.nz, rB=_bodyRad(M,nz,true), NB=60, NY=13, GR=({ robusto:0.027, forte:0.032, grosso:0.036, magro:0.004, slim:0.005, athletic:0.026, athleticf:0.015, averagef:0.017, slimf:0.010, broad:0.029, broadf:0.026, magrod:0.010, normaled:0.017, robustod:0.027, grossod:0.036, forted:0.022 })[M.__corpo]||0.010, D=[]; let F=null; for(let j=0;j<=NY;j++){ const t=j/NY, r=[]; let rr=[]; for(let i=0;i<NB;i++){ const a=i/NB*2*Math.PI, c=Math.cos(a), yT=ch+0.030+0.030*Math.max(0,-c), yB=M.neckY-0.030-0.034*Math.pow(Math.max(0,c),1.5), y=yT+(yB-yT)*t, rt=c>0?Math.hypot(Math.sin(a)*0.066,c*Math.max(0.05,zf-0.010-nz)):Math.hypot(Math.sin(a)*0.066,c*Math.max(0.07,nz-zb-0.02)), b=Math.max(rt*(1-t*0.5),Math.min(M.nr+0.085,Math.max(M.nr+0.020,rB(a,y)+0.011)),Math.min(M.nr+0.085,rB(a,y-0.02)+0.009)*Math.min(1,t*2)); rr.push(b+GR*Math.min(1,t*1.8)); }
       for(let k=0;k<3;k++) rr=rr.map((x,i)=>Math.max(x,(rr[(i+NB-1)%NB]+x+rr[(i+1)%NB])/3)); F=rr; for(let i=0;i<NB;i++){ const a=i/NB*2*Math.PI, c=Math.cos(a), yT=ch+0.030+0.030*Math.max(0,-c), yB=M.neckY-0.030-0.034*Math.pow(Math.max(0,c),1.5), w=0.0045*Math.sin(t*15+a*1.0+0.8*Math.sin(a))*Math.min(1,t*3); r.push(new V(Math.sin(a)*(F[i]+w),yT+(yB-yT)*t,nz+Math.cos(a)*(F[i]+w))); } D.push(r); }
     _accRings(g,D,p=>new V(p.x,0,p.z-nz),m); const lo=D[NY].slice(); lo.push(lo[0]); _acTube(g,m,lo,0.0042,7); },
   /* ---- occhi ---- */
@@ -124384,13 +124470,14 @@ const Presenza=(function(){
     if(!b.hand) b.hand=_eatHandOf(b.holder); if(!b.hand) return null;
     const r=_eatReachAt(b.holder,b.pinsStand,S.f,S.seat,S.gy,g,what,b.hand,b.holderY0-b.holder.position.y);
     g.__rpB=b; g.__rpK=S.key; g.__rp=(r && r.length===S.rest.length)?r:null;
+    try{ if(what==="sip"){ const q=_eatSipAt(b.holder,b.pinsStand,S.f,S.seat,S.gy,g,b.hand,b.holderY0-b.holder.position.y); g.__rpU=(q && q.length===S.rest.length)?q:null; } }catch(e){ g.__rpU=null; }
     return g.__rp;
   }
   /* il gesto, come eatRun: reach -> up -> hold (finche' lui lo tiene alla
      bocca) -> down -> release. Qui si fondono le pose; dita e oggetto li
      sistema _gestoMano, dopo le pin */
   function _gesto(b,e,ora){
-    const S=b.sit, T=e.tavola, A=S.rest, U=S.sip;
+    const S=b.sit, T=e.tavola, A=S.rest; let U=S.sip;
     if(!S.mix || !U){ b.pins=A; return; }
     const want=(T.cur && T.items[T.cur])||null;
     let G=b.gesto;
@@ -124402,7 +124489,7 @@ const Presenza=(function(){
     }
     if(G.it.g.isDisposed()){ _gestoFine(b,true); b.pins=A; return; }
     const sm=function(u){ u=Math.max(0,Math.min(1,u)); return u*u*(3-2*u); };
-    const it=G.it, tilt=(it.what==="sip")?0.6:0, R=G.R||A, el=ora-G.t0;
+    const it=G.it, tilt=(it.what==="sip")?0.6:0, R=G.R||A, el=ora-G.t0; if(it.what==="sip" && it.g.__rpU && it.g.__rpB===b && it.g.__rpK===S.key) U=it.g.__rpU;
     let P0=A, P1=A, k=0, fing=0, tl=0, mode="home", oe=0;
     if(G.ph==="reach"){ const u=el/560, x=sm(u); P0=A; P1=R; k=x; fing=Math.max(0,(x-0.6)/0.4);
       if(u>=1){ G.ph="up"; G.t0=ora; G.needD=true; } }
@@ -124436,6 +124523,7 @@ const Presenza=(function(){
     const g=V.it.g, G=b.gesto, S=b.sit; if(!g || g.isDisposed() || !S) return;
     if(!g.__home) g.__home=g.position.clone();
     eatTilt(g,S.f,V.tilt);
+    if(V.it.what==="sip") try{ eatStringi(g,b.hand,b.fingL,V.fing); }catch(err){}
     if(V.mode==="home"){ g.position.copyFrom(g.__home); return; }
     const grip=_eatGripAt(g,V.it.what,b.hand);
     if(G && G.needD){ G.D=g.__home.subtract(grip); G.needD=false; }
