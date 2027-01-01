@@ -41218,7 +41218,7 @@ function posNoteSpot(R,from){
   return new V(R.x,R.y-0.039+0.022,R.z).add(f.scale(0.07)).add(right.scale(0.15)); }
 /* le pose [{tn,a,b}] del braccio destro (a = com'era, b = col braccio teso):
    T = dove deve stare il CENTRO dell'oggetto in mano, f = davanti (orizzontale) */
-function posReachPins(root,T,f,kind){
+function posReachPins(root,T,f,kind,piatta){
   const V=BABYLON.Vector3, up=new V(0,1,0), dn=new V(0,-1,0);
   const H=_eatHandOf(root); if(!H) return null;
   let Lw=null, U=null;
@@ -41231,7 +41231,7 @@ function posReachPins(root,T,f,kind){
     const pU=U.getAbsolutePosition().clone(), pL=Lw.getAbsolutePosition().clone(), pH=H.getAbsolutePosition().clone();
     const l1=V.Distance(pU,pL), l2=V.Distance(pL,pH);
     const hb0=_handBasis(H), k=hb0?Math.min(0.12,Math.max(0.04,V.Dot(hb0.c.subtract(hb0.w),hb0.d))):0.07;
-    const D=f.scale(0.88).add(dn.scale(0.42)).normalize();                 // le dita: avanti e appena giu'
+    const D=f.scale(0.88).add(dn.scale(piatta?0.02:0.42)).normalize();     // le dita: avanti e appena giu' (piatta: la mano che passa sopra il bordo)
     const N=dn.subtract(D.scale(V.Dot(dn,D))).normalize();                 // il palmo: verso il basso
     let o=pU.subtract(root.getAbsolutePosition()); o.y=0; o=o.subtract(f.scale(V.Dot(o,f)));
     if(o.length()<1e-4) o=V.Cross(up,f).scale(-1); o.normalize();
@@ -41277,6 +41277,52 @@ function posReachPins(root,T,f,kind){
   finally{ save.forEach(k=>k.tn.rotationQuaternion.copyFrom(k.q)); _sitRefresh(root); }
   return out;
 }
+/* 1 gen 2027 (Giacomo: «dopo che pagano, le mani entrano dentro il bancone»): il braccio andava dritto dal fianco al
+   lettore e tornava per la stessa strada, quindi la mano faceva un arco in avanti e tagliava il bordo del bancone.
+   Ora passa da tre pose intermedie: su lungo il fianco (il polso resta sul piano del corpo), poi davanti al petto,
+   piu' alta del piano, e solo da li' in avanti. Al ritorno lo stesso al contrario. L = le pose di posReachPins (a riposo ->
+   sul lettore), top = altezza del piano nel mondo. Aggiunge a ogni osso k.v = [fianco, petto, sopra il lettore]. */
+function posViaPins(root,L,f,top,T,kind){
+  const V=BABYLON.Vector3, up=new V(0,1,0), H=_eatHandOf(root); if(!H || !L) return;
+  let Lw=null, U=null; for(let q=H.parent;q;q=q.parent){ if(!Lw){ if(/(^|_)LowerArm\.R$/.test(q.name)) Lw=q; } else if(/(^|_)UpperArm\.R$/.test(q.name)){ U=q; break; } }
+  if(!U || !Lw) return;
+  const save=L.map(k=>k.tn.rotationQuaternion.clone()), set=w=>{ L.forEach(k=>k.tn.rotationQuaternion.copyFrom(k[w])); _sitRefresh(root); _eatChain(H); };
+  try{ set("a");
+    const pU=U.getAbsolutePosition().clone(), pL=Lw.getAbsolutePosition().clone(), pH=H.getAbsolutePosition().clone(), c=root.getAbsolutePosition();
+    const l1=V.Distance(pU,pL), l2=V.Distance(pL,pH), k=(l1+l2)/0.52, r=V.Cross(up,f).normalize();      // r = la sua destra
+    /* alto = banco quasi alla spalla (il caffe' del parco): la mano sale di piu', con le dita in su */
+    /* un punto: x = verso destra dalla spalla, y nel mondo, z = avanti dal centro del corpo */
+    const at=(x,y,z)=>{ const o=pU.subtract(c); return c.add(f.scale(z)).add(r.scale(V.Dot(o,r)+x)).add(up.scale(y-c.y)); };
+    const alto=Math.max(0,Math.min(1,(top+0.19*k-pU.y)/(0.12*k))), yP=Math.min(pU.y+0.11*k,Math.max(top+0.07,pU.y-0.30*k)), yF=pH.y+(yP-pH.y)*0.55;
+    const X=[{ W:at(0.05*k,yF,0.01), d:up.scale(-0.80).add(f.scale(0.30)).add(r.scale(-0.22)), n:r.scale(-1), po:f.scale(-1).add(r.scale(0.45)).add(up.scale(-0.3)) },
+             { W:at(-0.03*k,yP,0.11), d:f.scale(0.62).add(r.scale(-0.62)).add(up.scale(0.22+0.30*alto)), n:up.scale(-0.8).add(r.scale(-0.35)), po:r.scale(0.75).add(up.scale(-0.7)).add(f.scale(-0.45)) }];
+    /* il gomito ha un limite: il polso non puo' stare piu' vicino di cosi' alla spalla (banconi alti del caffe'). Sotto il piano va
+       indietro, sopra va avanti */
+    X.forEach((q,i)=>{ const mn=Math.max(0.17*k,Math.abs(l1-l2)+0.08*k), v=q.W.subtract(pU), h=V.Dot(v,f), l=v.length(); if(l<mn) q.W.addInPlace(f.scale((i?1:-1)*Math.sqrt(mn*mn-l*l+h*h)-h)); });
+    const res=X.map(q=>{ set("a"); const D=q.d.normalize(), N=q.n.subtract(D.scale(V.Dot(q.n,D))).normalize();
+      const qU=U.getAbsolutePosition().clone(), ik=_eatIK(qU,l1,l2,q.W,q.po);
+      _sitWorldRot(U,qU,Lw.getAbsolutePosition().subtract(qU),ik.e.subtract(qU)); _sitRefresh(root);
+      const p2=Lw.getAbsolutePosition().clone(); _sitWorldRot(Lw,p2,H.getAbsolutePosition().subtract(p2),ik.w.subtract(p2)); _sitRefresh(root);
+      const hb=_handBasis(H); if(hb){ const w=H.getAbsolutePosition().clone(); _sitWorldRot(H,w,hb.d,D); _sitRefresh(root); const h2=_handBasis(H);
+        if(h2){ const pn=_palmoVero(H,h2), a=pn.subtract(D.scale(V.Dot(pn,D))); if(a.length()>1e-3){ _sitWorldRot(H,w,a,N); _sitRefresh(root); } } }
+      const m={}; [U,Lw,H].forEach(t=>m[t.name.replace(/^.*_/,"")]=t.rotationQuaternion.clone()); return m; });
+    L.forEach(k=>{ const g=w=>{ const q=res[w][k.tn.name.replace(/^.*_/,"")]; return q?q.clone():k.a.clone(); }; k.v=[g(0),g(1)]; });
+    /* l'ultima prima di scendere: la stessa presa, ma piu' alta e piu' indietro, cosi' le dita scavalcano il bordo */
+    L.forEach((k,i)=>k.tn.rotationQuaternion.copyFrom(save[i])); _sitRefresh(root);
+    const S=posReachPins(root,T.add(up.scale(0.055)).subtract(f.scale(0.07)),f,kind,true); L.forEach(k=>{ const q=S && S.find(x=>x.tn===k.tn); k.v.push(q?q.b:k.b.clone()); });
+  }catch(e){ console.warn("[POS] strada del braccio",e); L.forEach(k=>{ k.v=null; }); }
+  finally{ L.forEach((k,i)=>k.tn.rotationQuaternion.copyFrom(save[i])); _sitRefresh(root); } }
+/* la posa a e (0 = a riposo, 1 = sul lettore) lungo riposo, k.v, lettore: curva morbida, e piu' tempo ai pezzi piu' lunghi (T = i nodi, da posViaT) */
+function posViaT(L){ const n=L[0].v.length+2, T=[0];
+  L.forEach(k=>{ const C=k.c=[k.a,...k.v,k.b].map(x=>[x.x,x.y,x.z,x.w]); for(let i=1;i<n;i++) if(C[i].reduce((s,v,j)=>s+v*C[i-1][j],0)<0) C[i]=C[i].map(v=>-v); });
+  for(let i=1;i<n;i++) T.push(T[i-1]+Math.max(0.15,...L.map(k=>2*Math.acos(Math.min(1,Math.abs(k.c[i].reduce((s,v,j)=>s+v*k.c[i-1][j],0)))))));
+  return T.map(v=>v/T[n-1]); }
+function posViaAt(k,e,q,T){
+  if(!T){ BABYLON.Quaternion.SlerpToRef(k.a,k.b,e,q); return; }
+  const C=k.c, n=C.length; let i=0; while(i<n-2 && e>T[i+1]) i++; const d=T[i+1]-T[i], t=Math.max(0,Math.min(1,(e-T[i])/d)), o=[0,0,0,0], t2=t*t, t3=t2*t;
+  const m=(i,j)=>i<1||i>n-2?0:(C[i+1][j]-C[i-1][j])/(T[i+1]-T[i-1])*d;
+  for(let j=0;j<4;j++) o[j]=(2*t3-3*t2+1)*C[i][j]+(t3-2*t2+t)*m(i,j)+(3*t2-2*t3)*C[i+1][j]+(t3-t2)*m(i+1,j);
+  const l=Math.hypot(o[0],o[1],o[2],o[3])||1; q.copyFromFloats(o[0]/l,o[1]/l,o[2]/l,o[3]/l); }
 /* l'oggetto fra le dita: preso fra la punta del pollice e quella
    dell'indice e sporgente in avanti (prima stava sotto il palmo e, con le
    dita grosse dei modelli, finiva DENTRO la mano: dalla foto ravvicinata
@@ -41308,7 +41354,7 @@ function _posPropPose(H,kind){
 function posPropAt(pr,H,kind){ const r=posPropPose(H,kind); if(!r) return false;
   pr.position.copyFrom(r.p); pr.rotationQuaternion=r.q; return true; }
 /* o = { root, T, f, kind:"card"|"cash", alive(), mid(), done(nota) }:
-   allunga il braccio (0,42 s), tiene (carta 1 s, banconota 0,7 s), ritira.
+   allunga il braccio (0,8 s, passando sopra il bordo del bancone: posViaPins), tiene (carta 1 s, banconota 0,7 s), ritira.
    La banconota si appoggia sul bancone e la si passa a done (chi chiama la
    toglie quando ha dato il resto); la carta torna via con la mano. */
 const TKH=new Set();
@@ -41323,14 +41369,15 @@ function posGesture(o){
   const H=_eatHandOf(o.root);
   const pr=tkt?tkMesh(o.mt):card?BABYLON.MeshBuilder.CreateBox("posCard",{ width:0.054, height:0.004, depth:0.086 },scene):cashMesh(o.v);   // 24 dic: la banconota vera (o.v = taglio), non piu' un rettangolo rosso
   if(card && !tkt) pr.material=lpMat("#2f5a9e"); pr.isPickable=false; if(tkt && H) TKH.add({ pr, H });
-  const T0=tkt?600:420, T1=card?1000:750, T2=tkt?600:420; let t0=performance.now(); let half=false, fin=false, laid=false;
+  if(L && !tkt) posViaPins(o.root,L,o.f,o.T.y-0.05,o.T,kind); const VT=L && L.length && L.every(k=>k.v)?posViaT(L):null;
+  const T0=tkt?600:800, T1=card?1000:750, T2=tkt?600:800; let t0=performance.now(); let half=false, fin=false, laid=false;
   const back=()=>{ if(L) L.forEach(k=>{ if(k.tn.rotationQuaternion) k.tn.rotationQuaternion.copyFrom(k.a); }); };
   const obs=scene.onBeforeRenderObservable.add(()=>{
     if((o.alive && !o.alive()) || (o.root.isDisposed && o.root.isDisposed())){ scene.onBeforeRenderObservable.remove(obs); try{ back(); }catch(e){} try{ pr.dispose(); }catch(e){}
       if(o.doneOnAbort && !fin){ fin=true; o.done(null); } return; }   // il giocatore: il pagamento non deve restare appeso
     let t=performance.now()-t0; if(o.hold && t>T0+T1 && o.hold()){ t0+=t-T0-T1; t=T0+T1; }
     const w=t<T0?t/T0:(t<T0+T1?1:Math.max(0,1-(t-T0-T1)/T2)), e=w*w*(3-2*w);
-    if(L) for(const k of L){ const q=k.tn.rotationQuaternion; if(q) BABYLON.Quaternion.SlerpToRef(k.a,k.b,e,q); }
+    if(L) for(const k of L){ const q=k.tn.rotationQuaternion; if(q) posViaAt(k,e,q,VT); }
     if(!laid && H){ try{ o.root.computeWorldMatrix(true); posPropAt(pr,H,kind); }catch(er){} }
     if(!card && !o.keep && !laid && t>=T0+T1*0.55){ laid=true;            // la banconota resta sul bancone
       const ry=Math.atan2(o.f.x,o.f.z)+0.3; pr.rotationQuaternion=null; pr.rotation.set(0,ry,0);
