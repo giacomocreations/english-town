@@ -34997,8 +34997,8 @@ function updateNPCs(){
   for(let i=0;i<NPCS.length;i++){ const n=NPCS[i];
     if(!n.watch || n.area!==area) continue;
     const p=n.pos(); const dx=player.position.x-p.x, dz=player.position.z-p.z;
-    const d=Math.hypot(dx,dz); if(d>7||d<0.01) continue;
-    const want=Math.atan2(dx,dz)+NPC_FACE_OFFSET;
+    const d=Math.hypot(dx,dz); if(d>7||d<0.01){ n.__via=null; continue; }
+    const want=n.__via && nmdVia(n) ? n.__via.y : Math.atan2(dx,dz)+NPC_FACE_OFFSET;      // 1 gen: non gli hai risposto, guarda altrove
     let cur=n.carrier.rotation.y, diff=want-cur;
     while(diff>Math.PI) diff-=2*Math.PI; while(diff<-Math.PI) diff+=2*Math.PI;
     n.carrier.rotation.y=cur+diff*0.08;
@@ -35386,7 +35386,7 @@ function _dlgVoice(def){
   return def?{ gender:def }:{}; }
 const DialogueBox=(function(){
   const el=document.getElementById("quest-modal"), card=document.getElementById("qm-card");
-  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__walk=false; el.__out=null;
+  function close(){ el.classList.remove("show"); card.innerHTML=""; card.classList.remove("qm-wide","qm-many"); el.__npc=null; el.__q=null; el.__walk=false; el.__out=null;
     /* chiusa da chi gioca (click, tocco, tasto): la voce finisce la frase; chiusa dal gioco: zitta */
     let mano=false; try{ mano=!!(window.event && /^(click|pointerup|keydown)$/.test(window.event.type)); }catch(e){}
     try{ if(mano) SpeakLock.linger(); else TTS.stop(); }catch(e){} try{ SpeakLock.unlock(); }catch(e){} }
@@ -35554,7 +35554,7 @@ const DialogueBox=(function(){
        domanda scritta, tessere, risposta) c'era solo «Back». Se manca un
        modo per salutare, si aggiunge «Leave». el.__npc = con chi si parla
        (la crew chiude la finestra quando riparte a ballare: skGoDance). */
-    el.__npc=cfg.npc||null;
+    el.__npc=cfg.npc||null; el.__q=cfg.npc?{ npc:cfg.npc, cfg, t:0 }:null;      // 1 gen: chi aspetta una risposta (modulo NMD)
     if(cfg.npc && cfg.npc.__skDancer){
       const bye=a=>(a||[]).some(x=>/\b(Leave|Goodbye|Bye|Peace)\b/i.test(String(x&&x.label||"")));
       if(!bye(cfg.buttons) && !bye(cfg.choices)){
@@ -38168,7 +38168,7 @@ const QModal=(function(){
   });
   function open(cfg){
     cfg=cfg||{}; card.innerHTML=""; SpeakLock.sync(); el.__t0=performance.now();   // per _dlgOkAdvance
-    el.__walk=false;                                  // 4 dic: QModal ferma sempre il giocatore
+    el.__walk=false; el.__q=null;                     // 4 dic: QModal ferma sempre il giocatore
     try{ delete card.dataset.step; }catch(e){}            // v615: la consegna dello step (vedi Quest.loadStep)
     card.classList.remove("qm-wide");                     // v402: la card e' la stessa di DialogueBox
     card.classList.toggle("qm-many", (cfg.buttons||[]).length>6);   // 18 dic: menu lunghi, scorre tutta la finestra
@@ -50374,7 +50374,7 @@ function askTiles(npc,icon,who,back){
   let tries=0;
   DialogueBox.open({ npc, icon, sub:who+" — 🧩 build the question", autoSpeak:false,
     text:"Ask me a question!",
-    italian:"Chiedigli/le "+q.it+". Componi la domanda in inglese con le tessere.",
+    italian:"Chiedigli/le "+q.it+". Componi la domanda in inglese con le tessere.", conv:true,
     tiles:{ tokens:toks, distractors:d, checkLabel:"✔ Chiedi",
       onCheck:(w)=>{ if(w.join(" ")===toks.join(" ")) return {ok:true,msg:"✓ Perfect English!"};
         tries++; let m="Riprova!"; if(tries>=2) m+="  💡 "+toks[0]+" \u2026"; return {ok:false,msg:m}; },
@@ -50399,7 +50399,7 @@ function openAskMenu(npc,icon,who,back){
   DialogueBox.open({ npc, icon, sub:who+" — your turn to ask!", autoSpeak:false,
     text:"Ask me anything you like!",
     italian:"Scegli la domanda da fare a "+nm+". Puoi provare anche quelle più difficili!",
-    choices:ch });
+    choices:ch, conv:true });
 }
 /* ============================================================================
    PING-PONG NEL «CHIEDI TU» (set 2026, chiesto da Giacomo giocando).
@@ -105069,7 +105069,7 @@ function ptPick(c){
   PT.used=PT.used.filter(x=>x!==q.q).concat(q.q).slice(-30); try{ localStorage.setItem(PT.K,JSON.stringify(PT.used)); }catch(e){}
   return q; }
 function ptTick(){
-  const now=performance.now(); if(now<PT.at) return; const dt=Math.min(1,(now-(PT.at-250))/1000); PT.at=now+250; ptWait(dt);
+  const now=performance.now(); if(now<PT.at) return; const dt=Math.min(1,(now-(PT.at-250))/1000); PT.at=now+250;
   const P=player.position, seat=paxSeated(), zone=!seat && !!(RIVER.zone_ && RIVER.zone(P.x,P.z));
   PT.still=(seat || Math.hypot(P.x-PT.lx,P.z-PT.lz)<0.06)?PT.still+dt:0; PT.lx=P.x; PT.lz=P.z;
   if(seat!==PT.seat){ PT.seat=seat; PT.n=0; PT.st=""; PT.cool=now+_ptIn(18000,30000); }                                     // appena seduti (o scesi): un po' di respiro
@@ -105091,23 +105091,71 @@ function ptCall(now){
   const q=ptPick(c); if(!q) return off(60000);
   PT.st=""; PT.c=null; PT.n++; PT.last[_npcKey(c.n)]=now; PT.cool=now+_ptIn(70000,110000); ptAsk(c,q,null); }
 function _ptTxt(c,s){ const v=c.w==="v"?(BUS.ride?"bus":"train"):(c.v||"bus"); return String(s).replace(/\{v\}/g,v).replace(/\{to\}/g,c.to||"Riverside"); }
-/* 30 dic (Giacomo: «se un npc in treno o in metro o in bus ti fa una domanda e non rispondi entro 30 secondi, ti dice ok nevermind
-   e si fa i fatti suoi come prima»). I 30 secondi partono quando ha finito di parlare. Vale anche per la domanda di «Let's talk!»:
-   li' si scrive, quindi il tempo riparte a ogni tasto o tocco. Chi leggeva riprende a leggere da solo (LEG). */
+/* =====================================================================
+   «OK, NEVER MIND» (modulo NMD). 30 dic: a bordo («se un npc in treno o in metro o in bus ti fa una domanda e non rispondi entro
+   30 secondi, ti dice ok nevermind e si fa i fatti suoi»). 1 gen 2027, ovunque: «ogni volta che c'e una domanda del NPC, anche
+   stimolata prima da me, dopo 30 sec deve dire nevemind e si gira».
+   · I 30 secondi partono quando ha finito di parlare e ripartono a ogni tasto, tocco o rotella (chi scrive sta rispondendo).
+   · Domanda = la finestra di un NPC vero con una casella ancora da riempire, tessere o almeno due risposte.
+   · NON vale dove il tempo ha gia' le sue regole o serve per pensare: esercizi delle quest (nmdQuest) e lezioni, turni di lavoro,
+     il tuo turno alla cassa (qLate), pagamenti e conti, rap e gara di break, compagni.
+   · Chiude come Esc: ordini, taglio di capelli e quest riprendono da dove erano con P.
+   ===================================================================== */
 const PT_WAIT=30;
-["keydown","pointerdown","input"].forEach(t=>window.addEventListener(t,()=>{ PT.act=performance.now(); },{ capture:true, passive:true }));
-function ptWait(dt){
-  const el=document.getElementById("quest-modal"), n=el && el.classList.contains("show")?el.__npc:null;
-  if(!n || !n.__paxLook || !(BUS.ride||TRN.ride)){ PT.w=null; PT.amb=0; return; }
-  if(PT.act!==PT.ac0){ PT.ac0=PT.act; PT.amb=0; }
-  if(TTS._busy || (window.speechSynthesis && speechSynthesis.speaking) || document.hidden) return;
-  if(PT.w){ if(PT.w.n!==n){ PT.w=null; return; } if((PT.w.t+=dt)>=PT_WAIT) ptNever(n); return; }
-  const ta=document.getElementById("uAmbientTA"), fb=document.getElementById("uAmbientFb"); if(!ta || (fb && fb.textContent.trim())){ PT.amb=0; return; }
-  PT.amb=(PT.amb||0)+dt; if(PT.amb>=PT_WAIT) ptNever(n); }
-function ptNever(n){
-  PT.w=null; PT.amb=0; const now=performance.now(); PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000); try{ DialogueBox.close(); }catch(e){}
+const NMD={ act:0, at:0, VIA:15000,
+  ASK:/\?|\b(ask|tell) me\b/i, PAY:/how much is it|cash or card|like to pay|\bpay\b|paid\b/i, FINE:/^\W*(I'm just looking|No, thank you\. I'm just looking|Nothing, thanks)\.?$/i,
+  CONV:["uAmbientTA","uAskTA"] };
+["keydown","pointerdown","input","wheel"].forEach(t=>window.addEventListener(t,()=>{ NMD.act=performance.now(); },{ capture:true, passive:true }));
+/* una chiacchierata: true = tocca a te, false = hai gia' risposto, null = non e' una chiacchierata */
+function nmdConv(cfg){
+  const $=i=>document.getElementById(i), a=$("uAmbientTA"), a2=$("uAmbientTA2"), k=$("uAskTA"), k2=$("uAskTA2");
+  if(a) return !a.__passed || !!(a2 && !a2.disabled);
+  if(k2) return !k2.__done;
+  if(k) return !k.__answered;
+  return cfg.conv?true:null; }
+function nmdQuest(n,cfg){
+  const s=Quest.step, U=Quest.unit; if(!U || !s) return false;
+  if(n.area===U.area && n.area!=="town") return true;
+  let a=null; try{ a=QDO[s.type]?QDO[s.type](Quest.state||{},qhud.obj.textContent||""):null; }catch(e){}
+  return n.area===U.area && (!a || !a[2] || a[2]===n.name) || !!(a && a[2]===n.name); }
+/* l'NPC della finestra aperta sta aspettando te? */
+function nmdWait(el){
+  const q=el.__q, cfg=q&&q.cfg, n=q&&q.npc; if(!q || el.__npc!==n || !n.carrier || NPCS.indexOf(n)<0) return false;
+  if(SHIFT.on || LESSON.on || CYPHER.circle || CYPHER.on || bbOn() || DINER.debt || GT.debt) return false;
+  const c=nmdConv(cfg); if(c===false) return false;
+  if(c===null){
+    const t=String(cfg.text||""); if(!NMD.ASK.test(t) || NMD.PAY.test(t)) return false;
+    const card=document.getElementById("qm-card"), b=[...card.querySelectorAll(".qm-btn")].filter(x=>!x.disabled);
+    if(!cfg.tiles && b.length<2 && !card.querySelector("textarea,input[type=text]")) return false;
+    if(nmdQuest(n,cfg)) return false; }
+  try{ if([cqMe("town"),cqMe("airport"),sqMe("clothes"),sqMe("shoes"),MQ.list.find(e=>e.me),BX.list.find(e=>e.me)].some(m=>m && (m.st==="turn"||m.st==="order"))) return false; }catch(e){}
+  return true; }
+function nmdTick(){
+  const now=performance.now(), dt=Math.min(1,(now-(NMD.at||now))/1000); NMD.at=now;
+  const el=document.getElementById("quest-modal"), q=el && el.classList.contains("show")?el.__q:null; if(!q) return;
+  if(q.a!==NMD.act){ q.a=NMD.act; q.t=0; }
+  if(document.hidden || TTS._busy || (window.speechSynthesis && speechSynthesis.speaking)) return;
+  try{ if(Mic.listening()){ q.t=0; return; } }catch(e){}
+  const h=document.getElementById("why-help"); if(h && h.classList.contains("show")) return;
+  if(!nmdWait(el)){ q.t=0; return; }
+  if((q.t+=dt)>=PT_WAIT) nmdNever(q.npc); }
+setInterval(()=>{ try{ if(started) nmdTick(); }catch(e){ console.warn("[never mind]",e); } },250);
+function nmdNever(n){
+  const now=performance.now(); PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000);
+  /* «I'm just looking» / «Nothing, thanks»: chi era venuto da te torna al suo posto, il negozio si azzera */
+  const b=[...document.querySelectorAll("#qm-card .qm-btn")].find(x=>NMD.FINE.test(x.textContent.trim()));
+  try{ SpeakLock.unlock(); if(b) b.click(); else DialogueBox.close(); }catch(e){}
+  nmdGira(n);
   try{ TTS.__lipN=n; TTS.say("OK, never mind.",{ gender:n.gender, vary:n.__vary }); }catch(e){} finally{ TTS.__lipN=null; }
   toast("\u{1F4AC} "+(n.name||"Passenger")+": “OK, never mind.” · Non hai risposto: lascia perdere.",3600); }
+/* si gira di lato, dalla parte dove guardava di suo; dopo un po' (o se gli riparli, o te ne vai) torna come prima.
+   Chi non segue il giocatore con lo sguardo (seduti, passanti, chi si allena) riprende da solo quello che faceva. */
+function nmdGira(n){ if(!n.watch || n.__seated) return;
+  const p=n.pos(), a=Math.atan2(player.position.x-p.x,player.position.z-p.z)+NPC_FACE_OFFSET, d=Math.sin((n.baseYaw||0)-a);
+  n.__via={ y:a+(Math.abs(d)<0.05?(Math.random()<0.5?-1:1):Math.sign(d))*2.1, t:performance.now()+NMD.VIA }; }
+function nmdVia(n){ const el=document.getElementById("quest-modal");
+  if(performance.now()<n.__via.t && !(el && el.__npc===n && el.classList.contains("show"))) return true;
+  n.__via=null; return false; }
 /* bad = [risposta sbagliata, perche'] del primo tentativo */
 function ptAsk(c,q,bad){
   const n=c.n, wrong=[[q.g,q.gw],[q.r,q.rw||"non risponde alla domanda"]].filter(w=>!bad || w[0]!==bad[0]);
@@ -105117,11 +105165,11 @@ function ptAsk(c,q,bad){
     .concat(wrong.map(w=>({ label:_ptTxt(c,w[0]), act:()=>{ try{ SFX.wrong(); }catch(e){} if(bad) ptDone(c,q,OK[0],0,w); else ptAsk(c,q,w); } }))));
   try{ npcTouch(n); }catch(e){}
   DialogueBox.open({ npc:n, icon:c.icon, sub:c.sub, autoSpeak:true, text:(bad?"Sorry? ":"")+_ptTxt(c,q.q), italian:_ptTxt(c,q.it),
-    html:bad?ptWhy(bad):"", choices:ch,
-    buttons:[{ label:"\u{1F44B} Sorry, I can't talk now.", cls:"ghost", act:()=>{ PT.w=null; PT.cool=performance.now()+180000; try{ TTS.say("No problem! Have a nice day!",{ gender:n.gender, vary:n.__vary }); }catch(e){} } }] }); PT.w=c.w==="v"?{ n, t:0 }:null; }
+    html:bad?ptWhy(bad):"", choices:ch, conv:true,
+    buttons:[{ label:"\u{1F44B} Sorry, I can't talk now.", cls:"ghost", act:()=>{ PT.cool=performance.now()+180000; try{ TTS.say("No problem! Have a nice day!",{ gender:n.gender, vary:n.__vary }); }catch(e){} } }] }); }
 function ptWhy(w,ok){ return '<div style="margin:2px 0 8px;font-weight:600;color:#991b1b">❌ “'+_escHtml(w[0])+'” — '+_escHtml(w[1])+'</div>'
   +(ok?'<div style="margin:0 0 8px;font-weight:600;color:#166534">✓ “'+_escHtml(ok)+'”</div>':''); }
-function ptDone(c,q,o,st,w){ PT.w=null;
+function ptDone(c,q,o,st,w){
   const n=c.n, first=!n.metPlayer, me=first && n.name?" I'm "+n.name+", by the way.":"", io=first && n.name?" Comunque, io sono "+n.name+".":""; n.metPlayer=true; n.__paxT=performance.now();
   const ans=_ptTxt(c,o[0]); let html="";
   if(w) html=ptWhy([_ptTxt(c,w[0]),w[1]],ans);
@@ -106050,16 +106098,24 @@ const PM_PROPS=["position","left","top","right","bottom","width","height","max-w
 function _pmSet(el,o){
   const I="important";
   if(!el.__pm0){ el.__pm0={}; PM_PROPS.forEach(p=>{ el.__pm0[p]=[el.style.getPropertyValue(p),el.style.getPropertyPriority(p)]; }); }
-  if(!o){ PM_PROPS.forEach(p=>{ const v=el.__pm0[p]; if(v&&v[0]) el.style.setProperty(p,v[0],v[1]); else el.style.removeProperty(p); }); el.__pmOn=false; return; }
-  const W=innerWidth, H=innerHeight, w=Math.max(200,Math.min(o.w||el.offsetWidth,W)), h=o.h?Math.max(70,Math.min(o.h,H)):0;
+  if(!o){ PM_PROPS.forEach(p=>{ const v=el.__pm0[p]; if(v&&v[0]) el.style.setProperty(p,v[0],v[1]); else el.style.removeProperty(p); }); el.__pmOn=false; el.__pmO=null; return; }
+  const W=innerWidth, H=innerHeight, w=Math.max(200,Math.min(o.w||el.offsetWidth,W)); let h=o.h?Math.max(70,Math.min(o.h,H)):0, y=o.y; el.__pmO=o;
   el.style.setProperty("position","fixed",I); el.style.setProperty("margin","0",I);
   el.style.setProperty("width",w+"px",I); el.style.setProperty("max-width","none",I); el.style.setProperty("transform","none",I);
   el.style.setProperty("right","auto",I); el.style.setProperty("bottom","auto",I);
+  /* 1 gen (Giacomo: il pop-up della rapper «e' troppo corto»): un'altezza scelta quando il pannello era vuoto non taglia
+     la domanda o il rap che arriva dopo: cresce quanto serve (verso l'alto se sta in basso) e poi torna com'era */
+  const only=h && o.q && !el.querySelector(":scope > .vehq"); if(only) h=0;      // allungato durante una domanda: finita quella, torna basso
+  if(h){ const nd=_pmNeed(el); if(nd>h){ if(y+h/2>H/2) y+=h-nd; h=nd; } }
   if(h){ el.style.setProperty("height",h+"px",I); el.style.setProperty("max-height","none",I); if(!el.__pmScroll) el.style.setProperty("overflow","auto",I); }
   else { el.style.removeProperty("height"); el.style.removeProperty("max-height"); el.style.removeProperty("overflow"); }
-  const eh=el.offsetHeight||h||100;
-  el.style.setProperty("left",Math.max(0,Math.min(o.x,W-w))+"px",I); el.style.setProperty("top",Math.max(0,Math.min(o.y,H-eh))+"px",I);
+  const eh=el.offsetHeight||h||100; if(only && y+o.h/2>H/2) y+=o.h-eh;
+  el.style.setProperty("left",Math.max(0,Math.min(o.x,W-w))+"px",I); el.style.setProperty("top",Math.max(0,Math.min(y,H-eh))+"px",I);
   el.__pmOn=true; }
+/* altezza che serve alla domanda nel pannello di bus e treno (0 = nessuna domanda) */
+function _pmNeed(el){ if(el.__pmScroll || !el.querySelector(":scope > .vehq")) return 0;
+  el.style.removeProperty("max-height"); el.style.setProperty("height","auto","important"); return Math.min(innerHeight,Math.ceil(el.getBoundingClientRect().height)+1); }
+function _pmFit(el){ if(el.__pmOn && el.__pmO && el.__pmO.h) _pmSet(el,el.__pmO); }
 function _pmApply(el,key){ const o=_pmLoad(key); if(o){ if(el.__pmNoH) o.h=0; _pmSet(el,o); } else if(el.__pmOn) _pmSet(el,null); }
 function _pmHandle(el){
   if(el.querySelector(":scope > .pm-grip")) return;
@@ -106071,7 +106127,7 @@ function _pmMovable(el,key,opt){
   el.__pmNoH=!!opt.noH; el.__pmScroll=!!opt.scroll; const ok=opt.ok||(()=>true);
   if(!opt.scroll){ el.style.userSelect="none"; el.style.webkitUserSelect="none"; }
   let hold=null, mode=null, sx=0, sy=0, lx=0, ly=0, t0=0, pid=0, pan=null, r0=null, lastTap=0, endT=0;
-  const cur=()=>{ const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:(el.style.height&&!el.__pmNoH)?r.height:0 }; };
+  const cur=()=>{ const o=el.__pmO; if(o && o.h && !el.__pmNoH && el.querySelector(":scope > .vehq")) return o; const r=el.getBoundingClientRect(); return { x:r.left, y:r.top, w:r.width, h:(el.style.height&&!el.__pmNoH)?r.height:0 }; };
   el.addEventListener("contextmenu",e=>{ if(hold||mode||performance.now()-endT<600) e.preventDefault(); });
   el.addEventListener("selectstart",e=>{ if(hold||mode) e.preventDefault(); });
   el.addEventListener("touchmove",e=>{ if((mode || (hold && !pan)) && e.cancelable) e.preventDefault(); },{ passive:false });
@@ -106081,8 +106137,10 @@ function _pmMovable(el,key,opt){
   const listen=on=>{ const f=on?"addEventListener":"removeEventListener"; document[f]("pointermove",move,true); document[f]("pointerup",end,true); document[f]("pointercancel",end,true); };
   const drop=()=>{ clearTimeout(hold); hold=null; listen(false); };
   const place=()=>{ const dx=lx-sx, dy=ly-sy;
-    if(mode==="move") _pmSet(el,{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 });
-    else _pmSet(el,{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) }); };
+    const o=mode==="move"?{ x:r0.left+dx, y:r0.top+dy, w:r0.width, h:el.style.height?r0.height:0 }
+      :{ x:r0.left, y:r0.top, w:Math.max(200,r0.width+dx), h:Math.max(70,r0.height+dy) };
+    if(o.h){ el.style.setProperty("width",Math.min(o.w,innerWidth)+"px","important"); const nd=_pmNeed(el); if(nd>=o.h-2) o.h=0; else if(nd) o.q=1; }   // con una domanda, non piu' alto del testo = altezza automatica
+    _pmSet(el,o); };
   const grab=()=>{ clearTimeout(hold); hold=null; if(!ok() || !el.getClientRects().length){ listen(false); return; }
     r0=el.getBoundingClientRect(); mode="move"; el.classList.add("pm-on"); try{ el.setPointerCapture(pid); }catch(x){} try{ navigator.vibrate&&navigator.vibrate(15); }catch(x){}
     if(lx!==sx || ly!==sy) place(); };
@@ -106113,7 +106171,7 @@ function _vehPanelBody(){
   const on=[typeof BUS!=="undefined"&&BUS.panel, typeof TRN!=="undefined"&&TRN.panel, RVA.panel].some(d=>d && d.style.display!=="none");
   document.body.classList.toggle("vpanel",on); }
 (function(){ const st=document.createElement("style");
-  st.textContent=".pm-grip{position:absolute;right:2px;bottom:0;width:26px;height:26px;line-height:28px;text-align:center;font-size:16px;color:rgba(0,0,0,.45);cursor:nwse-resize;touch-action:none;text-shadow:none;}"
+  st.textContent=".pm-grip{position:absolute;right:2px;bottom:0;width:26px;height:26px;line-height:28px;text-align:center;font-size:16px;color:rgba(0,0,0,.45);cursor:nwse-resize;touch-action:none;text-shadow:none;overflow:hidden;}"
     +".rva-task .wt-slots{margin:6px 0 !important;min-height:46px;padding:5px 8px !important}.rva-task .wt-feedback{min-height:0 !important;margin:5px 0 !important}.rva-task .qm-btns{display:flex;gap:8px;margin-top:4px !important}"
     +".pm-on{outline:3px dashed #c8102e !important;outline-offset:2px;opacity:.85;}"
     +"body.vdlg #bus-panel,body.vdlg #trn-panel{z-index:24 !important;}"                                  /* 23 dic: con una finestra aperta il pannello sta sotto (copriva le risposte) */
@@ -106146,7 +106204,7 @@ function busPanelDraw(msg){
   if(BUS.pst==="seated" && !rapQ){ const pb=paxBtnHtml("bus-pax"); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(BUS.pst==="seated" && !rapQ) h+=vehReadBtns("bus-comic");
   if(!rapQ) h+=rmHtml();
-  d.innerHTML=h; _pmHandle(d); rapBind(d); rmBind(d); d.querySelectorAll(".bus-opt").forEach(b=>{ b.onclick=()=>busAnswer(+b.getAttribute("data-i")); });
+  d.innerHTML=h; _pmHandle(d); _pmFit(d); rapBind(d); rmBind(d); d.querySelectorAll(".bus-opt").forEach(b=>{ b.onclick=()=>busAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".bus-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
   d.querySelectorAll(".bus-comic").forEach(b=>{ b.onclick=()=>comicRead(0); });
   d.querySelectorAll(".bus-comic-news").forEach(b=>{ b.onclick=()=>newsVehRead(); });
@@ -106494,7 +106552,7 @@ function trCarModel(lead){
     band("band",x,0.06,YS,YW,[DZ].concat(WIN)); band("body",x,0.06,YW,YD,[DZ]); band("body",x,0.06,YD,YE,[]);
     WIN.forEach(w=>bx("glass",x-sd*0.03,x-sd*0.01,YS,YW,w[0],w[1]));
     band("stripe",x+sd*0.035,0.01,1.02,1.16,[DZ]);                                         // la riga viola della livrea
-    bx("dark",x+sd*0.031,x+sd*0.037,YS-0.02,YS+0.02,Z0,ZN); });   /* v664: solo fuori. Dentro la sua faccia stava sul piano della fiancata (x-0,03) e sfarfallava in vista O */
+    band("dark",x+sd*0.034,0.006,YS-0.02,YS+0.02,[DZ]); });   /* col buco della porta: senza, a porte aperte restava una sbarra nera di traverso all'entrata. v664: solo fuori. Dentro la sua faccia stava sul piano della fiancata (x-0,03) e sfarfallava in vista O */
   /* il tetto (arco) e il climatizzatore */
   const arc=[]; for(let k=0;k<=16;k++){ const a=Math.PI*k/16; arc.push(new V(HW*Math.cos(a),YE+(YR-YE)*Math.sin(a),0)); }
   { const r=MB.ExtrudeShape("trnRoof",{ shape:arc, path:[new V(0,0,Z0),new V(0,0,ZN)], sideOrientation:BABYLON.Mesh.DOUBLESIDE },scene); add("roof",r); }
@@ -107541,7 +107599,7 @@ function trPanelDraw(msg){
   if(TRN.pst==="seated" && !rapQ){ let pb=paxBtnHtml("trn-pax"); if(TRN.mt && MTR.stop>0) pb=pb.replace(" (P)",""); if(pb) h+='<div style="margin-top:6px">'+pb+'</div>'; }
   if(TRN.pst==="seated" && !rapQ) h+=vehReadBtns("trn-comic");
   if(!rapQ) h+=rmHtml();
-  d.innerHTML=h; _pmHandle(d); rapBind(d); rmBind(d); d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
+  d.innerHTML=h; _pmHandle(d); _pmFit(d); rapBind(d); rmBind(d); d.querySelectorAll(".trn-opt").forEach(b=>{ b.onclick=()=>trAnswer(+b.getAttribute("data-i")); });
   d.querySelectorAll(".trn-off").forEach(b=>{ b.onclick=()=>trGetOff(); });
   d.querySelectorAll(".trn-tk").forEach(b=>{ b.onclick=()=>{ if(TRN.ctrl!==1) return; if(TRN.tkOk) trShowTicket(); else trCondTalk(); }; });
   d.querySelectorAll(".trn-pax").forEach(b=>{ b.onclick=()=>paxTalkNear(); });
@@ -108170,6 +108228,9 @@ function rapCss(){ if(document.getElementById("rap-css")) return; const st=docum
     +".rapc.in{animation:rapIn .32s cubic-bezier(.2,.8,.3,1)}@keyframes rapIn{from{opacity:0;transform:translateY(9px)}}"
     +"@media (max-height:460px),(max-width:480px){.rapc{padding:8px 10px 6px}.rapc-l{font-size:16px;margin:6px 0 7px}.rapc-m{width:24px;height:24px;font-size:14px}.rapc-o{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}.rapc-p i{width:12px}#rap-fb{margin-top:5px;font-size:13px}}"
     +"@media (max-width:480px){.rapc-o .rap-opt:nth-child(3){grid-column:1/-1}}"
+    /* l'angolino si vede sul fondo scuro; se si allunga il pannello, il foglio e le risposte lo riempiono */
+    +":is(#trn-panel,#bus-panel):has(>.rapc){display:flex;flex-direction:column}:is(#trn-panel,#bus-panel):has(>.rapc)>*{flex:none}:is(#trn-panel,#bus-panel)>.rapc{flex:1 0 auto!important;display:flex;flex-direction:column}.rapc>.rapc-o{flex:1 0 auto}"
+    +":is(#trn-panel,#bus-panel):has(>.rapc)>.pm-grip{color:#ffd23f}"
     /* telefono in orizzontale: via le righe di contorno, cosi' sopra il pannello si vede lui */
     +"@media (max-height:460px){#trn-panel:has(.rapc)>div:nth-child(2),#bus-panel:has(.rapc)>div:nth-child(2){display:none}#rap-fb:not(.ok):not(.no){display:none}}"
     +"@media (prefers-reduced-motion:reduce){.rapc.in,.rapc-eq.on i{animation:none}.rapc-eq.on i{transform:scaleY(.7)}}";
@@ -130337,8 +130398,12 @@ const FAQ_LIST=[
       "In città premi "+_fqK("M")+" e scegli un posto: il taxi ti porta lì. Costa £2.50 + £1 ogni 60 metri. La corsa verso la prossima quest è gratis. Al fiume i taxi non ci sono."] },
   { c:"move", k:"alzarsi alzare stand up get up cambiare posto change seat sedile sedersi camminare a bordo treno bus metro train passeggeri parlare spazio",
     q:["Can I stand up and change seat on the bus, train or metro?","Posso alzarmi e cambiare posto su bus, treno e metro?"],
-    a:()=>["Yes! Press "+_fqK("SPACE")+" (or “Get up” on the panel) to stand up, then walk around. On the bus you can use the stairs too. A green ring shows a free seat: "+_fqK("SPACE")+" to sit down, "+_fqK("Q")+" for another seat. Go near a passenger and press "+_fqK("P")+" to talk. If a passenger asks you something and you don't answer for "+PT_WAIT+" seconds, they say “OK, never mind”.",
-      "Sì! Premi "+_fqK("SPAZIO")+" (o «Get up» sul pannello) per alzarti, poi cammina. Sul bus puoi usare anche la scala. Un anello verde segna un posto libero: "+_fqK("SPAZIO")+" per sederti, "+_fqK("Q")+" per un altro posto. Vai vicino a un passeggero e premi "+_fqK("P")+" per parlargli. Se un passeggero ti fa una domanda e non rispondi per "+PT_WAIT+" secondi, ti dice «OK, never mind» e lascia perdere."] },
+    a:()=>["Yes! Press "+_fqK("SPACE")+" (or “Get up” on the panel) to stand up, then walk around. On the bus you can use the stairs too. A green ring shows a free seat: "+_fqK("SPACE")+" to sit down, "+_fqK("Q")+" for another seat. Go near a passenger and press "+_fqK("P")+" to talk.",
+      "Sì! Premi "+_fqK("SPAZIO")+" (o «Get up» sul pannello) per alzarti, poi cammina. Sul bus puoi usare anche la scala. Un anello verde segna un posto libero: "+_fqK("SPAZIO")+" per sederti, "+_fqK("Q")+" per un altro posto. Vai vicino a un passeggero e premi "+_fqK("P")+" per parlargli."] },
+  { c:"start", k:"never mind nevermind si gira non rispondo domanda npc 30 secondi tempo finestra si chiude risposta answer",
+    q:["Why did the person say “never mind” and turn away?","Perché mi ha detto «never mind» e si è girato?"],
+    a:()=>["When somebody asks you a question, they wait "+PT_WAIT+" seconds. If you don't answer, they say “OK, never mind” and turn away. The time starts again every time you type or tap. Press "+_fqK("P")+" to talk to them again. There's no time limit in quest activities and lessons.",
+      "Quando qualcuno ti fa una domanda aspetta "+PT_WAIT+" secondi. Se non rispondi dice «OK, never mind» e si gira. Il tempo riparte ogni volta che scrivi o tocchi. Per riparlargli premi "+_fqK("P")+". Negli esercizi delle quest e nelle lezioni non c'è limite di tempo."] },
   { c:"move", k:"metro metropolitana underground subway biglietto ticket fermata linea m1 stazione",
     q:["How do I take the metro?","Come prendo la metropolitana?"],
     a:()=>["Go down into a metro station and use the ticket machine: choose a stop, then a single ("+gbp(METRO_SINGLE)+") or a return ("+gbp(METRO_RETURN)+"). Read the platform number and wait: a train comes about every "+Math.round(MTR.H)+" seconds. The train doesn't wait for you! You can get off at any station: when the train stops, press "+_fqK("P")+". Your ticket is still valid to the stop you chose. If you don't press anything, you get off at your stop.",
