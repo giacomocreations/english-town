@@ -6949,13 +6949,19 @@ function _armPose(root,tns,f,upDir,foreDir,handFn){
       out.set(U,U.rotationQuaternion.clone()); out.set(L,L.rotationQuaternion.clone());
       /* la MANO: direzione delle dita e verso del palmo (solo se richiesto) */
       const want=handFn && handFn(o,sd,ctx);
-      if(want){ const hb=_handBasis(H);
+      if(want){ const hb=_handBasis(H), q0H=H.rotationQuaternion&&H.rotationQuaternion.clone();
         if(hb){ const pW=H.getAbsolutePosition().clone();
           _sitWorldRot(H,pW,hb.d,want.d); _sitRefresh(root);
           const hb2=_handBasis(H);
           if(hb2){ const dd=want.d.normalizeToNew();
             const a=hb2.n.subtract(dd.scale(V.Dot(hb2.n,dd))), b=want.n.subtract(dd.scale(V.Dot(want.n,dd)));
             if(a.length()>1e-3 && b.length()>1e-3){ _sitWorldRot(H,pW,a,b); _sitRefresh(root); } }
+          /* want.tors = la parte di torsione della mano che fa l'avambraccio, attorno al proprio asse, come in un braccio vero: se la
+             fa tutta il polso la pelle si strappa li' (1 gen, fumetto tenuto a meta') */
+          if(want.tors && q0H && H.parent===L){ const Q=BABYLON.Quaternion, ax=foreLoc.normalizeToNew(), d=H.rotationQuaternion.multiply(Q.Inverse(q0H));
+            let an=2*Math.atan2(d.x*ax.x+d.y*ax.y+d.z*ax.z,d.w); if(an>Math.PI) an-=2*Math.PI; if(an<-Math.PI) an+=2*Math.PI;
+            L.rotationQuaternion=L.rotationQuaternion.multiply(Q.RotationAxis(ax,an*want.tors)); H.rotationQuaternion=Q.RotationAxis(ax,-an*want.tors).multiply(H.rotationQuaternion);
+            _sitRefresh(root); out.set(L,L.rotationQuaternion.clone()); }
           out.set(H,H.rotationQuaternion.clone()); } }
     });
   });
@@ -7706,11 +7712,18 @@ function _eatBounds(g){
    dei raggi attorno: manico, cannuccia e fetta d'arancia non contano). Una volta per oggetto. */
 function _eatForma(g){ if(g.__gf!==undefined) return g.__gf; g.__gf=null;
   const V=BABYLON.Vector3, B=_eatBounds(g), h=B.mx.y-B.mn.y, P=[]; if(h<0.02) return null;
-  const inv=g.getWorldMatrix().clone().invert(); g.getChildMeshes(false).forEach(m=>{ if(!m.isEnabled()||!m.getVerticesData) return; const p=m.getVerticesData("position"); if(!p) return;
-    const W=m.computeWorldMatrix(true).multiply(inv), st=3*Math.max(1,Math.floor(p.length/9000)); for(let i=0;i<p.length;i+=st) P.push(V.TransformCoordinates(new V(p[i],p[i+1],p[i+2]),W)); });
-  let a=1e9,b=-1e9,c=1e9,d=-1e9; P.forEach(q=>{ if(q.y<B.mn.y+h*0.12){ a=Math.min(a,q.x); b=Math.max(b,q.x); c=Math.min(c,q.z); d=Math.max(d,q.z); } }); if(a>b) return null;
-  const x=(a+b)/2, z=(c+d)/2, N=8, K=16, T=Array.from({length:N},()=>new Array(K).fill(0));
-  P.forEach(q=>{ const i=Math.min(N-1,Math.max(0,Math.floor((q.y-B.mn.y)/h*N))), u=Math.hypot(q.x-x,q.z-z), k=Math.floor((Math.atan2(q.z-z,q.x-x)/(2*Math.PI)+1)*K)%K; if(u>T[i][k]) T[i][k]=u; });
+  /* si TAGLIA l'oggetto a 24 quote (i lati dei triangoli che le attraversano): coi soli vertici la parete liscia di un bicchiere,
+     che ne ha solo in cima e in fondo, spariva e restavano ghiaccio e cannuccia (19 mm invece di 35): le dita ci entravano e
+     sembravano tagliate (Giacomo, 1 gen: «un dito non completo») */
+  const inv=g.getWorldMatrix().clone().invert(), N=24, K=16, S=Array.from({length:N},()=>[]), y0=B.mn.y;
+  g.getChildMeshes(false).forEach(m=>{ if(!m.isEnabled()||!m.getVerticesData) return; const p=m.getVerticesData("position"), I=m.getIndices&&m.getIndices(); if(!p) return;
+    const W=m.computeWorldMatrix(true).multiply(inv), L=[]; for(let i=0;i<p.length;i+=3) L.push(V.TransformCoordinates(new V(p[i],p[i+1],p[i+2]),W));
+    L.forEach(q=>{ if(q.y<y0+h*0.12) P.push(q); });
+    if(I) for(let t=0;t<I.length;t++){ const u=L[I[t]], v=L[I[t%3===2?t-2:t+1]]; if(!u||!v) continue; const lo=Math.min(u.y,v.y), hi=Math.max(u.y,v.y); if(hi-lo<1e-6) continue;
+      for(let i=Math.max(0,Math.ceil((lo-y0)/h*N-0.5)), e=Math.min(N-1,Math.floor((hi-y0)/h*N-0.5)); i<=e; i++){ const k=(y0+h*(i+0.5)/N-u.y)/(v.y-u.y); S[i].push([u.x+(v.x-u.x)*k,u.z+(v.z-u.z)*k]); } } });
+  let a=1e9,b=-1e9,c=1e9,d=-1e9; P.forEach(q=>{ a=Math.min(a,q.x); b=Math.max(b,q.x); c=Math.min(c,q.z); d=Math.max(d,q.z); }); if(a>b) return null;
+  const x=(a+b)/2, z=(c+d)/2, T=Array.from({length:N},()=>new Array(K).fill(0));
+  S.forEach((l,i)=>l.forEach(q=>{ const u=Math.hypot(q[0]-x,q[1]-z), k=Math.floor((Math.atan2(q[1]-z,q[0]-x)/(2*Math.PI)+1)*K)%K; if(u>T[i][k]) T[i][k]=u; }));
   let orlo=N; for(let i=N-1;i>=0;i--){ if(T[i].filter(v=>v>0.015).length>=K*0.7){ orlo=i+1; break; } }
   const R=T.map(t=>{ const o=t.filter(v=>v>0.004).sort((m,n)=>m-n); return o.length>=K/2?o[Math.floor(o.length/2)]:0; }); let u=R.find(v=>v>0); if(!u) return null;
   for(let i=0;i<N;i++){ if(R[i]) u=R[i]; else R[i]=u; }
@@ -7723,7 +7736,7 @@ function eatStringi(g,hand,list,t){ if(!(t>0.01) || !list || !list.length || !ha
   const V=BABYLON.Vector3, Q=BABYLON.Quaternion; _eatChain(hand); const hb=_handBasis(hand); if(!hb) return; g.computeWorldMatrix(true);
   const W=g.getWorldMatrix(), up=V.TransformNormal(new V(0,1,0),W), k=up.length(), y=_eatQuota(F); if(k<1e-4) return; up.scaleInPlace(1/k);
   const c=hb.c.add(hb.n.scale(_palmSign(hand)*(_eatRag(F,y)*k+EAT_PALMO))), q0=list.map(f=>f.tn.rotationQuaternion.clone());
-  list.forEach(f=>f.tn.rotationQuaternion.copyFrom(f.base)); _wrapFingers(hand,c,up,h=>_eatRag(F,y+h/k)*k,0.0075,0.0125);
+  list.forEach(f=>f.tn.rotationQuaternion.copyFrom(f.base)); _wrapFingers(hand,c,up,h=>_eatRag(F,y+h/k)*k,0.0105,0.0125);
   list.forEach((f,i)=>{ const q=f.tn.rotationQuaternion; Q.SlerpToRef(q0[i],q.clone(),Math.min(1,t),q); }); }
 const EAT_PALMO=0.021;                                   // dal centro delle ossa del palmo alla superficie
 function eatGripLocal(g,what){ return _eatGripAt(g,what,EAT.hand); }
@@ -19304,7 +19317,8 @@ function _loungeA(){ return Look.rig()==="f"?LOUNGE_F[0]:LOUNGE_A; }
    up/fore = [avanti, giu', in fuori] nel sistema del busto disteso. */
 /* 31 dic (Giacomo, con foto: «il comic entra dentro il braccio»): tenuto a meta', la parte bassa della pagina passava dentro le maniche. Ora le mani stanno piu' in basso e tengono gli angoli di sotto (presaY):
    sotto le mani non c'e' piu' pagina, e la pagina resta all'altezza di prima */
-const LIE_READ={ up:[0.36,0.92,0.22], fore:[0.95,0.12,0.11], tilt:0.30, nod:0.42, presaY:-0.20 };
+/* 1 gen (Giacomo: «vanno presi in mezzo, non all'angolo»): di nuovo a meta', ma con gli avambracci che salgono DI FIANCO alla pagina, non sotto */
+const LIE_READ={ up:[0.34,0.93,0.33], fore:[0.98,-0.05,0.08], tilt:0.30, nod:0.42, presaY:-0.03 };
 function _loungeLie(){ return !!(BSIT.b && BSIT.b.kind==="lounger"); }
 function _loungeArms(base,A0){
   const A=A0||_loungeA(), rot=(f,dn)=>({ fR:f.scale(Math.cos(A)).subtract(dn.scale(Math.sin(A))), dnR:dn.scale(Math.cos(A)).add(f.scale(Math.sin(A))) }), mix=(r,o,v)=>r.fR.scale(v[0]).add(r.dnR.scale(v[1])).add(o.scale(v[2]));
@@ -19464,22 +19478,22 @@ const NEWS_ARMS={
     if(ctx) ctx.newsE=null;
     /* senza tavolo: v406, il gomito piu' avanti (era f*0,26): il giornale
        stava a una spanna dagli occhi */
-    if(r===null) return dn.scale(0.74).add(f.scale(0.62)).add(o.scale(0.24));   // 1 gen: gomiti giu' e un po' in fuori
+    if(r===null) return dn.scale(0.72).add(f.scale(0.62)).add(o.scale(0.30));   // 1 gen: gomiti giu' e un po' in fuori
     const E=ctx.pU.add(o.scale(NEWS_TAV.fuori)).add(f.scale(r-BABYLON.Vector3.Dot(ctx.pU,f))); E.y=t.y+NEWS_TAV.su;
     ctx.newsE=E; ctx.newsT=t; return E.subtract(ctx.pU); },
   fore:(o,f,dn,sd,ctx)=>{ const E=ctx&&ctx.newsE;
-    if(!E) return f.scale(0.84).add(dn.scale(-0.10)).add(o.scale(0.11));   // 1 gen: l'avambraccio sale verso gli angoli di sotto, il polso resta quasi dritto
+    if(!E) return f.scale(0.80).add(dn.scale(-0.62)).add(o.scale(0.04));   // 1 gen: l'avambraccio sale, di fianco alla pagina, fino a meta' del bordo
     const need=(ctx.newsT.y+NEWS_TAV.sopra-E.y)/ctx.l2;
     const b=Math.max(NEWS_TAV.ang, Math.asin(Math.max(0,Math.min(0.95,need))));
     return dn.scale(-Math.sin(b)).add(f.scale(Math.cos(b))).add(o.scale(NEWS_TAV.aperto)); },
   hand:(o,f,dn,sd,ctx)=>{ const up=dn.scale(-1), tl=newsTilt(), c=Math.cos(tl), sn=Math.sin(tl);
     const pu=up.scale(c).subtract(f.scale(sn));
     /* 1 gen (Giacomo: «da rifare quando legge i comic seduta sulle panchine», «anche nello sdraio, prende il comic solo con
-       pollice e indice!»): il foglio stava di taglio fra i palmi. Ora la mano sta DIETRO l'angolo di sotto: quattro dita aperte
+       pollice e indice!»): il foglio stava di taglio fra i palmi. Ora la mano sta DIETRO il bordo, a meta' altezza (Giacomo: «vanno presi in mezzo, non all'angolo»): quattro dita aperte
        sul retro, verso il centro e in su, il pollice davanti (_newsPollice). Al tavolo (gomiti appoggiati) resta la presa di prima,
        che gli piace. */
     if(!(ctx && ctx.newsE)){ const pn=f.scale(c).add(up.scale(sn));
-      return { d:pu.scale(0.72).subtract(o.scale(0.42)).add(pn.scale(0.35)).normalize(), n:o.scale(-0.45).subtract(pn.scale(0.85)).normalize() }; }
+      return { d:pu.scale(0.62).subtract(o.scale(0.62)).add(pn.scale(0.30)).normalize(), n:o.scale(-0.62).subtract(pn.scale(0.66)).normalize(), tors:-0.5 }; }
     /* come si tiene un libro per i lati: palmo verso il centro, dita in su
        lungo il bordo (dietro le pagine), pollice dal lato di chi legge */
     return { d:pu, n:o.scale(-1) }; } };
