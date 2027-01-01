@@ -6630,12 +6630,12 @@ function _softBody(meshes,key){
 /* ---- i capi della Teca (giacche, pantaloni, gonne, capelli, cappelli) --------
    normali morbide con gli spigoli veri lasciati vivi, trama della stoffa e
    posizione a riposo. root = nodo del corpo (metri, in piedi). */
-function _softWear(meshes,hc,root){
+function _softWear(meshes,hc,root,quanti){      // quanti: al massimo tanti capi per volta (il sarto, mentre si gioca); ritorna se ne ha fatti
   if(!SOFT.on||!root) return; const L=[], seen=new Set();
   const from=meshes.concat(root.getChildMeshes?root.getChildMeshes(false):[]);
   from.forEach(m=>{ if(seen.has(m)) return; seen.add(m); if(!m||m.isDisposed()||m.__softW||m.isVerticesDataPresent("srp")||!m.skeleton||!m.material||!m.getTotalVertices()) return;
-    if(!/^(coat|coat\w+|acc|botTube|botSkirt|boot\w*|shoe\w*)$/i.test(m.name)) return; m.__softW=1; L.push(m); });
-  if(!L.length) return;
+    if(!/^(coat|coat\w+|acc|botTube|botSkirt|boot\w*|shoe\w*)$/i.test(m.name)||(quanti&&L.length>=quanti)) return; m.__softW=1; L.push(m); });
+  if(!L.length) return false;
   const sk=new Set(L.map(m=>m.skeleton)); sk.forEach(s=>_botRest(s)); const inv=root.computeWorldMatrix(true).clone().invert(), v=new BABYLON.Vector3();
   L.forEach(m=>{ try{ const mt=m.material, nm=mt.name||"", hair=!!m.__hair, cl=mt.getClassName?mt.getClassName():"";
       if(!/^bot/.test(m.name)&&!m.hasVertexAlpha&&(hair||m.getTotalVertices()>m.getIndices().length*0.8)) _softSmooth(m,hair?1.25:/^coat$/.test(m.name)?0.95:0.70);      // gli altri hanno gia' le loro normali
@@ -6650,7 +6650,7 @@ function _softWear(meshes,hc,root){
       if(mt.__softP) return;
       if(hair){ const q=_softMat(mt,4); q.head=hc; q.gam=mt.albedoColor?0.5:0; if(mt.albedoColor) mt.roughness=0.5; return; }
       if(/^(coatM|botSkirtM)/.test(nm)){ const s=mt.specularColor; _softMat(mt,mt.__sfKind||(s&&s.r>0.2&&!mt.__pat?5:/^coat/.test(nm)?7:6)); }
-    }catch(e){ console.warn("[soft] capo",m.name,e); } }); }
+    }catch(e){ console.warn("[soft] capo",m.name,e); } }); return true; }
 /* salda, ricalcola le normali con lo spigolo oltre «cr» radianti, e divide solo dove serve */
 function _softSmooth(m,cr){
   const VB=BABYLON.VertexBuffer, P=m.getVerticesData(VB.PositionKind), N0=m.getVerticesData(VB.NormalKind), I=m.getIndices(); if(!P||!I||!I.length) return;
@@ -117437,7 +117437,8 @@ function _toHeadRaw(H,m){
   const V3=BABYLON.Vector3;
   if(!m.skeleton || m.skeleton===H.skeleton && (m===H || !/_(Body|Legs|Feet)/.test(m.name))){ const f=(x,y,z)=>new V3(x,y,z); f.k=1; return f; }   // 30 dic: lo scheletro ora e' uno solo, ma busto e gambe vanno misurati nella posa di riposo come prima
   const skH=H.skeleton, skM=m.skeleton; _botRest(skH); _botRest(skM);
-  const TH=skH.getTransformMatrices(H), TM=skM.getTransformMatrices(m);
+  const TH=skH.getTransformMatrices(H), TM=Float32Array.from(skM.getTransformMatrices(m));      // copia: il sarto lavora a pezzetti e fra un pezzetto e l'altro l'animazione riscrive le matrici
+ 
   const hb=Math.max(0,skH.bones.findIndex(b=>b.name==="Head"));
   const inv=BABYLON.Matrix.FromArray(TH,hb*16).invert();
   const mi=m.getVerticesData(BABYLON.VertexBuffer.MatricesIndicesKind), mw=m.getVerticesData(BABYLON.VertexBuffer.MatricesWeightsKind), arr=new Float32Array(16);
@@ -118356,12 +118357,13 @@ function _accSkin(m,H,M,boneIdx,opt){
    capelli del modello: col buzz cut un cappello misurato sul ciuffo
    originale fluttuerebbe due dita sopra la testa. Per questo cambiando
    taglio si ricostruiscono. */
-function dressAcc(meshes,acc,holder){
+function dressAcc(meshes,acc,holder){ for(const q of dressAccG(meshes,acc,holder)); }
+function* dressAccG(meshes,acc,holder){      // un accessorio per volta
   if(!meshes||!meshes.length) return;
   const H=meshes.find(m=>(m.__rgH||/Casual_Head/.test(m.name))&&m.skeleton); if(!H) return;
   H.__acc=H.__acc||{};
   const env=(H.__cut&&H.__cut.env)||null, cutK=(H.__cut&&H.__cut.id)||"", coatK=(H.__coat&&H.__coat.key)||"";
-  ACC_SLOTS.forEach(S=>{
+  const uno=function*(S){
     const want=((S.id==="ears"||(S.id==="neck"&&acc&&acc.neck==="bandana"))&&acc&&(lookAcc(acc.head)||{}).hide)?"":(acc&&acc[S.id])||"", cur=H.__acc[S.id], a=lookAcc(want);
     const C=a?accColor(a,acc&&acc[S.id+"c"]):null;
     const key=want+"|"+(C?C.hex+(C.metal?"m":""):"")+"|"+(S.id==="head"?cutK:((S.id==="neck"||S.id==="bag"||S.id==="wrist")?coatK+(S.id==="neck"&&H.skeleton.__corpo?"~"+H.skeleton.__corpo:""):(S.id==="ears"&&env?"e":"")));
@@ -118390,11 +118392,12 @@ function dressAcc(meshes,acc,holder){
     const g=new BABYLON.TransformNode("acc_"+want,scene);
     let SX=null; if(want==="scarf") try{ SX=_acScarfCtx(meshes,H,M0); }catch(e){ console.warn("scarf",e); }
     try{ _accTemple.M=M; M.__corpo=sk.__corpo||""; ACC_BUILD[want](g,M,C,SX); }catch(e){ console.warn("acc",want,e); }
-    try{ _accMerge(g); }catch(e){ console.warn("accMerge",want,e); }
-    const out=[]; g.getChildMeshes().forEach(m=>{ try{ out.push(_accSkin(m,H,M,bi,SX&&SX.wfn?{ wfn:SX.wfn }:null)); }catch(e){ console.warn("accSkin",e); } });
+    yield; try{ _accMerge(g); }catch(e){ console.warn("accMerge",want,e); }
+    const out=[]; for(const m of g.getChildMeshes()){ yield; try{ out.push(_accSkin(m,H,M,bi,SX&&SX.wfn?{ wfn:SX.wfn }:null)); }catch(e){ console.warn("accSkin",e); } }
     g.dispose(false,false);
     if(holder) out.forEach(m=>holder.push(m));
-    H.__acc[S.id]={ id:want, key, meshes:out }; _octDirty(); });
+    H.__acc[S.id]={ id:want, key, meshes:out }; _octDirty(); };
+  for(const S of ACC_SLOTS){ yield* uno(S); if(acc&&acc[S.id]) yield; }
   const hd=lookAcc((acc&&acc.head)||""); _hairHide(H,!!(hd&&hd.hide));
 }
 /* =====================================================================
@@ -118601,7 +118604,7 @@ function _accBodyCtx(meshes,H){
     return (a.J={ inv:m.clone().invert(), det:m.determinant() }); };
   const near=q=>{ let b=null, bd=1e9; for(let i=0;i<AN.length;i++){ const l=AN[i].l, dx=l.x-q.x, dy=l.y-q.y, dz=l.z-q.z, d=dx*dx+dy*dy+dz*dz; if(d<bd){ bd=d; b=AN[i]; } } return b; };
   /* i pesi smorzati delle ancore attorno a q: il tessuto segue il busto senza scalini */
-  const soft=q=>{ const L=[]; AN.forEach(a=>{ const d=V3.DistanceSquared(a.l,q); if(L.length<10||d<L[9][0]){ L.push([d,a]); L.sort((x,y)=>x[0]-y[0]); if(L.length>10) L.pop(); } });
+  const soft=q=>{ const L=[]; for(let i=0;i<AN.length;i++){ const a=AN[i], l=a.l, x=l.x-q.x, y=l.y-q.y, z=l.z-q.z, d=x*x+y*y+z*z; if(L.length<10||d<L[9][0]){ let k=L.length; while(k>0&&L[k-1][0]>d) k--; L.splice(k,0,[d,a]); if(L.length>10) L.pop(); } }
     const w={}; L.forEach(e=>{ const f=1/(e[0]+6e-4); for(let k=0;k<4;k++) if(e[1].mw[k]>0) w[e[1].mi[k]]=(w[e[1].mi[k]]||0)+e[1].mw[k]*f; });
     const top=Object.keys(w).map(b=>[+b,w[b]]).sort((x,y)=>y[1]-x[1]).slice(0,4), tot=top.reduce((t,x)=>t+x[1],0)||1, mi=[0,0,0,0], mw=[0,0,0,0]; top.forEach((x,k)=>{ mi[k]=x[0]; mw[k]=x[1]/tot; }); const sm=L.reduce((t,e)=>t+1/(e[0]+6e-4),0); return { a:L[0][1], L:L.map(e=>[e[1],1/(e[0]+6e-4)/sm]), mi, mw }; };
   /* cinghie: lisciate, mai verso dentro, estremi fermi */
@@ -120208,38 +120211,44 @@ function _coatNorm(P,N,kf){ const M=new Map(), n=P.length/3, O=N.slice(); for(le
    tagliato: 1) i punti in comune si uniscono e la superficie si liscia (gli orli solo lungo l'orlo), senza mai rientrare sotto la maglia; 2) ogni triangolo si divide in quattro, curvati (la
    sagoma e' tonda); 3) la stoffa fa le pieghe: a onde verso l'orlo, a grinze attorno al gomito, morbide sul busto. o = { P, LP (sistema della testa), MI, MW, TF, th, sB, amt, arm(i) -> [quanto e' braccio, distanza
    dal gomito], hemY, nz }. Riempie gli stessi elenchi e ritorna le normali. */
-function _coatSoft(o){ const P=o.P, n0=P.length/3, q=o.q*2, G=new Map(), W=new Int32Array(n0), X=[], cell=(a,b,c)=>(a*73856093)^(b*19349663)^(c*83492791), K6=1048576;      // chiavi numeriche: con le scritte unire i punti costava un quarto del tempo (le collisioni non contano, si ricontrolla la distanza)
+function* _coatSoft(o){ const P=o.P, n0=P.length/3, q=o.q*2, G=new Map(), W=new Int32Array(n0), X=[], cell=(a,b,c)=>(a*73856093)^(b*19349663)^(c*83492791), K6=1048576;      // chiavi numeriche: con le scritte unire i punti costava un quarto del tempo (le collisioni non contano, si ricontrolla la distanza)
  
   for(let i=0;i<n0;i++){ const x=P[3*i],y=P[3*i+1],z=P[3*i+2], a=Math.floor(x/q),b=Math.floor(y/q),c=Math.floor(z/q); let f=-1; for(let u=-1;u<2&&f<0;u++) for(let v=-1;v<2&&f<0;v++) for(let w=-1;w<2&&f<0;w++){ const L=G.get(cell(a+u,b+v,c+w)); if(L) for(const k of L){ const p=X[k]; if(Math.abs(p.p[0]-x)<q&&Math.abs(p.p[1]-y)<q&&Math.abs(p.p[2]-z)<q){ f=k; break; } } }
     if(f<0){ f=X.length; const l=o.LP[i]; X.push({ p:[x,y,z], l:[l.x,l.y,l.z], mi:o.MI.slice(4*i,4*i+4), mw:o.MW.slice(4*i,4*i+4), i }); const k=cell(a,b,c), L=G.get(k); if(L) L.push(f); else G.set(k,[f]); } W[i]=f; }
-  let T=[], F=[]; for(let t=0;t<n0/3;t++){ const a=W[3*t],b=W[3*t+1],c=W[3*t+2]; if(a!==b&&b!==c&&a!==c){ T.push([a,b,c]); F.push(o.TF[t]); } }
+  yield; let T=[], F=[]; for(let t=0;t<n0/3;t++){ const a=W[3*t],b=W[3*t+1],c=W[3*t+2]; if(a!==b&&b!==c&&a!==c){ T.push([a,b,c]); F.push(o.TF[t]); } }
   const norm=(X,T)=>{ X.forEach(v=>{ v.n=[0,0,0]; }); for(const [a,b,c] of T){ const A=X[a].p,B=X[b].p,C=X[c].p, u=[B[0]-A[0],B[1]-A[1],B[2]-A[2]], v=[C[0]-A[0],C[1]-A[1],C[2]-A[2]], m=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]; for(const k of [a,b,c]) for(let j=0;j<3;j++) X[k].n[j]+=m[j]; } X.forEach(v=>{ const l=Math.hypot(...v.n)||1; v.n=v.n.map(e=>e/l); }); };
-  norm(X,T);
+  norm(X,T); yield;
   const E=new Map(); T.forEach(t=>{ for(let k=0;k<3;k++){ const a=t[k],b=t[(k+1)%3], e=a<b?a*K6+b:b*K6+a; E.set(e,(E.get(e)||0)+1); } });
   const V=X.map(()=>[]), O=X.map(()=>[]); E.forEach((c,e)=>{ const a=Math.floor(e/K6), b=e%K6; V[a].push(b); V[b].push(a); if(c===1){ O[a].push(b); O[b].push(a); } });
   /* segno: le normali della ragazza o del guscio specchiato possono guardare dentro; fuori = lontano dall'asse nel sistema della testa */
   let sg=0; const c0=[0,0,0]; X.forEach(v=>v.p.forEach((e,j)=>{ c0[j]+=e/X.length; })); X.forEach(v=>{ sg+=v.n[0]*(v.p[0]-c0[0])+v.n[1]*(v.p[1]-c0[1])+v.n[2]*(v.p[2]-c0[2]); }); sg=sg<0?-1:1;
   const P0=X.map(v=>v.p.slice()), N0=X.map(v=>v.n.map(e=>e*sg)), L0=X.map(v=>v.l.slice()), lim=(o.th*0.25+(o.agio||0))*o.sB;
-  for(let g=0;g<(o.giri||5);g++) for(const k of ["p","l"]){ const R=X.map((v,i)=>{ const L=O[i].length?O[i]:V[i]; if(!L.length||O[i].length>2||(O[i].length&&!o.orlo(v))) return v[k]; const m=[0,0,0]; for(const j of L) for(let e=0;e<3;e++) m[e]+=X[j][k][e]/L.length; const w=O[i].length?0.45:0.5; return v[k].map((e,j)=>e+(m[j]-e)*w); }); X.forEach((v,i)=>{ v[k]=R[i]; }); }
+  for(let g=0;g<(o.giri||5);g++) for(const k of ["p","l"]){ if(k==="p"&&g%2===0) yield; const R=X.map((v,i)=>{ const L=O[i].length?O[i]:V[i]; if(!L.length||O[i].length>2||(O[i].length&&!o.orlo(v))) return v[k]; const m=[0,0,0]; for(const j of L) for(let e=0;e<3;e++) m[e]+=X[j][k][e]/L.length; const w=O[i].length?0.45:0.5; return v[k].map((e,j)=>e+(m[j]-e)*w); }); X.forEach((v,i)=>{ v[k]=R[i]; }); }
+  yield;
   /* sotto l'ascella (meta' busto e meta' braccio) la stoffa quasi non si sposta: tirata di lato scopriva la maglia */
   X.forEach((v,i)=>{ const b=o.arm({ l:L0[i], mi:v.mi, mw:v.mw })[0], c=(o.th+(o.agio||0))*o.sB*(1.2-1.12*Math.min(1,4*b*(1-b)*1.3)), m=v.p.map((e,j)=>e-P0[i][j]), r=Math.hypot(...m); if(r>c) v.p=m.map((e,j)=>P0[i][j]+e*c/r); });
   X.forEach((v,i)=>{ const d=v.p.reduce((s,e,j)=>s+(e-P0[i][j])*N0[i][j],0); if(d<-lim){ const k=-lim-d; v.p=v.p.map((e,j)=>e+N0[i][j]*k); } });
-  norm(X,T);
+  norm(X,T); yield;
   /* da uno a quattro */
   const mid=new Map(), md=(a,b)=>{ const e=a<b?a*K6+b:b*K6+a; let m=mid.get(e); if(m!=null) return m; const A=X[a],B=X[b], c=[0,1,2].map(j=>(A.p[j]+B.p[j])/2), pr=Q=>{ const d=Q.n.reduce((s,x,j)=>s+x*(c[j]-Q.p[j]),0); return c.map((x,j)=>x-Q.n[j]*d); }, pa=pr(A), pb=pr(B), w=new Map(); for(const Q of [A,B]) for(let k=0;k<4;k++) if(Q.mw[k]) w.set(Q.mi[k],(w.get(Q.mi[k])||0)+Q.mw[k]/2);
     const z=[...w.entries()].sort((x,y)=>y[1]-x[1]).slice(0,4), t=z.reduce((s,x)=>s+x[1],0)||1; while(z.length<4) z.push([0,0]); m=X.length; X.push({ p:c.map((x,j)=>x+((pa[j]+pb[j])/2-x)*0.65), l:[0,1,2].map(j=>(A.l[j]+B.l[j])/2), n:[0,0,0], mi:z.map(x=>x[0]), mw:z.map(x=>x[1]/t) }); mid.set(e,m); return m; };
-  const T2=[], F2=[]; T.forEach(([a,b,c],i)=>{ const x=md(a,b),y=md(b,c),z=md(c,a); T2.push([a,x,z],[x,b,y],[z,y,c],[x,y,z]); F2.push(F[i],F[i],F[i],F[i]); }); norm(X,T2);
+  const T2=[], F2=[]; T.forEach(([a,b,c],i)=>{ const x=md(a,b),y=md(b,c),z=md(c,a); T2.push([a,x,z],[x,b,y],[z,y,c],[x,y,z]); F2.push(F[i],F[i],F[i],F[i]); }); yield; norm(X,T2); yield;
   /* le pieghe */
   if(o.amt>0){ const h=(a,b,c)=>{ const r=Math.sin(a*127.1+b*311.7+c*74.7)*43758.5453; return r-Math.floor(r); }, ns=(x,y,z)=>{ const a=Math.floor(x),b=Math.floor(y),c=Math.floor(z), s=t=>t*t*(3-2*t), u=s(x-a),v=s(y-b),w=s(z-c); let r=0; for(let i=0;i<8;i++) r+=h(a+(i&1),b+(i>>1&1),c+(i>>2))*((i&1)?u:1-u)*((i>>1&1)?v:1-v)*((i>>2)?w:1-w); return r-0.5; }, st=(a,b,v)=>{ const t=Math.max(0,Math.min(1,(v-a)/(b-a))); return t*t*(3-2*t); };
     X.forEach(v=>{ const [x,y,z]=v.l, [br,w]=o.arm(v), n1=ns(x*11,y*8,z*11), n2=ns(x*23+7,y*17,z*23), a=Math.atan2(x,z-o.nz), giu=st(-0.24,o.hemY,y);
-      const cz=z>o.nz?st(0.008,0.055,Math.abs(x)):1, to=(0.0015*n1*2+0.0006*n2*2+0.0034*giu*Math.sin(a*8+n1*5)+0.0013*Math.sin((y+Math.abs(x)*0.7)*70+n1*7)*st(-0.20,-0.34,y)*(1-giu*0.6))*cz, g=Math.exp(-w*w/0.0050), ar=0.0010*n2*2+(0.0008+0.0038*g)*Math.sin(w*150+n1*9)+0.0014*n1*2, d=(to*(1-br)+ar*br)*o.amt, k=Math.max(-o.th*0.2,d)*o.sB*sg; v.d=k; });
+      const cz=z>o.nz?st(0.008,0.055,Math.abs(x)):1, to=(0.0015*n1*2+0.0006*n2*2+0.0034*giu*Math.sin(a*8+n1*5)+0.0013*Math.sin((y+Math.abs(x)*0.7)*70+n1*7)*st(-0.20,-0.34,y)*(1-giu*0.6))*cz, g=Math.exp(-w*w/0.0050), ar=0.0010*n2*2+(0.0008+0.0038*g)*Math.sin(w*150+n1*9)+0.0014*n1*2, d=(to*(1-br)+ar*br)*o.amt, k=Math.max(-o.th*0.2,d)*o.sB*sg; v.d=k; }); yield;
     X.forEach(v=>{ v.p=v.p.map((e,j)=>e+v.n[j]*v.d); v.l=v.l.slice(); }); norm(X,T2); }
+  yield;
   /* dal sistema del busto a quello della testa: la stessa trasformazione dei punti di partenza (minimi quadrati), se no cerniera e bottoni, che leggono LP, andavano storti */
   { const c=c0, r=X.reduce((m,v)=>Math.max(m,Math.abs(v.p[0]-c[0]),Math.abs(v.p[1]-c[1]),Math.abs(v.p[2]-c[2])),1e-9), f=p=>[(p[0]-c[0])/r,(p[1]-c[1])/r,(p[2]-c[2])/r,1], A=new Array(16).fill(0), R=[0,1,2].map(()=>[0,0,0,0]); P0.forEach((p,i)=>{ const h=f(p); for(let a=0;a<4;a++){ for(let b=0;b<4;b++) A[4*a+b]+=h[a]*h[b]/P0.length; for(let j=0;j<3;j++) R[j][a]+=h[a]*L0[i][j]/P0.length; } });
     const B=BABYLON.Matrix.FromArray(A).invert().m, Q=R.map(w=>[0,1,2,3].map(b=>w[0]*B[b]+w[1]*B[4+b]+w[2]*B[8+b]+w[3]*B[12+b])), g=p=>{ const h=f(p); return Q.map(w=>w[0]*h[0]+w[1]*h[1]+w[2]*h[2]+w[3]*h[3]); }; let er=0; P0.forEach((p,i)=>{ const l=g(p); er=Math.max(er,Math.abs(l[0]-L0[i][0]),Math.abs(l[1]-L0[i][1]),Math.abs(l[2]-L0[i][2])); }); o.er=er; if(er<0.004) X.forEach(v=>{ v.l=g(v.p); }); }
-  P.length=0; o.LP.length=0; o.MI.length=0; o.MW.length=0; o.TF.length=0; const N=[]; T2.forEach((t,i)=>{ o.TF.push(F2[i]); for(const k of t){ const v=X[k]; P.push(...v.p); N.push(...v.n); o.LP.push(new BABYLON.Vector3(...v.l)); o.MI.push(...v.mi); o.MW.push(...v.mw); } }); return N; }
+  yield; P.length=0; o.LP.length=0; o.MI.length=0; o.MW.length=0; o.TF.length=0; const N=[]; T2.forEach((t,i)=>{ o.TF.push(F2[i]); for(const k of t){ const v=X[k]; P.push(...v.p); N.push(...v.n); o.LP.push(new BABYLON.Vector3(...v.l)); o.MI.push(...v.mi); o.MW.push(...v.mw); } }); return N; }
 /* veste la giacca. Ritorna true se le mesh sono cambiate. */
-function dressCoat(meshes,coatId,colId,holder){
+/* 1 gen 2027 (Giacomo: «su max ho visto degli scatti, all'aeroporto, un po' dappertutto, anche al fiume»): una giacca sono 60-120 ms in un colpo solo, e gli NPC si vestono mentre
+   giochi. Ora e' una function* che si ferma ai yield: il sarto ne fa un pezzetto per fotogramma (_sartoPasso). dressCoat(...) la fa tutta subito, come prima (giocatore, Teca, compagni).
+   ⚠️ Dopo un yield lo scheletro e' di nuovo in movimento: chi misura rifa' _toHeadRaw (che rimette la posa di riposo e si copia le matrici), mai tenere matrici vive a cavallo di un yield */
+function dressCoat(meshes,coatId,colId,holder){ const g=dressCoatG(meshes,coatId,colId,holder); let r; do r=g.next(); while(!r.done); return r.value; }
+function* dressCoatG(meshes,coatId,colId,holder){
   if(!meshes||!meshes.length) return false;
   const H=meshes.find(m=>(m.__rgH||/Casual_Head/.test(m.name))&&m.skeleton); if(!H) return false;
   const it=lookCoat(coatId), C=it?accColor(it,colId):null;
@@ -120251,12 +120260,13 @@ function dressCoat(meshes,coatId,colId,holder){
   if(M) M.__coatPL=null;
   _hoodVia(meshes,M);
   if(!it||!M){ _octDirty(); return !!cur; }
-  if(it.suit) try{ _suitSlim(meshes,H,M); }catch(e){ console.warn("suit",e); }
+  yield; if(it.suit) try{ _suitSlim(meshes,H,M); }catch(e){ console.warn("suit",e); }
   if(it.collar||!it.open) try{ _hoodSlim(meshes,H,M); }catch(e){ console.warn("[giacca] cappuccio",e); }
+  yield;
   /* solo chi ha la felpa col cappuccio: la maglietta delle ragazze e' gia' stretta, e la manica corta faceva uno scalino */ const felpa=!it.open&&_hairScalp(M).skull; M.__yk=felpa?-0.31:0;      // 31 dic: dietro, lo sprone passa SOTTO il cappuccio nascosto: tagliato a meta' dava schegge nere
   /* 31 dic: anche le giacche aperte sulla felpa: la maglia (che davanti si vede) si stringe insieme alla giacca, poi ancora un po' solo dentro le maniche */ const aperta=it.open&&!it.suit&&_hairScalp(M).skull;
   if(felpa||aperta) try{ _magliaSotto(meshes,H,M,0.009,false,it.nosl); }catch(e){ console.warn("[giacca] maglia",e); }
-  const body=meshes.filter(m=>(m.__rgB||/Casual_Body/.test(m.name))&&m.skeleton&&m.getTotalVertices()>0);
+  yield; const body=meshes.filter(m=>(m.__rgB||/Casual_Body/.test(m.name))&&m.skeleton&&m.getTotalVertices()>0);
   if(!body.length) return false;
   const B0=body[0], sk=B0.skeleton, V3=BABYLON.Vector3, VB=BABYLON.VertexBuffer;
   const OK=/^(Hips|Abdomen|Torso|Chest|Shoulder\.[LR]|UpperArm\.[LR]|LowerArm\.[LR])$/, lei=!_hairScalp(M).skull&&!it.suit, okB=sk.bones.map(b=>OK.test(b.name)||(lei&&b.name==="Neck"));      /* 31 dic: alla ragazza la giacca copre anche la pelle fra maglietta e collo: finiva a denti sulle spalle, larga come la scollatura */
@@ -120274,6 +120284,7 @@ function dressCoat(meshes,coatId,colId,holder){
   const src=body.map(m=>({ top:!/Skin/.test((m.material&&m.material.name)||""), cv:_toHeadRaw(H,m), sk:m.skeleton||sk, p:m.getVerticesData(VB.PositionKind), n:m.getVerticesData(VB.NormalKind), i:m.getIndices(),
                            mi:m.getVerticesData(VB.MatricesIndicesKind), mw:m.getVerticesData(VB.MatricesWeightsKind) }))
                  .filter(S=>S.p&&S.n&&S.i&&S.mi&&S.mw);
+  yield;
   /* normali saldate per posizione */
   const NS=new Map();
   src.forEach(S=>{ for(let v=0;v<S.p.length/3;v++){ const k=kf(S.p[3*v],S.p[3*v+1],S.p[3*v+2]);
@@ -120309,22 +120320,22 @@ function dressCoat(meshes,coatId,colId,holder){
      (non «la parte piu' bassa del braccio»), cosi' vale in qualunque posa di bind. */
   const WR={};
   let hemY=9;
-  src.forEach(S=>{
+  for(const S of src){ yield;
     const cv=S.cv; S.lh=(x,y,z,v)=>{ const h=cv(x,y,z,v); return loc(h.x,h.y,h.z); };
     S.L=[]; S.D=[];
     for(let v=0;v<S.p.length/3;v++){ const l=S.lh(S.p[3*v],S.p[3*v+1],S.p[3*v+2],v), b=dom(S,v), bn=((S.sk.bones[b])||{}).name||"", d=(S.top?okTop:okB)[b]===true;
       S.L.push(l); S.D.push(d);
       if(/^(Wrist|Palm)\./.test(bn)){ const w=WR[bn]||(WR[bn]={x:0,y:0,z:0,n:0}); w.x+=l.x; w.y+=l.y; w.z+=l.z; w.n++; }
-      if(d && !/Arm|Shoulder/.test(bn)) hemY=Math.min(hemY,l.y); } });
+      if(d && !/Arm|Shoulder/.test(bn)) hemY=Math.min(hemY,l.y); } }
   /* l'orlo non e' tutto alla stessa quota (davanti e dietro scende): la fascia lo segue, direzione per direzione */ { const A=new Array(16).fill(9); if(felpa) src.forEach(S=>S.top&&S.L.forEach((l,v)=>{ if(!S.D[v]||/Arm|Shoulder|Wrist/.test((S.sk.bones[dom(S,v)]||{}).name||"")||l.y>hemY+0.09) return; const a=((Math.atan2(l.x,l.z-M.nz)/(2*Math.PI)+1)%1)*16; for(const i of [Math.floor(a)%16,(Math.floor(a)+1)%16]) A[i]=Math.min(A[i],l.y); })); let B=A.map(y=>y>8?hemY:y); for(let k=0;k<2;k++) B=B.map((y,i)=>(B[(i+15)%16]+2*y+B[(i+1)%16])/4); M.__hemA=felpa?B:null; }
   M.__hemY=hemY; M.__wr=Object.keys(WR).map(k=>{ const w=WR[k]; return new V3(w.x/w.n,w.y/w.n,w.z/w.n); });
-  src.forEach(S=>{
+  for(const S of src){ yield;
     const L=S.L, D=S.D, cv=S.cv, sB=M.s/cv.k, lh=S.lh;
     const rec=(v,ks)=>{ const k=kf(S.p[3*v],S.p[3*v+1],S.p[3*v+2]), a=NS.get(k), l=Math.hypot(a[0],a[1],a[2])||1;
       const th=it.th*(ks||1)*(lei?Math.max(0.3,Math.min(1,(-0.142-L[v].y)/0.055)):1)*(it.quilt?(1+0.3*Math.cos(L[v].y*2*Math.PI/0.07)):1)*sB;
       const p=[S.p[3*v]+a[0]/l*th, S.p[3*v+1]+a[1]/l*th, S.p[3*v+2]+a[2]/l*th];
       return { p, l:lh(p[0],p[1],p[2],v), mi:[S.mi[4*v],S.mi[4*v+1],S.mi[4*v+2],S.mi[4*v+3]], mw:[S.mw[4*v],S.mw[4*v+1],S.mw[4*v+2],S.mw[4*v+3]] }; };
-    for(let t=0;t<S.i.length;t+=3){ const a=S.i[t],b=S.i[t+1],c=S.i[t+2];
+    for(let t=0;t<S.i.length;t+=3){ if(t%900===897) yield; const a=S.i[t],b=S.i[t+1],c=S.i[t+2];
       if(!D[a]||!D[b]||!D[c]) continue;
       const R3=[rec(a),rec(b),rec(c)], bn=((S.sk.bones[dom(S,a)])||{}).name||"";
       /* v312: la CAMICIA dello smoking — i pezzi dentro la V aperta, che
@@ -120345,8 +120356,8 @@ function dressCoat(meshes,coatId,colId,holder){
         if((fa>=0)!==(fb>=0)){ const u=fa/(fa-fb); poly.push(mix(A,B,u)); if(R3s) pin.push(mix(R3s[k],R3s[(k+1)%3],u)); } }
       for(let k=1;k+1<poly.length;k++) tri(poly[0],poly[k],poly[k+1],bn);
       for(let k=1;k+1<pin.length;k++) triF(pin[0],pin[k],pin[k+1],2); }
-  });
-  if(!P.length) return false;
+  }
+  if(!P.length) return false; yield;
   let N=null; const sB0=M.s/(_toHeadRaw(H,B0).k||1);
   /* 31 dic (Giacomo: «alcuni avevano una bozza dietro il collo»): negli uomini era il cappuccio della felpa, che gonfiava la giacca fra le spalle. La stoffa che sporge oltre la linea dritta nuca-schiena si riporta su quella linea */
   if(felpa||aperta) try{ const hS=_hairScalp(M), y1=M.neckY+0.01, y0=M.neckY-0.21, z1=M.nz-0.062*hS.rx/0.0947-0.016, B=[]; LP.forEach(l=>{ if(Math.abs(l.x)<0.10&&Math.abs(l.y-y0)<0.07&&l.z<M.nz-0.05) B.push(l.z); }); B.sort((x,y)=>x-y); const S0=src[0], o0=S0.lh(P[0],P[1],P[2],0), d=[0,1,2].map(k=>{ const e=[P[0],P[1],P[2]]; e[k]+=0.1*sB0; return (S0.lh(e[0],e[1],e[2],0).z-o0.z)/(0.1*sB0); }), n2=d[0]*d[0]+d[1]*d[1]+d[2]*d[2];
@@ -120354,9 +120365,9 @@ function dressCoat(meshes,coatId,colId,holder){
   if(!it.suit) try{ const EL=M.__wr.map(w=>{ let b=null, d=1e9; for(let i=0;i<LP.length;i++){ const r={ mi:MI.slice(4*i,4*i+4), mw:MW.slice(4*i,4*i+4) }, l=LP[i]; if(l.x*w.x<=0) continue; const u=ua(r), k=Math.abs(la(r)-0.5)+(1-u)*2; if(k<d-1e-6){ d=k; b=l.clone(); } } return { w, e:b||w }; });
     /* il gomito: dove braccio e avambraccio pesano uguale; w = distanza dal gomito lungo il braccio */
     const wArm=v=>{ const br=Math.min(1,ua(v)*1.2), E=EL.find(q=>q.w.x*v.l[0]>0); if(!E||br<0.02) return [br,1]; const d=E.w.subtract(E.e), L=d.length()||1; return [br,((v.l[0]-E.e.x)*d.x+(v.l[1]-E.e.y)*d.y+(v.l[2]-E.e.z)*d.z)/L]; };
-    N=_coatSoft({ P, LP, MI, MW, TF, q, th:it.th, agio:felpa?0.006:aperta||!it.open?0.004:0, giri:aperta||!it.open?9:5, sB:sB0, hemY, nz:M.nz, arm:wArm, orlo:v=>v.l[1]<hemY+0.05||M.__wr.some(w=>Math.hypot(v.l[0]-w.x,v.l[1]-w.y,v.l[2]-w.z)<0.085), amt:it.quilt?0.45:it.spec>0.4||it.id==="blazer"||it.id==="tuxedo"?0.6:felpa||aperta?0.65:1.05 }); }catch(e){ console.warn("[giacca] stoffa",e); N=null; }
+    yield; N=yield* _coatSoft({ P, LP, MI, MW, TF, q, th:it.th, agio:felpa?0.006:aperta||!it.open?0.004:0, giri:aperta||!it.open?9:5, sB:sB0, hemY, nz:M.nz, arm:wArm, orlo:v=>v.l[1]<hemY+0.05||M.__wr.some(w=>Math.hypot(v.l[0]-w.x,v.l[1]-w.y,v.l[2]-w.z)<0.085), amt:it.quilt?0.45:it.spec>0.4||it.id==="blazer"||it.id==="tuxedo"?0.6:felpa||aperta?0.65:1.05 }); }catch(e){ console.warn("[giacca] stoffa",e); N=null; }
   /* 31 dic: alla ragazza l'orlo della giacca passa SOPRA pantaloni e gonna: il giro vita la bucava e l'orlo sembrava strappato. Si misura il giro vero di gambe e gonna, direzione per direzione */
-  if(lei) try{ const S0=src[0], e0=[P[0],P[1],P[2]], o0=S0.lh(e0[0],e0[1],e0[2],0), J=[0,1,2].map(k=>{ const e=e0.slice(); e[k]+=0.1*sB0; return S0.lh(e[0],e[1],e[2],0).subtract(o0).scale(1/(0.1*sB0)); }), n2=J.reduce((t,j)=>t+j.x*j.x,0), Q=[], mg=meshes.some(m=>m.__skirt&&!m.__skirt.isDisposed())?0.015:0.006;      // la gonna in corsa si muove di piu'
+  yield; if(lei) try{ const S0=src[0], e0=[P[0],P[1],P[2]], o0=S0.lh(e0[0],e0[1],e0[2],0), J=[0,1,2].map(k=>{ const e=e0.slice(); e[k]+=0.1*sB0; return S0.lh(e[0],e[1],e[2],0).subtract(o0).scale(1/(0.1*sB0)); }), n2=J.reduce((t,j)=>t+j.x*j.x,0), Q=[], mg=meshes.some(m=>m.__skirt&&!m.__skirt.isDisposed())?0.015:0.006;      // la gonna in corsa si muove di piu'
     meshes.forEach(L=>{ if(!/Casual_Legs/.test(L.name)||!L.skeleton) return; [L,L.__skirt].forEach(m=>{ if(!m||m.isDisposed()||!m.isEnabled(false)||!m.isVerticesDataPresent(VB.PositionKind)) return; const nm=m.name; let cv; try{ m.name="x_Legs"; cv=_toHeadRaw(H,m); }finally{ m.name=nm; } const p=m.getVerticesData(VB.PositionKind); for(let v=0;v<p.length/3;v++){ const l=(c=>loc(c.x,c.y,c.z))(cv(p[3*v],p[3*v+1],p[3*v+2],v)); if(l.y>hemY-0.05&&l.y<hemY+0.16) Q.push(l); } }); });
     if(Q.length>20&&n2>0){ let z0=9,z1=-9; Q.forEach(l=>{ if(l.y>hemY-0.01){ z0=Math.min(z0,l.z); z1=Math.max(z1,l.z); } }); const zc=(z0+z1)/2, NA=36, NY=12, dY=0.0175, T=Array.from({length:NY},()=>new Array(NA).fill(0)), ia=l=>((Math.atan2(l.x,l.z-zc)/(2*Math.PI)+1)%1)*NA;
       Q.forEach(l=>{ const a=Math.round(ia(l))%NA, y=(l.y-hemY+0.05)/dY, d=Math.hypot(l.x,l.z-zc); [Math.round(y)].forEach(j=>{ if(j>=0&&j<NY) for(let e=-1;e<=1;e++){ const q=(a+e+NA)%NA; T[j][q]=Math.max(T[j][q],d*(e?0.95:1)); } }); });
@@ -120364,7 +120375,7 @@ function dressCoat(meshes,coatId,colId,holder){
       for(let i=0;i<LP.length;i++){ const l=LP[i]; if(l.y>hemY+0.10||l.y<hemY-0.045||ua({ mi:MI.slice(4*i,4*i+4), mw:MW.slice(4*i,4*i+4) })>0.3) continue; const a=ia(l), a0=Math.floor(a)%NA, u=a-Math.floor(a), j=Math.max(0,Math.min(NY-1,(l.y-hemY+0.05)/dY)), j0=Math.floor(j), j1=Math.min(NY-1,j0+1), k=j-j0, g=q=>q[a0]*(1-u)+q[(a0+1)%NA]*u, rr=g(T[j0])*(1-k)+g(T[j1])*k; if(!rr) continue;
         const d=Math.hypot(l.x,l.z-zc)||1, w=Math.min(1,(hemY+0.10-l.y)/0.035), m=Math.min(0.045,rr+mg-d); if(m<=0) continue; const dx=l.x/d*m*w, dz=(l.z-zc)/d*m*w; l.x+=dx; l.z+=dz; for(let e=0;e<3;e++) P[3*i+e]+=(J[e].x*dx+J[e].z*dz)/n2; } } }catch(e){ console.warn("[giacca] orlo",e); }
   /* 31 dic: il bordo della giacca chiusa del ragazzo si accosta al collo (era il bordo del cappuccio, piu' largo) */
-  if(felpa&&!it.shawl) try{ const S0=src[0], e0=[P[0],P[1],P[2]], o0=S0.lh(e0[0],e0[1],e0[2],0), J=[0,1,2].map(k=>{ const e=e0.slice(); e[k]+=0.1*sB0; return S0.lh(e[0],e[1],e[2],0).subtract(o0).scale(1/(0.1*sB0)); }), n2=J.reduce((t,j)=>t+j.x*j.x,0), C=COLLO_SEZ.m, Y=M.neckY-0.004, gk=0.40*Math.max(0,((CORPI[sk.__corpo]||{}).nk||1)-1)+(_hoodNpc?0.10:0);      // gk: ai corpi piu' grossi il petto spinge in fuori il bordo davanti, piu' del colletto
+  yield; if(felpa&&!it.shawl) try{ const S0=src[0], e0=[P[0],P[1],P[2]], o0=S0.lh(e0[0],e0[1],e0[2],0), J=[0,1,2].map(k=>{ const e=e0.slice(); e[k]+=0.1*sB0; return S0.lh(e[0],e[1],e[2],0).subtract(o0).scale(1/(0.1*sB0)); }), n2=J.reduce((t,j)=>t+j.x*j.x,0), C=COLLO_SEZ.m, Y=M.neckY-0.004, gk=0.40*Math.max(0,((CORPI[sk.__corpo]||{}).nk||1)-1)+(_hoodNpc?0.10:0);      // gk: ai corpi piu' grossi il petto spinge in fuori il bordo davanti, piu' del colletto
     if(n2>0) for(let i=0;i<LP.length;i++){ const l=LP[i], x=l.x, z=l.z-C.z, d=Math.hypot(x,z), dv=Math.max(0,z/(d||1)), wd=0.024+0.026*dv, t=Math.min(1,(l.y-Y+wd)/(wd-0.012*dv)); if(t<=0) continue; const an=Math.atan2(x,z), R=_colloR(C,an,(it.collar?0.0035:0.009)+Math.max(0,Y-l.y)*(1.4-0.6*dv))*(1-gk*dv); if(d<=R) continue; const m=(R/d-1)*t*t*(3-2*t), dx=x*m, dz=z*m; l.x+=dx; l.z+=dz; for(let k=0;k<3;k++) P[3*i+k]+=(J[k].x*dx+J[k].z*dz)/n2; }
     /* 31 dic (Giacomo: «manca un pezzo di spalla rispetto agli altri jackets»): stretto il cappuccio, fra collo e spalla la giacca restava piatta e bassa, come tagliata. Si rialza fino alla linea che scende dal collo alla spalla;
        attorno al collo resta comunque sotto il colletto o il pelo */
@@ -120373,13 +120384,13 @@ function dressCoat(meshes,coatId,colId,holder){
       const yS=TP[NB], y0=M.neckY+0.016; if(yS>-0.3) for(let i=0;i<LP.length;i++){ const l=LP[i], a=Math.abs(l.x); if(a>xs||a<0.02||l.y<yS-0.12) continue; const b=bi(l.x), f=Math.min(NB-1,Math.floor(b)), u=b-f, tp=TP[f]*(1-u)+TP[f+1]*u, q=1-b/NB, g=(yS+(y0-yS)*(0.55*q+0.45*q*q)-tp)*Math.min(1,(a-0.02)/0.05);
         const k=Math.max(0,Math.min(1,1-(tp-l.y)/0.11)), zz=Math.max(0,1-Math.pow((l.z-C.z+0.014)/(l.z>C.z-0.014?0.085:0.13),2)); let dy=g>0?g*k*k*(3-2*k)*zz:0; const x=l.x, z=l.z-C.z, an=Math.atan2(x,z), rr=Math.hypot(x,z)-_colloR(C,an,0), top=it.collar?_colloY(an,true)+M.neckY+0.155-0.026:M.neckY+0.002+0.016*Math.max(0,-Math.cos(an)), w=Math.max(0,Math.min(1,(0.036-rr)/0.018));
         if(l.y+dy>top) dy-=(l.y+dy-top)*w; if(!dy) continue; l.y+=dy; for(let e=0;e<3;e++) P[3*i+e]+=J[e].y*dy/n2; } } }catch(e){ console.warn("[giacca] bordo al collo",e); }
-  if(!it.nosl) try{ const [a,b]=_AVB(_hairScalp(M).skull), k=it.quilt?0.003:0, Q=[]; LP.forEach(l=>Q.push(l.x,l.y,l.z)); if(lei){ const g=it.quilt?0.005:it.th>0.018?0.003:0; _braccioSu(P,MI,MW,sk.bones,sB0,_BRL,g); _braccioSu(Q,MI,MW,sk.bones,1,_BRL,g); } _avambr(P,MI,MW,sk.bones,sB0,a+k,b+k); _avambr(Q,MI,MW,sk.bones,1,a+k,b+k); LP.forEach((l,i)=>l.set(Q[3*i],Q[3*i+1],Q[3*i+2])); }catch(e){ console.warn("[giacca] avambraccio",e); }
-  if(!N){ const I=[]; for(let i=0;i<P.length/3;i++) I.push(i); N=[]; BABYLON.VertexData.ComputeNormals(P,I,N); _coatNorm(P,N,kf); N=N.map(e=>-e); }      // ComputeNormals conta i triangoli al contrario del busto
+  yield; if(!it.nosl) try{ const [a,b]=_AVB(_hairScalp(M).skull), k=it.quilt?0.003:0, Q=[]; LP.forEach(l=>Q.push(l.x,l.y,l.z)); if(lei){ const g=it.quilt?0.005:it.th>0.018?0.003:0; _braccioSu(P,MI,MW,sk.bones,sB0,_BRL,g); _braccioSu(Q,MI,MW,sk.bones,1,_BRL,g); } _avambr(P,MI,MW,sk.bones,sB0,a+k,b+k); _avambr(Q,MI,MW,sk.bones,1,a+k,b+k); LP.forEach((l,i)=>l.set(Q[3*i],Q[3*i+1],Q[3*i+2])); }catch(e){ console.warn("[giacca] avambraccio",e); }
+  yield; if(!N){ const I=[]; for(let i=0;i<P.length/3;i++) I.push(i); N=[]; BABYLON.VertexData.ComputeNormals(P,I,N); _coatNorm(P,N,kf); N=N.map(e=>-e); }      // ComputeNormals conta i triangoli al contrario del busto
   /* v312: il guscio si divide per stoffa — capo e rifiniture (revers, spalle)
      sono due mesh, perche' hanno due materiali. I vertici non sono condivisi
      (ogni triangolo ha i suoi tre), quindi dividerli non cambia le normali. */
   const out=[];
-  [0,1,2].forEach(fl=>{ const p=[], mi=[], mw=[];
+  const stoffa=fl=>{ const p=[], mi=[], mw=[];
     for(let tI=0;tI<TF.length;tI++){ if(TF[tI]!==fl) continue;
       for(let v=3*tI;v<3*tI+3;v++){ p.push(P[3*v],P[3*v+1],P[3*v+2]); for(let k=0;k<4;k++){ mi.push(MI[4*v+k]); mw.push(MW[4*v+k]); } } }
     if(!p.length) return;
@@ -120396,13 +120407,13 @@ function dressCoat(meshes,coatId,colId,holder){
     m.skeleton=sk; m.numBoneInfluencers=4;
     m.material=fl===2?_coatShirtMat():(fl?_coatTrimMat(it,C):_coatMat(C,it.spec,it.pat?{ id:it.pat, c:it.pc }:null));
     m.isPickable=false; m.alwaysSelectAsActiveMesh=true; m.__noTint=true;
-    out.push(m); });
+    out.push(m); }; for(let fl=0;fl<3;fl++){ yield; stoffa(fl); }
   /* cerniera o bottoni sulla linea davanti, che e' misurata sul guscio.
      ⚠️ SI COSTRUISCONO NELLO SPAZIO DEL BUSTO, sul suo scheletro, coi pesi del
      vertice di giacca piu' vicino. Pesati sullo scheletro della testa si
      staccavano dal busto di qualche centimetro (visto di profilo): quello
      scheletro ha le ossa del busto in un'altra posa di bind. */
-  if(it.zip||it.buttons||it.flaps||it.edgezip){
+  yield; if(it.zip||it.buttons||it.flaps||it.edgezip){
     const sB=M.s/(_toHeadRaw(H,B0).k||1), nv=LP.length;
     /* vertice di giacca sul davanti: il piu' avanti vicino a (x0,y) */
     /* v313: solo sul davanti (z > nz): sulla pancia i triangoli sono grandi, e
@@ -120472,13 +120483,13 @@ function dressCoat(meshes,coatId,colId,holder){
         const s=BABYLON.MeshBuilder.CreateCylinder("coatPocket",{diameterTop:0,diameterBottom:0.044*sB,height:0.030*sB,tessellation:3},scene);
         s.scaling.z=0.35; s.rotationQuaternion=BABYLON.Quaternion.FromLookDirectionRH(n,new V3(0,1,0));
         s.position.copyFrom(c.add(new V3(0,0.004*sB,0))); s.bakeCurrentTransformIntoVertices(); s.__mat=_accMat("#f3f3ee",0.2,"#3a3a38"); bits.push(s); } }
-    bits.forEach(x=>{ const pos=Float32Array.from(x.getVerticesData(VB.PositionKind)), n=pos.length/3, mi=[], mw=[];
+    const cuci=function*(x){ const pos=Float32Array.from(x.getVerticesData(VB.PositionKind)), n=pos.length/3, mi=[], mw=[];
       /* 23 dic: un bottone si muove tutto insieme (i pesi del suo centro), la cerniera punto per punto della sua linea */
       const B=x.name==="coatZip"?(x===bits.find(q=>q.name==="coatZip"&&!q.__mat)?zipP:edgeP):null, ctr=[0,0,0]; for(let v=0;v<n;v++) for(let k=0;k<3;k++) ctr[k]+=pos[3*v+k]/n;
       for(let v=0;v<n;v++){ if(B&&B.length){ let q=B[0], d0=1e18; B.forEach(b=>{ const d=(b.x-pos[3*v])**2+(b.y-pos[3*v+1])**2+(b.z-pos[3*v+2])**2; if(d<d0){ d0=d; q=b; } }); pos[3*v]=q.x; pos[3*v+1]=q.y; pos[3*v+2]=q.z; } else for(let k=0;k<3;k++) pos[3*v+k]=ctr[k]; }
       /* solo i punti della giacca attorno al pezzo: scorrerli tutti per ogni punto della cerniera era un terzo del tempo per vestirsi */
       const bb=[1e18,-1e18,1e18,-1e18,1e18,-1e18]; for(let v=0;v<n;v++) for(let k=0;k<3;k++){ bb[2*k]=Math.min(bb[2*k],pos[3*v+k]); bb[2*k+1]=Math.max(bb[2*k+1],pos[3*v+k]); } let VI=[]; const mg=0.036*sB; for(let i=0;i<nv;i+=2) if(P[3*i]>bb[0]-mg&&P[3*i]<bb[1]+mg&&P[3*i+1]>bb[2]-mg&&P[3*i+1]<bb[3]+mg&&P[3*i+2]>bb[4]-mg&&P[3*i+2]<bb[5]+mg) VI.push(i); if(!VI.length) for(let i=0;i<nv;i+=2) VI.push(i);
-      for(let v=0;v<n;v++){ let best=VI[0], bd=1e18; for(const i of VI){ const dx=P[3*i]-pos[3*v], dy=P[3*i+1]-pos[3*v+1], dz=P[3*i+2]-pos[3*v+2], d=dx*dx+dy*dy+dz*dz; if(d<bd){ bd=d; best=i; } }
+      for(let v=0;v<n;v++){ if(v%40===39) yield; let best=VI[0], bd=1e18; for(const i of VI){ const dx=P[3*i]-pos[3*v], dy=P[3*i+1]-pos[3*v+1], dz=P[3*i+2]-pos[3*v+2], d=dx*dx+dy*dy+dz*dz; if(d<bd){ bd=d; best=i; } }
         /* la cerniera: i pesi di tutti i punti vicini, mescolati; col solo punto piu' vicino saltava un po' di qua e un po' di la' */
         if(x.name==="coatZip"&&N.length){ const w=new Map(), r2=Math.pow(0.035*sB,2); for(const i of VI){ const d=(P[3*i]-pos[3*v])**2+(P[3*i+1]-pos[3*v+1])**2+(P[3*i+2]-pos[3*v+2])**2; if(d<r2) for(let k=0;k<4;k++) if(MW[4*i+k]) w.set(MI[4*i+k],(w.get(MI[4*i+k])||0)+MW[4*i+k]*(1-d/r2)); }
           const z=[...w.entries()].sort((a,b)=>b[1]-a[1]).slice(0,4), t=z.reduce((s,e)=>s+e[1],0); if(t>0){ while(z.length<4) z.push([0,0]); z.forEach(e=>{ mi.push(e[0]); mw.push(e[1]/t); }); continue; } }
@@ -120486,26 +120497,26 @@ function dressCoat(meshes,coatId,colId,holder){
       x.setVerticesData(VB.MatricesIndicesKind,mi,false,4); x.setVerticesData(VB.MatricesWeightsKind,mw,false,4);
       x.parent=B0.parent; x.position.copyFrom(B0.position); x.rotation.copyFrom(B0.rotation);
       if(B0.rotationQuaternion) x.rotationQuaternion=B0.rotationQuaternion.clone(); x.scaling.copyFrom(B0.scaling);
-      x.skeleton=sk; x.numBoneInfluencers=4; x.material=x.__mat||met; x.isPickable=false; x.alwaysSelectAsActiveMesh=true; x.__noTint=true; out.push(x); });
+      x.skeleton=sk; x.numBoneInfluencers=4; x.material=x.__mat||met; x.isPickable=false; x.alwaysSelectAsActiveMesh=true; x.__noTint=true; out.push(x); }; for(const x of bits){ yield; yield* cuci(x); }
   }
   /* la giacca lisciata puo' rientrare: la maglia, che non si vede, si ritira ancora */
   if(!it.open&&!felpa) body.forEach(m=>{ if(!m.__sottoS) m.__sottoS=1; });      // la maglietta delle ragazze: solo questo secondo passo, e solo sotto le giacche chiuse
-  if(felpa||aperta||!it.open) try{ _magliaSotto(meshes,H,M,felpa?0.011:aperta?0.010:0.008,true,it.nosl,aperta&&!it.shirt); }catch(e){}
-  if(!it.nosl||felpa) try{ _avbSotto(meshes,H,M,it.nosl?2:felpa,aperta&&M.__gobba,!it.open&&!it.suit); }catch(e){ console.warn("[giacca] sotto la manica",e); }
+  yield; if(felpa||aperta||!it.open) try{ _magliaSotto(meshes,H,M,felpa?0.011:aperta?0.010:0.008,true,it.nosl,aperta&&!it.shirt); }catch(e){}
+  yield; if(!it.nosl||felpa) try{ for(const m of meshes.slice()){ if(!/Casual_Body/.test(m.name)) continue; yield; _avbSotto([m],H,M,it.nosl?2:felpa,aperta&&M.__gobba,!it.open&&!it.suit); } }catch(e){ console.warn("[giacca] sotto la manica",e); }
   M.__coatPL=LP.filter((l,i)=>i%3===0 && Math.abs(l.x)<0.16 && l.y<0);
   /* v312: collo alto (giacca da trekking) e papillon (smoking). Stanno sul
      collo, quindi si fanno come sciarpa e collane: nel sistema della testa,
      pesati sull'osso Neck dello scheletro della testa (_accSkin). */
-  if(it.collar||it.bow||it.fur){ try{
+  yield; if(it.collar||it.bow||it.fur){ try{
     const hsk=H.skeleton; let bi=-1; for(const n of ["Neck","Chest","Torso"]){ bi=hsk.bones.findIndex(b=>b.name===n); if(bi>=0) break; }
     if(bi>=0){ const g=new BABYLON.TransformNode("coatNeck",scene);
       if(it.collar) _coatCollar(g,M,_coatTrimMat(it,C),(it.trim==="yoke"||it.quilt?0.013:0.004)+(_hoodNpc&&felpa?0.012:0),H);
       if(it.bow) _coatBow(g,M);
       if(it.fur) _coatFur(g,M,_accMat(it.fur,0.03),H);
-      try{ _accMerge(g); }catch(e){}
+      yield; try{ _accMerge(g); }catch(e){}
       g.getChildMeshes().forEach(x=>{ try{ const s=_accSkin(x,H,M,bi); s.__noTint=true; out.push(s); }catch(e){ console.warn("coatNeck",e); } });
       g.dispose(false,false); } }catch(e){ console.warn("coatNeck",e); } }
-  if(it.suit){ try{ out.push(..._suitFront(meshes,H,it,C,LP)); }catch(e){ console.warn("suit",e); } }
+  yield; if(it.suit){ try{ out.push(..._suitFront(meshes,H,it,C,LP)); }catch(e){ console.warn("suit",e); } }
   if(holder) out.forEach(x=>holder.push(x));
   H.__coat={ key, meshes:out };
   _octDirty();
@@ -122588,8 +122599,8 @@ const _NV_STEPS=[
   function(n,L){ const Q=n.__nvQ=_nvRig(n); if(!Q){ n.__nvQ=null; return; } const D=_nvHairOn(n,Q,L.cut,_hxCovers(L.hat)), H=Q.H;
     H.__rgH=1; n.meshes.forEach(m=>{ if(m.skeleton&&m.material&&m.isVerticesDataPresent("srp")&&!/(^|_)(Hair|HairBase|Eyes?|Eyebrows|Brown|Shoes|Socks|Pants|TightsN|SkirtN)$/.test(m.material.name)&&!/_(Head|Feet|Legs)/.test(m.name)) m.__rgB=1; });
     H.__accM=Object.assign({},Q.C.M); H.__hairOrig=Q.hair?[Q.hair]:[]; H.__cut={ id:L.cut, meshes:[], env:D?D.env:null }; if(D) H.__accM.HRL=D.hs; },
-  function(n,L,ms){ if(!n.__nvQ||!L.coat) return; dressCoat(ms,L.coat,L.coatc); ms.forEach(m=>{ if(m.material&&/_LightJacket$/.test(m.material.name)&&L.coat!=="gilet") m.setEnabled(false); }); },      // i risvolti della giacca del modello spuntavano dalle maniche
-  function(n,L,ms){ if(n.__nvQ) dressAcc(ms,lookAccs(L)); },
+  function*(n,L,ms){ if(!n.__nvQ||!L.coat) return; yield* dressCoatG(ms,L.coat,L.coatc); ms.forEach(m=>{ if(m.material&&/_LightJacket$/.test(m.material.name)&&L.coat!=="gilet") m.setEnabled(false); }); },      // i risvolti della giacca del modello spuntavano dalle maniche
+  function(n,L,ms){ if(n.__nvQ) return dressAccG(ms,lookAccs(L)); },
 ];
 /* Console docente: chi somiglia a chi. ET.sosia() elenca le coppie piu' simili della zona dove sei */
 ET.sosia=function(zona){ const z=zona||area, L=NPCS.filter(n=>n.__nv&&n.area===z), o=[]; for(let i=0;i<L.length;i++) for(let j=i+1;j<L.length;j++) o.push({ a:L[i].id, b:L[j].id, quanto:Math.round(nvSim(L[i].__nv,L[j].__nv)*10)/10 }); o.sort((a,b)=>b.quanto-a.quanto); console.table(o.slice(0,15)); return o; };
@@ -122605,12 +122616,14 @@ const _NPC_DRESS_STEPS=[
        della sua tinta, come prima */
     dressBottom(ms,L.rig,b,(b.tube||L.rig==="f")?(bc||_npcCol(legsM&&legsM.material)||"#3f5f86"):_npcCol(legsM&&legsM.material),
                 (n.__nv&&n.__nv.skin)||_npcCol(skinM&&skinM.material)||"#d3a172"); },
-  function(n,L,ms){ _hoodNpc=true; try{ dressCoat(ms,L.coat,L.coatc); }finally{ _hoodNpc=false; } },
+  function*(n,L,ms){ const g=dressCoatG(ms,L.coat,L.coatc); for(;;){ let r; _hoodNpc=true; try{ r=g.next(); }finally{ _hoodNpc=false; } if(r.done) return; yield; } },
   function(n,L,ms){ if(!L.cut) return;
     const hm=ms.find(m=>/Casual_Head/.test(m.name)&&m.material&&/Hair/.test(m.material.name)&&m.getTotalVertices()>300);
     dressHair(ms,L.rig,L.cut,_npcCol(hm&&hm.material)||"#3a2a18"); },
-  function(n,L,ms){ dressAcc(ms,lookAccs(L)); },   // v498: anche la borsa
+  function(n,L,ms){ return dressAccG(ms,lookAccs(L)); },   // v498: anche la borsa
 ];
+/* un pezzetto del passo in corso; true quando il passo e' finito. Le funzioni del sarto possono essere function*: si fermano a ogni yield e riprendono da li' */
+function _sartoPasso(j,ST){ const n=j.npc; if(!j.g){ const g=ST[j.step](n,n.__look,n.meshes); if(!g||!g.next) return true; j.g=g; } if(!j.g.next().done) return false; j.g=null; return true; }
 function _npcDressDone(npc){
   /* le mesh nuove sono figlie del corpo: fanno ombra come l'NPC, non si
      cliccano, prendono la nebbia, e stanno nel suo elenco di mesh */
@@ -122628,14 +122641,14 @@ function _npcDressDone(npc){
    veste solo chi e' abbastanza vicino da essere disegnato (oltre FRE.gente non si vede comunque), un passo ogni tre fotogrammi. Gli altri restano
    in coda e si vestono quando ci si avvicina. */
 let _sartoT=0, _sartoN=0, _sartoP=0; const SARTO_D=()=>FRE.bello()?FRE.vede()+15:42;
-function _sartoVicino(){ if(++_sartoN%3) return false; const j0=_npcDressQ[0]; if(j0.step>0) return true; const now=performance.now(); if(now-_sartoT<300) return false; const p=player.position; const sd=SARTO_D(); let b=sd*sd, k=-1;
+function _sartoVicino(){ if(++_sartoN%3) return false; const j0=_npcDressQ[0]; if(j0.step>0||j0.g) return true; const now=performance.now(); if(now-_sartoT<300) return false; const p=player.position; const sd=SARTO_D(); let b=sd*sd, k=-1;
   for(let i=0;i<_npcDressQ.length;i++){ const c=_npcDressQ[i].npc.carrier; if(!c || c.isDisposed()){ k=i; break; } if(!c.isEnabled()) continue; const q=c.getAbsolutePosition(), dx=q.x-p.x, dz=q.z-p.z, d=dx*dx+dz*dz; if(d<b){ b=d; k=i; } }
   if(k<0){ _sartoT=now; return false; } if(k>0) _npcDressQ.unshift(_npcDressQ.splice(k,1)[0]); return true; }
 /* 26 dic (Giacomo, PC: «la citta' sembrava piu' lenta appena aperto il gioco»): sui PC il sarto prendeva fino a 8 ms a ogni fotogramma, in ordine di nascita: per i primi 25 s
    ogni fotogramma costava il doppio, con decine di scatti. Ora (a) finche' c'e' da scrivere il codice lavora a pieno ritmo: li' nessuno se ne accorge; (b) mentre si gioca un
    passo per fotogramma, prima i vicini, e finita una persona riposa in proporzione al costo: otto volte per chi e' entro 60 m, sedici per i lontani. */
 function _attesaCodice(){ return !started || (typeof loginPending!=="undefined" && loginPending); }
-function _sartoPC(){ const now=performance.now(); if(now<_sartoP) return false; if(_npcDressQ[0].step>0) return true; const p=player.position; let b=1e18, k=0;
+function _sartoPC(){ const now=performance.now(); if(now<_sartoP) return false; if(_npcDressQ[0].step>0||_npcDressQ[0].g) return true; const p=player.position; let b=1e18, k=0;
   for(let i=0;i<_npcDressQ.length;i++){ const c=_npcDressQ[i].npc.carrier; if(!c || c.isDisposed()){ k=i; b=0; break; } const q=c.getAbsolutePosition(), d=(q.x-p.x)*(q.x-p.x)+(q.z-p.z)*(q.z-p.z)+(c.isEnabled()?0:1e5); if(d<b){ b=d; k=i; } }
   _sartoLon=b>3600; if(k>0) _npcDressQ.unshift(_npcDressQ.splice(k,1)[0]); return true; }
 let _sartoLon=false, _sartoC=0;
@@ -122645,15 +122658,16 @@ scene.onBeforeRenderObservable.add(()=>{
   if(!att && FRE.lv && (AUTO.on || performance.now()<_sartoP || !_sartoVicino())) return;      /* 26 dic: mai in auto. Un passo costa 20-170 ms ed erano gli scatti mentre si sale e si guida */
   if(!att && !FRE.lv && _npcFaceQ.length && (scene.getFrameId()&1)) return;      // 23 dic: sarto e viso a fotogrammi alterni, mai tutti e due nello stesso
   const t0=performance.now();
-  while(_npcDressQ.length && performance.now()-t0<(att?(started?30:8):0.5)){
+  while(_npcDressQ.length && performance.now()-t0<(att?(started?30:8):FRE.lv?5:2.5)){
     const j=_npcDressQ[0], n=j.npc;
     if(!n.carrier || n.carrier.isDisposed() || NPCS.indexOf(n)<0){ _npcDressQ.shift(); continue; }
     const ST=j.steps||_NPC_DRESS_STEPS;
-    corpoVia(n);try{ ST[j.step](n,n.__look,n.meshes); }catch(e){ console.warn("[npc] vestito",n.id,e); } corpoMetti(n);
-    if(++j.step>=ST.length){ _npcDressQ.shift(); _npcDressDone(n); n.__sarto=false; }
+    if(j.step>=ST.length){ let f=false; try{ f=_softWear(n.meshes,(SOFT.hc&&SOFT.hc[n.__model])||[0,1.6,0],n.carrier,1); }catch(e){} if(f) continue; _npcDressQ.shift(); _npcDressDone(n); n.__sarto=false; _pgMesh.delete(n); continue; }      // tutti i passi fatti: si rifiniscono i capi, uno per volta
+    let fatto=true; corpoVia(n); try{ fatto=_sartoPasso(j,ST); }catch(e){ j.g=null; console.warn("[npc] vestito",n.id,e); } corpoMetti(n); if(!fatto) continue;
+    j.step++;
     _pgMesh.delete(n);      /* i pezzi nuovi seguono subito il taglio di chi li porta: per quasi un secondo si vedevano vestiti senza nessuno dentro */
   }
-  if(!att && !FRE.lv) { _sartoC+=performance.now()-t0; if(!_npcDressQ.length || !_npcDressQ[0].step){ _sartoP=performance.now()+Math.min(2500,_sartoC*(_sartoLon?16:8)); _sartoC=0; } } else if(!att) _sartoP=performance.now()+Math.min(4000,(performance.now()-t0)*12);      /* 25 dic (tablet TCL): un passo solo puo' costare 100 ms e piu'. Dopo un passo caro si riposa dodici volte tanto: mai piu' di un decimo del tempo */
+  if(!att && !FRE.lv) { _sartoC+=performance.now()-t0; if(!_npcDressQ.length || !(_npcDressQ[0].step||_npcDressQ[0].g)){ _sartoP=performance.now()+Math.min(2500,_sartoC*(_sartoLon?16:8)); _sartoC=0; } } else if(!att) _sartoP=performance.now()+Math.min(4000,(performance.now()-t0)*12);      /* 25 dic (tablet TCL): un passo solo puo' costare 100 ms e piu'. Dopo un passo caro si riposa dodici volte tanto: mai piu' di un decimo del tempo */
 });
 /* ⚠️ I MATERIALI DEL GUARDAROBA SONO CONDIVISI (cache _accM/_coatM/_cutM:
    uno per colore, per tutti). Un corpo si butta con dispose(false,true),
@@ -127838,7 +127852,9 @@ function maniSopra(n){ if(!n||!n.__seated||!n.pins||!n.holder||n.__maniS===n.pin
   const fz=(x,y)=>{ let r=-9; for(const [a,b,d] of PT){ const D=(b[1]-d[1])*(a[0]-d[0])+(d[0]-b[0])*(a[1]-d[1]); if(Math.abs(D)<1e-10) continue; const u=((b[1]-d[1])*(x-d[0])+(d[0]-b[0])*(y-d[1]))/D, v=((d[1]-a[1])*(x-d[0])+(a[0]-d[0])*(y-d[1]))/D; if(u<-0.001||v<-0.001||u+v>1.001) continue; r=Math.max(r,u*a[2]+v*b[2]+(1-u-v)*d[2]); } return r; };
   ["L","R"].forEach(s=>{ let w=at("Wrist."+s); const sh=at("UpperArm."+s), el=at("LowerArm."+s), i2=at("Index2."+s), p2=at("Pinky2."+s), m2=at("Middle2."+s); if(!w||!i2||!p2||!m2) return; let via=0;
     if(PT.length){ const X0=w.slice(), sg=Math.sign(sh[0])||1; for(;via<14;via++){ const dentro=[0.5,0.7,0.85,1].some(t=>{ const q=_dAdd(el,_dMul(_dSub(w,el),t)); return q[2]<Math.max(fz(q[0],q[1]),fz(q[0],q[1]+0.035))+0.045*KC.la; }); if(!dentro) break; w=_dAdd(w,[sg*0.004,0,0.010]); } const g=_dSub(w,X0); [i2,p2,m2].forEach(q=>{ for(let k=0;k<3;k++) q[k]+=g[k]; }); } const ar=T.filter(t=>{ const a=t[0]; return Math.hypot(a[0]-w[0],a[2]-w[2])<0.34; });
-    const alt1=(x,z,sk)=>{ let r=-9; for(const [a,b,d,k] of ar){ if(sk&&!k) continue; const D=(b[2]-d[2])*(a[0]-d[0])+(d[0]-b[0])*(a[2]-d[2]); if(Math.abs(D)<1e-10) continue; const u=((b[2]-d[2])*(x-d[0])+(d[0]-b[0])*(z-d[2]))/D, v=((d[2]-a[2])*(x-d[0])+(a[0]-d[0])*(z-d[2]))/D; if(u<-0.001||v<-0.001||u+v>1.001) continue; r=Math.max(r,u*a[1]+v*b[1]+(1-u-v)*d[1]); } return r; }, alt=(x,z)=>Math.max(alt1(x,z),alt1(x+0.007,z),alt1(x-0.007,z),alt1(x,z+0.007),alt1(x,z-0.007));
+    /* 1 gen 2027: ogni quota scorreva tutti i triangoli (70 ms in un colpo, uno scatto ogni volta che ci si avvicinava a una persona seduta): ora solo quelli della sua casella da 2 cm */
+    const GR=new Map(), gk=(x,z)=>(Math.floor(x/0.02)+4096)*8192+Math.floor(z/0.02)+4096, NO_T=[]; ar.forEach(t=>{ const X=[t[0][0],t[1][0],t[2][0]], Z=[t[0][2],t[1][2],t[2][2]], e=0.001, x1=Math.max(...X)+e, z1=Math.max(...Z)+e; for(let x=Math.floor((Math.min(...X)-e)/0.02);x<=Math.floor(x1/0.02);x++) for(let z=Math.floor((Math.min(...Z)-e)/0.02);z<=Math.floor(z1/0.02);z++){ const k=(x+4096)*8192+z+4096, l=GR.get(k); if(l) l.push(t); else GR.set(k,[t]); } });
+    const alt1=(x,z,sk)=>{ let r=-9; for(const [a,b,d,k] of GR.get(gk(x,z))||NO_T){ if(sk&&!k) continue; const D=(b[2]-d[2])*(a[0]-d[0])+(d[0]-b[0])*(a[2]-d[2]); if(Math.abs(D)<1e-10) continue; const u=((b[2]-d[2])*(x-d[0])+(d[0]-b[0])*(z-d[2]))/D, v=((d[2]-a[2])*(x-d[0])+(a[0]-d[0])*(z-d[2]))/D; if(u<-0.001||v<-0.001||u+v>1.001) continue; r=Math.max(r,u*a[1]+v*b[1]+(1-u-v)*d[1]); } return r; }, alt=(x,z)=>Math.max(alt1(x,z),alt1(x+0.007,z),alt1(x-0.007,z),alt1(x,z+0.007),alt1(x,z-0.007));
     const giu=gonna?0.15:0.06, base=alt(m2[0],m2[2]); if((base<-1||m2[1]-base>0.10)&&(!via||n.__soloPin)) return; const su=base<-1||m2[1]-base>0.10;                    // mano su un tavolo, un bracciolo, per aria: non si tocca
     const hz=v=>_dNor([v[0],0,v[2]]), d=hz(_dSub(m2,w)); let e=_dSub(i2,p2); e=[e[0],0,e[2]]; e=_dNor(_dSub(e,_dMul(d,_dDot(e,d)))); const lm=Math.max(0.06,_dLen(_dSub(m2,w))), P=(a,b,q)=>[q[0]+d[0]*a+e[0]*b,q[2]+d[2]*a+e[2]*b];
     let W=[w[0],0,w[2]]; if(gonna) for(let k=0;k<6;k++){ const fuori=[[lm+0.095,0.018],[lm+0.100,0],[lm+0.090,-0.020]].some(q=>{ const g=P(q[0],q[1],W); return alt1(g[0],g[1],true)<base-giu; }); if(!fuori) break; W=_dSub(W,_dMul(d,0.01)); }
