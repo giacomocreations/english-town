@@ -35611,7 +35611,7 @@ const DialogueBox=(function(){
     return b;
   }
   function open(cfg){
-    try{ cfg=clerkOpen(cfg); }catch(e){}                       // 24 dic: la commessa che ti ha gia' salutato non risaluta
+    try{ cfg=salOpen(clerkOpen(cfg)); }catch(e){}                       // 24 dic: la commessa che ti ha gia' salutato non risaluta
     cfg=cfg||{}; card.innerHTML=""; SpeakLock.sync(); el.__t0=performance.now();
     /* 24 dic: in modalita' facile le consegne non dicono «scrivi» */
     if(ezL()) cfg=Object.assign({},cfg,{ italian:ezTxt(cfg.italian) },/<(textarea|input)/.test(cfg.html||"")?{ text:ezTxt(cfg.text) }:{});
@@ -50484,6 +50484,7 @@ const _GREET_CONT =["So\u2026","One more:","Right, listen:","And now:","Now, tel
    e greetJoin toglie il «Hello!/Hi!» in testa alla battuta quando il saluto
    c'e' gia', cosi' non si saluta due volte di fila. */
 function npcGreet(npc){
+  if(npc&&npc.__sal&&npc.__sal.di) return { en:"", it:"" };      // ti ha appena salutato a voce (salSaluta)
   const last=_npcSeen[_npcKey(npc)], t=last?(Date.now()-last):Infinity;
   if(t<45000)  return { en:_GREET_CONT[(Math.random()*_GREET_CONT.length)|0]+" ", it:"" };
   if(last)     return { en:_GREET_SHORT[(Math.random()*_GREET_SHORT.length)|0]+" ", it:"" };
@@ -52167,6 +52168,7 @@ function _npcTTS(npc,text){
   try{ TTS.say(text, (npc&&npc.gender)?{gender:npc.gender}:{}); }catch(e){}
 }
 function openAmbient(npc,unitId,icon,who){
+  if(salAmb(npc,unitId,icon,who)) return;
   const item=pickAmbientFor(npc,unitId); if(!item) return;
   /* 17 dic (Giacomo, Priya nel bus: «con Let's talk mi dice "hello again", non ha senso»): «Let's talk!» si sceglie
      DENTRO una conversazione appena aperta (ci si e' gia' salutati): se gli si e' parlato negli ultimi 3 minuti niente
@@ -106867,9 +106869,9 @@ const PT_Q=[
 const PT={ at:0, cool:0, st:"", seat:false, zone:false, n:0, c:null, t0:0, still:0, lx:0, lz:0, q:null, qT:0, last:{}, used:[], K:"et_pt_used", MAXV:3 };
 function _ptIn(a,b){ return a+Math.random()*(b-a); }
 /* c'e' gia' un discorso in corso, o stai facendo altro? */
-function ptBusy(){
+function ptBusy(dentro){      // dentro = vale anche nei locali (il saluto dopo 10 secondi)
   if(document.hidden || loginPending || _dlgOpen() || mapOpen || diaryOpen || odOn()) return true;
-  if(typeof area!=="undefined" && area!=="town" && !(TRN.mt && TRN.ride)) return true;      // in metro, seduti, si chiacchiera come sul treno
+  if(!dentro && typeof area!=="undefined" && area!=="town" && !(TRN.mt && TRN.ride)) return true;      // in metro, seduti, si chiacchiera come sul treno
   if(AUTO.on || (typeof SKY!=="undefined" && SKY.on) || fitBusy() || FK.aim) return true;
   if(_vehReading()) return true;
   try{ if((PHN.on && PHN.st==="use") || PHN.ring || PHN.call) return true; }catch(e){}   /*tel*/ // sta usando il cellulare
@@ -106946,38 +106948,62 @@ function ptCall(now){
   if(h.fav) return ptAsk(c,q,null);
   hiApri(c,h,p=>{ if(!c.lib){ c.pre=p; return ptAsk(c,q,null); }
     _AMB.pre=p; try{ openAmbient(c.n,null,c.icon,c.sub); }finally{ _AMB.pre=null; } }); }
-/* 2 gen 2027 (Giacomo: «se fermi un npc e non gli parli entro 10 secondi, ti saluta lui, se continui la chiacchierata non ti risaluta ovviamente»).
-   Passanti di citta' e fiume (PEDS) fermi perche' gli stai davanti: dopo SAL.S secondi salutano a voce, una volta sola. w.sal = con questo
-   ci si e' gia' salutati o parlati; si azzera quando ti allontani. Poi P riprende da quel saluto (salParla) senza ripeterlo. */
-const SAL={ S:10, R:3.3, VIA:7, w:null, t:0, at:0, lx:0, lz:0 };
+/* 2 gen 2027 (Giacomo: «se fermi un npc e non gli parli entro 10 secondi, ti saluta lui, se continui la chiacchierata non ti risaluta ovviamente»;
+   poi, su chi sta fermo al suo posto: «Si grazie»). Dopo SAL.S secondi di silenzio davanti a lui saluta a voce, una volta sola:
+   · chi cammina (PEDS), fermo perche' gli stai davanti;
+   · chiunque altro, in ogni zona, se e' quello di «Press P to talk to…» e ti vede. Commesse e chioschi no: hanno gia' il loro (clerkTick, kioskTick).
+   n.__sal = con questo ci si e' gia' salutati o parlati; si azzera quando ti allontani. Poi P riprende da quel saluto senza ripeterlo:
+   la domanda «How's it going?» la raccoglie openAmbient, ogni altra finestra perde il suo «Hello!» (salOpen). */
+const SAL={ S:10, R:3.3, VIA:7, n:null, t:0, at:0, lx:0, lz:0,
+  /* chi con P apre subito altro (ordini, edicola, storie): niente «How's it going?», la domanda resterebbe in aria. Chi non c'e' si impara da solo (salOpen) */
+  ALTRO:new Set(["Theo","Greta","Silas","Rosa","Ray","Lucy","Ana","Mr. Bianchi","Mr. Poole","Mrs. Reed","Mr. Oakley"]) };
+/* chi non si gira verso di te (seduti, chi si allena) saluta solo se ce l'hai davanti */
+function salVede(n){ if(n.watch && !n.__seated) return true;
+  const c=n.carrier.position, a=Math.atan2(player.position.x-c.x,player.position.z-c.z), y=n.carrier.rotation.y-NPC_FACE_OFFSET; return Math.cos(a-y)>-0.1; }
+function salFermo(){
+  if(!nearInter || !nearInter.isNpc || paxSeated() || BUS.ride || TRN.ride) return null;
+  const n=NPCS.find(x=>x.inter===nearInter); if(!n || !n.name || n.__ped || n.__rvK || !n.carrier.isEnabled()) return null;
+  const K=CLERKS[area]; if(K && K.n()===n) return null;
+  if(n===RANGER && RANGER_A.active) return null;
+  return salVede(n)?{ n, icon:"\u{1F4AC}", sub:n.sub||"" }:null; }
 function salTick(){
   const now=performance.now(), dt=Math.min(1,(now-(SAL.at||now))/1000); SAL.at=now;
-  if(area!=="town"){ SAL.w=null; SAL.t=0; return; }
   const P=player.position, el=document.getElementById("quest-modal"), fermo=Math.hypot(P.x-SAL.lx,P.z-SAL.lz)<0.06; SAL.lx=P.x; SAL.lz=P.z;
-  let w=null, bd=SAL.R; const con=el&&el.classList.contains("show")?el.__npc:null;
-  PEDS.forEach(x=>{ const d=Math.hypot(x.x-P.x,x.z-P.z);
-    if(d>SAL.VIA){ x.sal=null; return; }
-    if(con===x.npc && !x.sal) x.sal={};
-    if(d<bd && x.vis && x.cv<0.05 && x.npc.carrier.isEnabled()){ bd=d; w=x; } });
-  if(w!==SAL.w || !fermo){ SAL.w=w; SAL.t=0; }
-  if(!w || w.sal || PT.st==="call"){ SAL.t=0; return; }
-  if(Date.now()-(_npcSeen[_npcKey(w.npc)]||0)<180000){ w.sal={}; return; }                     // vi siete parlati da poco
-  if(ptBusy() || SHIFT.on || CYPHER.on || CYPHER.circle || bbOn() || (Quest.unit && Quest.step && Quest.step.id==="listen")) return;
+  const con=el&&el.classList.contains("show")?el.__npc:null; if(con && !con.__sal) con.__sal={};
+  NPCS.forEach(n=>{ if(n.__sal && n!==con){ const c=n.carrier.position; if(n.area!==area || Math.hypot(c.x-P.x,c.z-P.z)>SAL.VIA) n.__sal=null; } });
+  let c=null, bd=SAL.R; if(area==="town") PEDS.forEach(x=>{ const d=Math.hypot(x.x-P.x,x.z-P.z);
+    if(d<bd && x.vis && x.cv<0.05 && x.npc.carrier.isEnabled()){ bd=d; c={ n:x.npc, icon:x.cfg.icon||"\u{1F4AC}", sub:x.cfg.sub||"", ped:x }; } });
+  if(!c) c=salFermo();
+  const n=c&&c.n; if(n!==SAL.n || !fermo){ SAL.n=n; SAL.t=0; }
+  if(!n || n.__sal || PT.st==="call"){ SAL.t=0; return; }
+  if(Date.now()-(_npcSeen[_npcKey(n)]||0)<180000){ n.__sal={}; return; }                     // vi siete parlati da poco
+  if(TTS._busy || (window.speechSynthesis && speechSynthesis.speaking)){ SAL.t=0; return; }      // qualcuno sta parlando: i 10 secondi sono di silenzio
+  if(ptBusy(true) || SHIFT.on || SHIFT.card || LESSON.on || CYPHER.on || CYPHER.circle || bbOn() || (Quest.unit && Quest.step && Quest.step.id==="listen")) return;
   try{ if(Mic.listening()) return; }catch(e){}
-  if((SAL.t+=dt)>=SAL.S) salSaluta(w,now); }
-function salSaluta(w,now){
-  const n=w.npc, c={ n, w:"t", icon:w.cfg.icon||"\u{1F4AC}", sub:w.cfg.sub||"", ped:w }, hi=hiNuovo(n,c,false); SAL.t=0;
-  const solo=!!Quest.unit || !ambientBonusOpen();      // in una quest (o di notte) solo «Hi there!», niente domande
-  const en=solo?hi.ciao:hi.ciao+" "+hi.en; hi.detto=2; w.sal={ hi:solo?null:hi, c };
-  npcTouch(n); PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000);
+  if((SAL.t+=dt)>=SAL.S) salSaluta(c,now); }
+function salSaluta(c,now){
+  const n=c.n, hi=hiNuovo(n,c,false); SAL.t=0;
+  /* in una quest (o di notte) solo «Hi there!»; «How's it going?» solo da chi poi fa due chiacchiere con te, e gli altri non annunciano domande */
+  let amb=false; const m=n.metPlayer; try{ if(c.ped||m){ amb=ambientReady(n,null); if(c.ped&&!m) amb=ambientBonusOpen()&&!Quest.unit; } }catch(e){}
+  const solo=!!Quest.unit || !ambientBonusOpen();
+  if(SAL.ALTRO.has(n.name)||SAL.ALTRO.has(_npcKey(n))) amb=false;
+  if(!amb){ const x=hiUna(HI_DI.filter(y=>!/question|chat|minute|bored/i.test(y.en)),hiReg(n,c),npcMet(n)); hi.q=null; hi.en=x.en; hi.it=x.it; }
+  const en=solo?hi.ciao:hi.ciao+" "+hi.en; hi.detto=2;
+  npcTouch(n); n.__sal={ hi:solo?null:hi, c, di:1 }; PT.last[_npcKey(n)]=now; PT.cool=Math.max(PT.cool,now+60000);
   try{ TTS.__lipN=n; TTS.say(en,{ gender:n.gender, vary:n.__vary }); }catch(e){} finally{ TTS.__lipN=null; }
   toast("\u{1F44B} "+n.name+": \u201C"+en+"\u201D",5000); }
-/* P dopo il suo saluto: risponde a quello che ti ha appena detto. false = strada di sempre */
+/* openAmbient comincia da qui se lui ti ha appena salutato: true = ci pensa hiApri, poi si torna alla domanda */
+function salAmb(n,u,icon,who){
+  const s=n&&n.__sal; if(!s || !s.hi || _AMB.pre) return false; const h=s.hi; s.hi=null; s.di=0;
+  hiApri({ n, icon:icon||s.c.icon, sub:who||s.c.sub },h,p=>{ _AMB.pre=p; try{ openAmbient(n,u,icon,who); }finally{ _AMB.pre=null; } }); return true; }
+/* la prima finestra dopo il suo saluto: niente secondo «Hello!» */
+function salOpen(cfg){ const s=cfg&&cfg.npc&&cfg.npc.__sal; if(!s || !s.di) return cfg; if(s.hi&&s.hi.q) SAL.ALTRO.add(_npcKey(cfg.npc)); s.di=0; s.hi=null;
+  return Object.assign({},cfg,{ text:noHello(cfg.text), italian:noHello(cfg.italian) }); }
+/* P dopo il suo saluto, per chi cammina e non si e' ancora presentato */
 function salParla(w){
-  const s=w.sal, n=w.npc; if(!s || !s.c) return false; w.sal={};
-  const m=n.metPlayer; let ok=false; n.metPlayer=true; try{ ok=ambientReady(n,null); }catch(e){} n.metPlayer=m;
-  if(s.hi && ok){ hiApri(s.c,s.hi,p=>{ _AMB.pre=p; try{ openAmbient(n,null,s.c.icon,s.c.sub); }finally{ _AMB.pre=null; } }); return true; }
-  if(m && ok) return false;
+  const n=w.npc, s=n.__sal; if(!s || !s.di || n.metPlayer) return false;
+  n.metPlayer=true; let ok=false; try{ ok=ambientReady(n,null); }catch(e){} n.metPlayer=false;
+  if(ok && salAmb(n,null,w.cfg.icon,w.cfg.sub)) return true;
   npcTouch(n); n.metPlayer=true; const c=w.cfg;
   DialogueBox.open({ npc:n, icon:c.icon, sub:c.sub, text:noHello(c.en), italian:noHello(c.it),
     buttons:[ {label:"\u2753 Ask me", cls:"primary", act:()=>openAskMenu(n,c.icon,c.sub,null)}, {label:"Leave", cls:"ghost", act:()=>{}} ] });
@@ -132679,8 +132705,8 @@ const FAQ_LIST=[
       "Sì! Premi "+_fqK("SPAZIO")+" (o «Get up» sul pannello) per alzarti, poi cammina. Sul bus puoi usare anche la scala. Un anello verde segna un posto libero: "+_fqK("SPAZIO")+" per sederti, "+_fqK("Q")+" per un altro posto. Vai vicino a un passeggero e premi "+_fqK("P")+" per parlargli."] },
   { c:"start", k:"what's up how's it going how are you saluti salutare greetings fermano fermare stop passanti domanda libera chiedere ask question conversazione chat risposta",
     q:["People stop me and say “What's up?”. What can I say?","Mi fermano e dicono «What's up?». Che cosa rispondo?"],
-    a:()=>["“What's up?”, “How's it going?” and “How are things?” all mean “How are you?”. Choose your answer, and then they ask you a question. If you stop in front of somebody and say nothing, they say hello after "+SAL.S+" seconds: press "+_fqK("P")+" to answer. If you can't stop, tap “Sorry, I can't talk now.” or walk away. You can ask questions too: press "+_fqK("P")+" near a person, then “Ask me”. For example: “What's your job?”, “What does umbrella mean?” or “Who is Rosa?”.",
-      "«What's up?», «How's it going?» e «How are things?» vogliono dire «Come va?». Scegli la tua risposta, poi ti fanno una domanda. Se ti fermi davanti a una persona che passa e non dici niente, dopo "+SAL.S+" secondi ti saluta lei: premi "+_fqK("P")+" per rispondere. Se non puoi fermarti tocca «Sorry, I can't talk now.» o vai via. Anche tu puoi fare domande: premi "+_fqK("P")+" vicino a una persona, poi «Ask me». Per esempio: «What's your job?», «What does umbrella mean?» o «Who is Rosa?»."] },
+    a:()=>["“What's up?”, “How's it going?” and “How are things?” all mean “How are you?”. Choose your answer, and then they ask you a question. If you stand in front of somebody and say nothing, they say hello after "+SAL.S+" seconds: press "+_fqK("P")+" to answer. If you can't stop, tap “Sorry, I can't talk now.” or walk away. You can ask questions too: press "+_fqK("P")+" near a person, then “Ask me”. For example: “What's your job?”, “What does umbrella mean?” or “Who is Rosa?”.",
+      "«What's up?», «How's it going?» e «How are things?» vogliono dire «Come va?». Scegli la tua risposta, poi ti fanno una domanda. Se ti fermi davanti a una persona e non dici niente, dopo "+SAL.S+" secondi ti saluta lei: premi "+_fqK("P")+" per rispondere. Se non puoi fermarti tocca «Sorry, I can't talk now.» o vai via. Anche tu puoi fare domande: premi "+_fqK("P")+" vicino a una persona, poi «Ask me». Per esempio: «What's your job?», «What does umbrella mean?» o «Who is Rosa?»."] },
   { c:"start", k:"never mind nevermind si gira non rispondo domanda npc 30 secondi tempo finestra si chiude risposta answer",
     q:["Why did the person say “never mind” and turn away?","Perché mi ha detto «never mind» e si è girato?"],
     a:()=>["When somebody asks you a question, they wait "+PT_WAIT+" seconds. If you don't answer, they say “OK, never mind” and turn away. The time starts again every time you type or tap. Press "+_fqK("P")+" to talk to them again. There's no time limit in quest activities and lessons.",
